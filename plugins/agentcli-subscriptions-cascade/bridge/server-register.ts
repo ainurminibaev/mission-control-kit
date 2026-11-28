@@ -547,7 +547,8 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
         if (!text) return { exitCode: 2, stderr: 'укажите просьбу: bb subscriptions-cascade resolve "Codex 6.2 на Tru" [--json]\n' };
         // effort родителя — из последнего хода треда, откуда вызван resolve (любой тред, не только на каскаде).
         const parentEffort = ctx.threadId ? lastReasoningLevel(await readThreadEvents(list => bb.sdk.threads.events.list(list as never) as Promise<unknown>, ctx.threadId!, 0).catch(() => [])) : null;
-        const result = resolveRequest({ config: await deps.loadConfig(), accounts: deps.accounts(), hosts: deps.hosts?.() ?? [], blocked: deps.blockedModel, text, parentEffort });
+        const childRule = ctx.threadId ? await routes.childRule(ctx.threadId).catch(() => null) : null;
+        const result = resolveRequest({ config: await deps.loadConfig(), accounts: deps.accounts(), hosts: deps.hosts?.() ?? [], blocked: deps.blockedModel, text, parentEffort, briefRequired: childRule?.profileId === 'subthread-codex' });
         if (rest.includes('--json')) return { exitCode: 0, stdout: `${JSON.stringify(result)}\n` };
         return { exitCode: 0, stdout: formatResolve(result) };
       }

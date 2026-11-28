@@ -81,7 +81,15 @@ function requestIdOf(message: Record<string, unknown>): string | null {
  * (provider-retry спросит доступность каскада и повторит ход на другой
  * ступени/провайдере); `overload` — result с 529 (повтор через секунды).
  */
-export function syntheticRefusal(kind: 'limit' | 'overload', message: string, sessionId: string | null, now: number): string[] {
+export function syntheticRefusal(kind: 'limit' | 'overload' | 'answer', message: string, sessionId: string | null, now: number): string[] {
+  const sid = sessionId ? { session_id: sessionId } : {};
+  if (kind === 'answer') {
+    // 0.4.4: ход закрывается обычным ответом (без модели): тред idle, а не error; без автоповтора.
+    return [
+      JSON.stringify({ type: 'assistant', message: { id: `msg_cascade_${now}`, type: 'message', role: 'assistant', model: 'cascade', content: [{ type: 'text', text: message }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } }, parent_tool_use_id: null, ...sid }),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: message, duration_ms: 0, num_turns: 1, ...sid }),
+    ];
+  }
   const base = { type: 'result', subtype: 'error_during_execution', is_error: true, result: message, errors: [message], duration_ms: 0, num_turns: 0, ...(sessionId ? { session_id: sessionId } : {}) };
   if (kind === 'overload') return [JSON.stringify({ ...base, api_error_status: 529 })];
   return [
@@ -99,7 +107,7 @@ export function syntheticRefusal(kind: 'limit' | 'overload', message: string, se
 export const MODEL_UNAVAILABLE = /requires (?:usage )?credits|API Error: 402\b|payment required|доступ(?:ен|на|но) только (?:в|на) тариф|недоступ(?:ен|на|но) (?:в|на) (?:вашем |этом |текущем )?тариф|не входит в (?:ваш |этот |текущий )?тариф|not available (?:on|for) (?:your|this) (?:plan|account|subscription)|(?:do(?:es)? not|don't) have access to (?:the )?(?:model|claude|fable|opus|sonnet)|model[^.]{0,40}(?:not found|not supported|is not available|unavailable)|model_not_found|invalid model/iu;
 
 export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessionId: string, ports: RelayPorts, options: {
-  pendingRefusal?: { kind: 'limit' | 'overload'; message: string } | null;
+  pendingRefusal?: { kind: 'limit' | 'overload' | 'answer'; message: string } | null;
   /**
    * Ступень первого хода выбирается на первом сообщении, а не при старте процесса
    * (старт — это thread.start: хода ещё нет, карточку подтверждения BB не покажет).

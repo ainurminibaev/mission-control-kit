@@ -252,6 +252,11 @@ export function appendToUserLine(line: string, note: string): string {
   return JSON.stringify({ ...message, message: { ...inner, content: next } });
 }
 
+/** 0.4.4: окружение о правиле подтредов: профиль потомков и требование задания из 4 частей. */
+export function descendantsEnv(profileId: string): Record<string, string> {
+  return { BB_CASCADE_DESCENDANTS: profileId, ...(isSubthreadCodexId(profileId) ? { BB_CASCADE_BRIEF: '/goal + Контекст + Как делать + Критерии приёмки' } : {}) };
+}
+
 /** «Ход не запущен: Каскад подписок → <источник>: <причина>». */
 export function refusalText(source: string, reason: string): string {
   return `Ход не запущен: Каскад подписок → ${source}: ${reason}`;
@@ -406,6 +411,8 @@ export interface RouteService {
    * раз на подтред. parentOnCascade: false — родитель не на каскаде (строка не доставлена).
    */
   subthreadBypass(input: { threadId: string; parentThreadId: string; title: string | null; providerId: string }): Promise<{ noted: boolean; parentOnCascade: boolean }>;
+  /** 0.4.4: правило для подтредов треда (свой профиль с descendants или унаследованное); null — нет. */
+  childRule(threadId: string): Promise<DescendantsRule | null>;
   /** Схема профиля треда для метки ступени (timeline.provideScheme): тот же движок и то же состояние. */
   threadScheme(threadId: string): Promise<{ name: string; text: string; test: boolean; attempts: unknown[]; config: unknown; subthreads?: { attempts: unknown[]; text: string; note: string } } | null>;
 }
@@ -615,15 +622,16 @@ export function createRouteService(deps: RouteDeps): RouteService {
       let profileId = rule ? rule.profileId : requestedProfileId;
       const codexChild = rule !== null && isSubthreadCodexId(rule.profileId);
       // Первый ход потомка на правиле Codex — только с заданием из 4 частей.
-      if (codexChild && stored.lastRun === null && !stored.briefAccepted) {
+      if (codexChild && stored.lastRun === null && !stored.briefAccepted && !(input.turnKey ?? '').startsWith('session-')) {
         const events = deps.threadEvents ? await deps.threadEvents(input.threadId, 0).catch(error => { warn(`задание подтреда ${input.threadId}: ${String(error)}`); return null; }) : null;
         const text = events ? briefTextFromEvents(events) : null;
         if (text !== null) {
           const check = checkBrief(text);
           if (!check.ok) {
             const message = briefRefusalText(check);
-            const short = `Задание Codex-подтреда не принято — не хватает: ${check.missing.map(part => BRIEF_PART_TITLES[part].split(' — ')[0]).join(', ')}`;
-            return { action: 'refuse', retryable: false, message, notes: [{ kind: 'problem', message: short.slice(0, 300), note: 'Пришлите подтреду полное задание: /goal, «Контекст», «Как делать», «Критерии приёмки»' }] };
+            const short = `Задание Codex-подтреда не принято — не хватает: ${check.missing.map(part => BRIEF_PART_TITLES[part].split(' — ')[0]).join(', ')}. Жду полное задание сообщением этому подтреду`;
+            // 0.4.4: мягкий отказ — ответ хода текстом (тред не в error, ждёт `bb thread tell` с полным заданием).
+            return { action: 'refuse', retryable: false, retryAs: 'answer', message, notes: [{ kind: 'wait', cause: 'recheck', until: null, note: short.slice(0, 300) }] };
           }
         } else {
           // Задание не прочитать (нет порта, сбой чтения событий) — ход не блокируется.
@@ -980,7 +988,9 @@ export function createRouteService(deps: RouteDeps): RouteService {
       const label = (hostId: string) => config.machines.find(m => m.hostId === hostId)?.label ?? deps.hostName?.(hostId) ?? hostId;
       const where = bridgeHost ? machinesEnv(config, bridgeHost, decision.hostId, label) : {};
       const whereNote = bridgeHost && bridgeHost !== decision.hostId ? whereLine(label(decision.hostId), label(bridgeHost)) : null;
-      const stageEnv = { ...env, ...cascadeEnv(profileId, decision.stepId), ...where };
+      // 0.4.4: правило для подтредов этого треда — в окружение CLI (агент знает о 4 частях до запуска).
+      const childRule = descendantsRule(config, requestedProfileId) ?? rule;
+      const stageEnv = { ...env, ...cascadeEnv(profileId, decision.stepId), ...where, ...(childRule ? descendantsEnv(childRule.profileId) : {}) };
       return {
         action: 'run', stepId: decision.stepId, hostId: decision.hostId, providerId: decision.providerId, modelId: decision.modelId, local, cwd, env: stageEnv, stage: to, notes,
         ...(whereNote ? { whereNote } : {}),
@@ -1121,6 +1131,12 @@ export function createRouteService(deps: RouteDeps): RouteService {
     };
   }
 
+  async function childRule(threadId: string): Promise<DescendantsRule | null> {
+    const [config, stored] = await Promise.all([deps.loadConfig(), deps.load(threadId).catch(() => undefined)]);
+    if (!stored) return null;
+    return descendantsRule(config, stored.profileId) ?? (stored.inherited ? { profileId: stored.inherited.profileId, onExhausted: stored.inherited.onExhausted } : null);
+  }
+
   async function subthreadBypass(input: { threadId: string; parentThreadId: string; title: string | null; providerId: string }) {
     return serial(input.parentThreadId, async () => {
       const parent = await deps.load(input.parentThreadId).catch(() => undefined);
@@ -1258,6 +1274,12 @@ export function createRouteService(deps: RouteDeps): RouteService {
     // Правило потомков предка (0.3.5) — тот же выбор, что у routeTurn.
     const rule = await inheritedRule(config, input.threadId, info, input.requestedModel ?? null);
     const profileId = rule ? rule.profileId : requested;
+    // 0.4.4: первое задание Codex-потомка неполное — ход ответит текстом (мягкий отказ) через мост
+    // Claude: сессию Codex ради ответа без модели не открываем.
+    if (rule && isSubthreadCodexId(rule.profileId) && state.lastRun === null && !state.briefAccepted && deps.threadEvents) {
+      const text = briefTextFromEvents(await deps.threadEvents(input.threadId, 0).catch(() => []));
+      if (text !== null && !checkBrief(text).ok) return { providerId: 'claude-code', modelId: null, stage: null };
+    }
     const now = deps.now();
     const forever = await projectConsentsOf(projectId);
     const turnId = `peek-${now}`;
@@ -1295,5 +1317,5 @@ export function createRouteService(deps: RouteDeps): RouteService {
     });
   }
 
-  return { subthreadBypass, routeTurn, finishTurn, answerConfirmation, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
+  return { childRule, subthreadBypass, routeTurn, finishTurn, answerConfirmation, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
 }

@@ -101,7 +101,8 @@ test('подтред родителя на «подтреды на Codex»: хо
   assert.equal(r.providerId, 'codex');
   assert.equal(r.env.BB_CASCADE_PROFILE, CHILD_PROFILE, 'подтред получает собственный профиль, а не профиль родителя');
   assert.equal(h.store.get(CHILD)?.profileId, CHILD_PROFILE);
-  assert.deepEqual(h.eventsRead, [CHILD], 'задание прочитано один раз');
+  // 0.4.4: задание читают выбор моста (peekProvider) и проверка хода — до первого хода, не позже.
+  assert.deepEqual(h.eventsRead, [CHILD, CHILD], 'задание читается только перед первым ходом');
 });
 
 test('задание без четырёх частей: первый ход не запускается, отказ перечисляет недостающее и даёт шаблон', async () => {
@@ -126,7 +127,7 @@ test('исправленное задание тем же подтредом (bb
   for (const [k, v] of first.store) second.store.set(k, v);
   assert.equal((await turn(second, CHILD, PROFILE)).action, 'run');
   assert.equal((await turn(second, CHILD, PROFILE)).action, 'run');
-  assert.deepEqual(second.eventsRead, [CHILD], 'второй ход задание не проверяет');
+  assert.deepEqual(second.eventsRead, [CHILD, CHILD], 'второй ход задание не проверяет');
 });
 
 test('Codex исчерпан — подтред на Claude («Авто»), строка в ленте подтреда и в следующем ходе родителя', async () => {
@@ -221,7 +222,7 @@ test('0.3.5: правило идёт вглубь — внук Codex-подтр�
   // Внук запущен с BB_CASCADE_PROFILE родителя (subthread-codex): наследует правило корня.
   const r = await turn(h, GRAND, CHILD_PROFILE);
   assert.equal(r.action, 'refuse', 'задание без 4 частей');
-  assert.deepEqual(h.eventsRead, [GRAND]);
+  assert.deepEqual(h.eventsRead, [GRAND, GRAND]);
 });
 
 // ---- Настройки ----
