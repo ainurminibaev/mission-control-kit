@@ -3871,6 +3871,8 @@ proxy-manager 0.3.6: свой значок «Прокси».
   при смене правил. Шаг — `subscriptions-cascade-0-4-3`.
 - 0.4.4: `BB_CASCADE_DESCENDANTS`/`BB_CASCADE_BRIEF`, шаблон задания в `resolve`; неполное
   задание — ответ хода и ожидание вместо ошибки. Шаг — `subscriptions-cascade-0-4-4`.
+- 0.4.5: после отказа на первом сообщении следующее идёт через `routeTurn` (реле Claude);
+  заголовок `bb thread tell` не мешает `/goal`. Шаг — `subscriptions-cascade-0-4-5`.
 
 Опирается на BB 0.50.1: плоский каталог моделей (≤ 64), `threads.spawn({ pluginMetadata,
 environment: reuse })`, `threads.getPluginMetadata`, `providerThreadId` в событиях треда,

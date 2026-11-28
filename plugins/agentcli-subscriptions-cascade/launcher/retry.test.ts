@@ -138,3 +138,27 @@ test('S3 на новом треде: ступень и карточка — на
   assert.equal(routed, 1, 'выбор — на первом сообщении');
   assert.deepEqual(started, ['начало сессии', 'ua']);
 });
+
+test('0.4.5: отказ на первом сообщении (мягкий отказ задания) — следующее сообщение тоже идёт через каскад, а не в CLI машины моста', async () => {
+  const routes: unknown[] = [
+    { action: 'refuse', retryable: false, retryAs: 'answer', message: 'Задание Codex-подтреда не принято…', notes: [] },
+    { action: 'refuse', retryable: true, retryAs: 'limit', message: 'Переход на Codex · Mac: ход повторится автоматически уже на Codex.', notes: [] },
+  ];
+  let calls = 0;
+  const out: string[] = [];
+  const toChild: string[] = [];
+  const stdin = new PassThrough();
+  const done = runSessionRelay(mk('bridge'), ['--input-format', 'stream-json', `--session-id=${SID}`], SID, {
+    start() { let end!: (v: { code: number; transportError: null }) => void; const finished = new Promise<{ code: number; transportError: null }>(r => { end = r; }); return { write(l) { toChild.push(l); }, end() { end({ code: 0, transportError: null }); }, kill() {}, done: finished }; },
+    routeTurn: (async () => routes[calls++] ?? mk('bridge')) as never,
+    finishTurn: async () => {}, feed: async () => {}, limitFromLine: limitFromClaudeLine,
+    stdin, stdout: { write: (d: string) => { out.push(d.trim()); } }, stderr: { write() {} }, now: () => 1_000_000, log() {},
+  }, { routeFirst: true });
+  stdin.write(user('сделай как-нибудь')); await tick();
+  stdin.write(user('/goal полное задание')); await tick();
+  stdin.end();
+  await done;
+  assert.equal(calls, 2, 'второе сообщение прошло routeTurn');
+  assert.equal(toChild.some(l => l.includes('полное задание') || l.includes('как-нибудь')), false, 'ни одно сообщение не ушло в CLI Claude машины моста');
+  assert.equal(JSON.parse(out[out.length - 1]!).api_error_status, 429, 'второй ход — переход на Codex автоповтором');
+});

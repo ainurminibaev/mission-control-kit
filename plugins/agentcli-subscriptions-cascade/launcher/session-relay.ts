@@ -364,6 +364,10 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
           // Штатный автоповтор: ответ мосту на это сообщение без запуска хода, сессия живёт.
           const lines = syntheticRefusal(next.retryAs, next.message, sessionId, ports.now());
           out = out.then(() => { for (const l of lines) ports.stdout.write(`${l}\n`); });
+          // 0.4.5: сообщение в CLI не ушло — следующее тоже идёт через решение каскада. Раньше после
+          // отказа на первом сообщении (мягкий отказ задания, автоповтор) флаг «маршрут на первом
+          // сообщении» сбрасывался, и следующий ход шёл в процесс машины моста без routeTurn.
+          if (!sawUser) routeFirst = true;
           continue;
         }
         if (next.action === 'refuse') {
