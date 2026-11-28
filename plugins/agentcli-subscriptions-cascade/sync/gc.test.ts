@@ -180,3 +180,23 @@ test('0.3.1 п.12: реплики машин, выбывших из каскад
   assert.deepEqual(fx.forgot, [], 'живые единицы не забываются');
   assert.match(formatGc(report), /↺ .* — реплики машин, выбывших из каскада/u);
 });
+
+test('0.4.6 Д14: единица с чужой папкой (тред другого проекта получил чужой app-server) — реплику живого треда gc не удаляет, снимает только свою запись и сессии', async () => {
+  const W = '/srv/projects/vseappki_copy-iso';
+  const bogus: UnitRecord = { unitId: syncUnitId('proj_test', W, '/srv/projects/test'), projectId: 'proj_test', workspace: W, threads: ['thr_sc'] };
+  const real: UnitRecord = { unitId: syncUnitId('proj_vse', W, '/srv/projects/vse'), projectId: 'proj_vse', workspace: W, threads: ['thr_owner'] };
+  assert.equal(replicaTargets(config, bogus, null)[0]!.name, replicaTargets(config, real, null)[0]!.name, 'одна и та же папка реплики');
+  const fx = ports({ units: [bogus, real], live: ['thr_owner'] });
+  const report = await runGc(fx.p, { dryRun: false, onlyThreads: ['thr_sc'] });
+  const verdict = report.units.find(u => u.unitId === bogus.unitId)!.verdict;
+  assert.equal(verdict.action, 'detach', JSON.stringify(verdict));
+  assert.match(verdict.reason, /thr_owner/u);
+  assert.ok(fx.calls.every(c => !c.includes('syncRetireReplica')), `реплика не трогается: ${fx.calls.join('; ')}`);
+  assert.ok(fx.calls.some(c => c.includes('sync terminate')), 'сессии ошибочной единицы сняты');
+  assert.deepEqual(fx.forgot, [bogus.unitId]);
+  assert.match(formatGc(report), /↷ .* папку использует живой тред thr_owner/u);
+  // Владелец папки тоже ушёл — обычная уборка.
+  const both = ports({ units: [bogus, real], live: [] });
+  const all = await runGc(both.p, { dryRun: true });
+  assert.deepEqual(all.units.map(u => u.verdict.action), ['retire', 'retire']);
+});

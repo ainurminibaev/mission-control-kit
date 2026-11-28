@@ -15,6 +15,7 @@ const TITLES: Record<SyncTiming['step'], string> = {
   health: 'проверка конфликтов',
   locks: 'lock-файлы git',
   'resolve-index': 'конфликт .git/index',
+  'resolve-conflict': 'конфликт файла → карантин',
   'env-restore': 'возврат 0600 для .env',
   pause: 'пауза синхронизации',
   snapshot: 'снимок дерева',

@@ -17,7 +17,7 @@ import type {
   AnswerConfirmationInput, AnswerConfirmationOutput, ConfirmPrompt, FinishTurnInput, LimitObservation, NativeProvider, NativeSessions,
   RetryAvailability, RouteNote, RouteTurnInput, RouteTurnOutput, StageLabel, ThreadStatus,
 } from './route-contract.ts';
-import { answerConfirmationInputSchema, finishTurnInputSchema, handoffBriefInputSchema, nativeSessionsSchema, routeTurnInputSchema } from './route-contract.ts';
+import { answerConfirmationInputSchema, finishTurnInputSchema, fitRouteOutput, handoffBriefInputSchema, nativeSessionsSchema, routeTurnInputSchema } from './route-contract.ts';
 import { PrepTracker, type PrepNote } from './prep-progress.ts';
 import type { SyncProgressEvent } from '../sync/orchestrator.ts';
 
@@ -47,6 +47,26 @@ export interface ThreadInfo {
   environmentId?: string | null;
   /** У треда своя рабочая папка (worktree): true; общий checkout проекта: false; неизвестно: null. */
   isolatedWorkspace?: boolean | null;
+  /** 0.4.6 (Д8): рабочая папка — git worktree (файл `.git` с путём опоры); null — неизвестно. */
+  gitWorktree?: boolean | null;
+}
+
+/**
+ * 0.4.6 (Д8): git worktree треда ссылается на `.git` основного репозитория по пути опоры
+ * (`gitdir: /srv/projects/<проект>/.git/worktrees/<имя>`). На исполнителе этого пути нет —
+ * `git status` → «not a git repository», а агент может «починить» его `git init`, и каталог
+ * `.git` уедет на опору вместо файла. Пока общий `.git` не синхронизируется, ход такого треда
+ * идёт только на ступенях опоры; ступени исполнителей для него недоступны с причиной.
+ */
+export const GIT_WORKTREE_REASON = 'git worktree треда работает только на опоре (на исполнителе нет общего .git)';
+export function worktreeGuard(base: HealthLookup, config: CascadeConfig, info: ThreadInfo | null | undefined): HealthLookup {
+  const anchor = config.machines.find(m => m.anchor)?.hostId ?? null;
+  if (!info?.gitWorktree || anchor === null) return base;
+  return (stepId, modelId) => {
+    const step = config.steps.find(st => st.id === stepId);
+    if (step && step.hostId !== anchor) return { available: false, exhausted: false, unknown: false, resetsAt: null, reason: GIT_WORKTREE_REASON };
+    return base(stepId, modelId);
+  };
 }
 
 /** Состояние треда в хранилище плагина: состояние движка + последний ход. */
@@ -56,6 +76,11 @@ export interface StoredThreadState {
   lastRun: { stepId: string; hostId: string; providerId: string; modelId: string | null; at: number } | null;
   /** Ход на машине не-опоре ещё не вернул файлы (finishTurn не прошёл). */
   pendingFlushHostId: string | null;
+  /**
+   * 0.4.6 (Д12): строки конца хода (конфликт файла, файлы не вернулись на опору). Ход уже
+   * закрыт, и лента их не показывала — они выходят первыми строками следующего хода.
+   */
+  carryNotes?: RouteNote[] | null;
   /** Рабочая папка треда на опоре (cwd моста, если мост на опоре); null — основная папка проекта. */
   workspace?: string | null;
   /**
@@ -398,7 +423,7 @@ export interface RouteService {
   /** Идущая подготовка хода треда для строки ленты; null — не готовится. */
   turnProgress(threadId: string): PrepNote | null;
   /** Синхронизация хода на закреплённой машине (app-server Codex). */
-  syncTurn(input: { threadId: string; stepId: string; hostId: string; phase: 'prepare' | 'finish' }): Promise<{ ok: boolean; message: string; cwd: string | null; notes: RouteNote[] }>;
+  syncTurn(input: { threadId: string; stepId: string; hostId: string; phase: 'prepare' | 'finish' }): Promise<{ ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; retryAs?: 'limit' | null }>;
   /** Модель недоступна на аккаунте ступени («requires usage credits»). */
   turnModelUnavailable(input: { threadId: string; stepId: string; modelId: string | null; reason: string }): Promise<{ ok: boolean }>;
   /** Лимит, полученный в ходе: ступень помечается исчерпанной сразу. */
@@ -534,8 +559,21 @@ export function createRouteService(deps: RouteDeps): RouteService {
   async function routeTurn(raw: RouteTurnInput): Promise<RouteTurnOutput> {
     const input = routeTurnInputSchema.parse(raw);
     return serial(input.threadId, async () => {
-      try { return await routeOnce(input, []); } finally { prep.end(input.threadId); }
+      // 0.4.6 (Д15): длинная подпись или заметка не роняет ответ схемой — обрезается.
+      try {
+        const out = await routeOnce(input, []);
+        const carried = input.probe ? [] : await takeCarryNotes(input.threadId);
+        return fitRouteOutput(carried.length ? { ...out, notes: [...carried, ...out.notes] } : out);
+      } finally { prep.end(input.threadId); }
     });
+  }
+
+  /** 0.4.6 (Д12): строки прошлого хода, которые лента не показала, — один раз, первыми. */
+  async function takeCarryNotes(threadId: string): Promise<RouteNote[]> {
+    const stored = await deps.load(threadId).catch(() => undefined);
+    if (!stored?.carryNotes?.length) return [];
+    await deps.save(threadId, { ...stored, carryNotes: null }).catch(() => {});
+    return stored.carryNotes;
   }
 
   /** Решение и подготовка хода; skipped — ступени, пропущенные в этом ходе после сбоя подготовки. */
@@ -685,7 +723,7 @@ export function createRouteService(deps: RouteDeps): RouteService {
       const codexRouted = isSubthreadCodexId(profileId);
       const decide = (at: number): Decision => selectStep({
         preferHostId: prefer, ignoreHome: codexRouted,
-        config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] }, health: withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), now: at,
+        config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] }, health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, info), now: at,
         running: stepId => activeTurns.count(stepId, input.threadId, at),
       });
       const pick = (): Decision => {
@@ -755,7 +793,9 @@ export function createRouteService(deps: RouteDeps): RouteService {
       if (decision.kind === 'wait') {
         await save({ ...stored, profileId, engine: nextThreadState(engine, decision, now) });
         const note = decision.reason === 'exhausted' ? 'Лимиты исчерпаны на всех ступенях — жду сброса.' : 'Квота ступеней неизвестна — перепроверю позже.';
-        return { action: 'refuse', retryable: true, message: refusalText('лимиты', `${note} До ${new Date(decision.until).toISOString()}.`), notes: [{ kind: 'wait', cause: decision.reason === 'exhausted' ? 'reset' : 'recheck', until: decision.until, note, ...(decision.stepId ? { stepId: decision.stepId } : {}) }] };
+        // 0.4.6 (Д10): отказ ожидания — как лимит: provider-retry спросит доступность (blocked до
+        // сброса) и повторит ход сам. До 0.4.6 — код 75 без повтора, тред в error.
+        return { action: 'refuse', retryable: true, retryAs: 'limit', message: refusalText('лимиты', `${note} До ${new Date(decision.until).toISOString()}.`), notes: [{ kind: 'wait', cause: decision.reason === 'exhausted' ? 'reset' : 'recheck', until: decision.until, note, ...(decision.stepId ? { stepId: decision.stepId } : {}) }] };
       }
       if (decision.kind === 'ask-owner') {
         const message = decision.reason === 'wait-too-long'
@@ -1000,7 +1040,7 @@ export function createRouteService(deps: RouteDeps): RouteService {
   }
 
   /** Синхронизация хода на закреплённой машине (app-server Codex): без выбора ступени. */
-  async function syncTurn(input: { threadId: string; stepId: string; hostId: string; phase: 'prepare' | 'finish' }): Promise<{ ok: boolean; message: string; cwd: string | null; notes: RouteNote[] }> {
+  async function syncTurn(input: { threadId: string; stepId: string; hostId: string; phase: 'prepare' | 'finish' }): Promise<{ ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; retryAs?: 'limit' | null }> {
     if (input.phase === 'finish') {
       const out = await finishTurn({ threadId: input.threadId, projectId: null, stepId: input.stepId, hostId: input.hostId, exitCode: 0, limits: [] });
       return { ok: true, message: '', cwd: null, notes: out.notes };
@@ -1008,6 +1048,23 @@ export function createRouteService(deps: RouteDeps): RouteService {
     return serial(input.threadId, async () => {
       const config = await deps.loadConfig();
       const stored = await deps.load(input.threadId).catch(() => undefined);
+      // 0.4.6 (Д6): ступень app-server выбрана при его старте. Исчерпана (лимит из хода,
+      // тестовая квота), выключена или недоступна — ход отказывает как лимит Codex: штатный
+      // мост перезапустит app-server, запускатель выберет ступень заново. Неизвестная квота — не повод.
+      if (stored && config.policies.executionMode === 'provider') {
+        const now = deps.now();
+        const step = config.steps.find(st => st.id === input.stepId);
+        const modelId = stored.lastRun?.stepId === input.stepId ? stored.lastRun.modelId : null;
+        const health = step ? withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks)(input.stepId, modelId) : null;
+        const why = !step || !step.enabled ? 'ступень выключена или убрана из каскада'
+          : health?.exhausted ? `лимит исчерпан${health.resetsAt ? ` до ${utcTime(health.resetsAt)}` : ''}`
+          : health && !health.available ? `недоступна (${(health.reason ?? "причина неизвестна").slice(0, 120)})` : null;
+        if (why) {
+          const label = step ? stageLabel(config, { stepId: step.id, hostId: step.hostId, providerId: step.providerId, modelId }) : null;
+          const message = `${label ? `${label.machine} · ${label.provider ?? 'Codex'}` : 'Ступень Codex'}: ${why} — ход повторится автоматически на следующей ступени.`;
+          return { ok: false, retryAs: 'limit', message, cwd: null, notes: [{ kind: 'problem', message: message.slice(0, 300), stepId: input.stepId.slice(0, 120) }] };
+        }
+      }
       const projectId = stored?.engine.projectId ?? '';
       const anchor = anchorHostId(config);
       if (!deps.sync || !stored || !projectId || (input.hostId === anchor && stored.pendingFlushHostId === null)) return { ok: true, message: '', cwd: null, notes: [] };
@@ -1021,7 +1078,8 @@ export function createRouteService(deps: RouteDeps): RouteService {
       }
       if (input.hostId !== anchor) await deps.save(input.threadId, { ...stored, pendingFlushHostId: input.hostId }).catch(() => {});
       activeTurns.start(input.stepId, input.threadId, deps.now());
-      return { ok: true, message: '', cwd: outcome.cwd, notes };
+      const carried = await takeCarryNotes(input.threadId);
+      return { ok: true, message: '', cwd: outcome.cwd, notes: [...carried, ...notes] };
     });
   }
 
@@ -1083,9 +1141,16 @@ export function createRouteService(deps: RouteDeps): RouteService {
         const outcome = await deps.sync.finishTurn({ threadId: input.threadId, projectId, workspace: stored.workspace ?? null }, { hostId: input.hostId }).catch(error => ({
           ok: false as const, reason: 'error', message: error instanceof Error ? error.message : String(error), conflicts: [], timings: [], notices: [],
         }));
-        notes.push(...syncNotes(config, outcome));
-        if (outcome.ok) await deps.save(input.threadId, { ...stored, pendingFlushHostId: null }).catch(() => {});
-        else notes.push({ kind: 'problem', message: `Файлы после хода не вернулись на опору: ${outcome.message}`.slice(0, 300), stepId: input.stepId });
+        const synced = syncNotes(config, outcome);
+        notes.push(...synced);
+        const failed: RouteNote[] = outcome.ok ? [] : [{ kind: 'problem', message: `Файлы после хода не вернулись на опору: ${outcome.message}`.slice(0, 300), stepId: input.stepId }];
+        notes.push(...failed);
+        const conflicts = synced.flatMap(n => (n.kind === 'notice' && /Конфликт/u.test(n.message) ? [n.message.replace(/^Синхронизация: /u, '')] : []));
+        const carry: RouteNote[] = [...conflicts, ...(outcome.ok ? [] : [`Файлы после хода не вернулись на опору: ${outcome.message}`])]
+          .map(message => ({ kind: 'problem', message: `После прошлого хода: ${message}`.slice(0, 300), stepId: input.stepId }));
+        const saveCarry = carry.length ? { carryNotes: [...(stored.carryNotes ?? []), ...carry].slice(-5) } : {};
+        if (outcome.ok) await deps.save(input.threadId, { ...stored, pendingFlushHostId: null, ...saveCarry }).catch(() => {});
+        else if (carry.length) await deps.save(input.threadId, { ...stored, ...saveCarry }).catch(() => {});
       }
       const rejected = input.limits.find(l => l.status === 'rejected');
       if (rejected) notes.push({ kind: 'problem', message: `Лимит ступени исчерпан${rejected.resetsAt ? ` до ${new Date(rejected.resetsAt).toISOString()}` : ''} — следующий ход пойдёт на следующую ступень.`, stepId: input.stepId });
@@ -1287,7 +1352,7 @@ export function createRouteService(deps: RouteDeps): RouteService {
     const carry = state.carryConsent && state.carryConsent.until > now ? config.steps.find(st => st.id === state.carryConsent!.stepId) : undefined;
     if (carry) forever.push(grant('turn', { stepId: carry.id, bindingEpoch: bindingEpoch(carry), threadId: input.threadId, turnId, projectId, now }, null));
     const { decision } = selectWithFallback({
-      config, accounts: deps.accounts(), health: withObserved(deps.health(config, input.threadId), state.observed, now, state.modelBlocks), now,
+      config, accounts: deps.accounts(), health: worktreeGuard(withObserved(deps.health(config, input.threadId), state.observed, now, state.modelBlocks), config, info), now,
       thread: { ...state.engine, projectId, homeHostId: state.engine.homeHostId ?? info?.hostId ?? null, turnId, skippedStepIds: [], consents: [...state.engine.consents, ...forever], lastRunAt: state.lastRun && state.lastRun.stepId === state.engine.currentStepId ? state.lastRun.at : null },
     }, profileId, rule);
     // Только решённый ход: при «нужно подтверждение» мост остаётся на текущем провайдере,

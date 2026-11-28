@@ -152,6 +152,8 @@ export function threadInfoFrom(response: unknown): ThreadInfo | null {
     environmentId: typeof thread.environmentId === 'string' ? thread.environmentId : null,
     // Своя рабочая папка треда (worktree, копия): ход не должен писать в общий checkout.
     isolatedWorkspace: provision === null ? null : /worktree|copy|clone|isolated/iu.test(provision),
+    // 0.4.6 (Д8): git worktree — `.git`-файл с путём опоры; копия или клон — полноценный `.git`.
+    gitWorktree: provision === null ? null : /worktree/iu.test(provision),
   };
 }
 

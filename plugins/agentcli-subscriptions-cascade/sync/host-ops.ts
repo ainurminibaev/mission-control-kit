@@ -186,6 +186,29 @@ export function safeRel(rel: string): string | null {
   return normalized;
 }
 
+/**
+ * 0.4.6 (Д12): конфликт обычного файла (обе стороны писали один файл) — версия этой
+ * машины уходит в карантин (`<quarantineBase>/<время>-conflict/<путь>`) и удаляется
+ * из реплики: после flush Mutagen (two-way-safe: правка побеждает удаление) вернёт
+ * версию опоры. `.git` не трогается — у него свои правила.
+ */
+export async function quarantineFiles(root: string, paths: readonly string[], quarantineBase: string) {
+  const dir = join(expandHome(quarantineBase), `${stamp()}-conflict`);
+  const moved: string[] = [];
+  for (const raw of paths) {
+    const rel = safeRel(raw);
+    if (!rel || rel === '.git' || rel.startsWith('.git/')) continue;
+    const source = join(root, rel);
+    try { await lstat(source); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+    const target = join(dir, rel);
+    await mkdir(dirname(target), { recursive: true });
+    await cp(source, target, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+    await rm(source, { recursive: true, force: true });
+    moved.push(rel);
+  }
+  return { moved, dir: moved.length ? dir : null };
+}
+
 export async function chmodFiles(root: string, paths: readonly string[], mode: number) {
   const changed: string[] = [];
   for (const raw of paths) {

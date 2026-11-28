@@ -18,7 +18,7 @@ import {
   type ConfirmPrompt, type LimitObservation, type NativeProvider, type RouteNote, type RouteTurnOutput, type RoutedTurn,
 } from '../bridge/route-contract.ts';
 import { parseBridgeAnswer, resolveRoute, type BridgeAnswer } from './confirm.ts';
-import { startCodexRelay } from './codex-relay.ts';
+import { runParkedCodex, startCodexRelay } from './codex-relay.ts';
 import { claudeSessionInfo, claudeSessionPath, flagValue, forkSessionLines, hasConversation, probeArgs, remoteArgs, remoteEnv, replaceModel, resumeOrStart } from './cli-args.ts';
 import { spawn } from 'node:child_process';
 import { resolveRealExecutable, runLocal } from './local.ts';
@@ -58,6 +58,9 @@ export interface LauncherIo {
   now(): number;
   /** Остановка запускателя (SIGTERM от штатного моста): CLI ступени останавливается и там. */
   signal?: AbortSignal;
+  /** 0.4.6: pid процесса запускателя и его родителя — мост узнаёт по ним тред app-server. */
+  pid?: number;
+  ppid?: number;
 }
 
 function logLine(io: LauncherIo, message: string): void {
@@ -121,14 +124,17 @@ export async function routeWithProgress(io: LauncherIo, threadId: string, input:
   try { return await route; } finally { settled = true; await poller.catch(() => undefined); }
 }
 
-/** Чей это app-server Codex: спросить мост каскада (сокет ленты), запасной путь — CASCADE_THREAD_ID. */
+/**
+ * Чей это app-server Codex: спросить мост каскада (сокет ленты) по pid процесса.
+ * 0.4.6 (Д2): запасного «тред из окружения» больше нет — окружение процесса — копия
+ * общего окружения моста и могло нести чужой тред. Адрес сервера — общий, его можно.
+ */
 export type BridgeWho = ({ threadId: string } | { maintenance: true } | { error: string }) & { serverUrl?: string | null };
 
-export function askBridgeThread(io: Pick<LauncherIo, 'env'>, timeoutMs = 5_000): Promise<BridgeWho> {
+export function askBridgeThread(io: Pick<LauncherIo, 'env' | 'pid' | 'ppid'>, timeoutMs = 5_000): Promise<BridgeWho> {
   const path = io.env[LAUNCHER_ENV.feed];
-  const fallbackThread = io.env.CASCADE_THREAD_ID;
   const fallbackServer = io.env.CASCADE_SERVER_URL ?? null;
-  const fallback = (error: string): BridgeWho => (fallbackThread ? { threadId: fallbackThread, serverUrl: fallbackServer } : { error, serverUrl: fallbackServer });
+  const fallback = (error: string): BridgeWho => ({ error, serverUrl: fallbackServer });
   if (!path) return Promise.resolve(fallback('нет сокета моста'));
   return new Promise(resolve => {
     let buffer = '';
@@ -147,10 +153,10 @@ export function askBridgeThread(io: Pick<LauncherIo, 'env'>, timeoutMs = 5_000):
         const serverUrl = typeof answer.serverUrl === 'string' && answer.serverUrl ? answer.serverUrl : fallbackServer;
         if (typeof answer.threadId === 'string') finish({ threadId: answer.threadId, serverUrl });
         else if (answer.maintenance === true) finish({ maintenance: true, serverUrl });
-        else finish({ error: 'непонятный ответ моста' });
+        else finish({ error: typeof (answer as { error?: unknown }).error === 'string' ? String((answer as { error: string }).error).slice(0, 200) : 'непонятный ответ моста', serverUrl });
       } catch { finish({ error: 'непонятный ответ моста' }); }
     });
-    socket.on('connect', () => socket.write(`${JSON.stringify({ whoami: 'codex' })}\n`));
+    socket.on('connect', () => socket.write(`${JSON.stringify({ whoami: 'codex', pid: io.pid ?? null, ppid: io.ppid ?? null })}\n`));
   });
 }
 
@@ -587,20 +593,23 @@ export function codexAppServerArgs(args: readonly string[]): string[] {
 async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Promise<number> {
   // Песочница и сеть — как у штатного треда Codex: параметры моста не меняются (0.3.0).
   const args = codexAppServerArgs(rawArgs);
-  // Старт app-server — это открытие сессии, а не ход: карточку BB здесь не покажет.
-  // Согласие на Codex даётся раньше, в ходе (мост открывает сессию Codex только после «Да»).
-  let decided: RouteTurnOutput;
+  // Согласие на Codex обычно даётся раньше, в ходе (мост открывает сессию Codex только после «Да»).
+  // 0.4.6 (Д3): смена ступени Codex → Codex при перезапуске app-server (лимит прежней ступени)
+  // требует согласия здесь — карточка через мост, как у Claude. Показать её нельзя — отказ с причиной.
+  let route: RoutedTurn;
   try {
-    decided = await routeWithProgress(io, threadId, {
-      threadId, projectId: io.env.BB_PROJECT_ID ?? null, provider: 'codex', requestedModel: null, probe: false, cwd: io.cwd, turnKey: `session-${randomUUID()}`,
-    });
+    route = await routeWithConfirm(io, threadId, { provider: 'codex', requestedModel: null, probe: false });
   } catch (error) {
     return refuseServerDown(io, threadId, error);
   }
-  const route: RoutedTurn = decided.action === 'confirm'
-    ? { action: 'refuse', retryable: true, message: `Ход не запущен: Каскад подписок → подтверждение: ступень ${decided.prompt.to.machine} · Codex ещё не подтверждена — ответьте в карточке хода.`, notes: [] }
-    : decided;
   await sendFeed(io, threadId, route.notes);
+  if (route.action === 'refuse' && (route.retryAs === 'limit' || route.retryAs === 'overload')) {
+    // 0.4.6 (Д1, Д10): переход на Claude или ожидание сброса — ход отказывает как лимит
+    // Codex (автоповтор BB), app-server не поднимается. До 0.4.6 — код 75 и тред в error.
+    logLine(io, `codex parked (${route.retryAs}): ${route.message}`);
+    await runParkedCodex({ stdin: io.stdin, toBridge: line => { io.stdout.write(`${line}\n`); }, message: route.message, log: line => logLine(io, line) });
+    return 0;
+  }
   if (route.action === 'refuse') { io.stderr.write(`${route.message}\n`); return route.retryable ? 75 : 1; }
   // Реле JSON-RPC: пути машины треда → путь ступени, синхронизация на каждый ход.
   const stageCwd = route.cwd;
@@ -615,7 +624,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     bridgeCwd: io.cwd,
     stageCwd: stageCwd && stageCwd !== io.cwd ? stageCwd : null,
     prepare: async () => {
-      const r = await callServer<{ ok: boolean; message: string; notes: RouteNote[] }>(io, 'syncTurn', { threadId, stepId: runRoute.stepId, hostId: runRoute.hostId, phase: 'prepare' }, ROUTE_TIMEOUT_MS);
+      const r = await callServer<{ ok: boolean; message: string; notes: RouteNote[]; retryAs?: 'limit' | null }>(io, 'syncTurn', { threadId, stepId: runRoute.stepId, hostId: runRoute.hostId, phase: 'prepare' }, ROUTE_TIMEOUT_MS);
       await sendFeed(io, threadId, r.notes);
       return r;
     },
@@ -686,7 +695,7 @@ export async function launcherMain(): Promise<never> {
     });
   }
   const code = await runLauncher({
-    env: process.env, argv: process.argv.slice(2), cwd: process.cwd(), fetch,
+    env: process.env, argv: process.argv.slice(2), cwd: process.cwd(), fetch, pid: process.pid, ppid: process.ppid,
     stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, now: Date.now, signal: stop.signal,
   }).catch(error => {
     process.stderr.write(`Каскад подписок: сбой запускателя — ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);

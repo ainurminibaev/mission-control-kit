@@ -383,7 +383,9 @@ test('мост: прежняя сессия Claude недоступна — но
   // Мост перезапущен: BB возобновляет тред по своему providerThreadId — активен Codex.
   bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'thread/resume', params: { threadId: 'thr_1', providerThreadId: 'claude-s0', cwd: '/p', options } }));
   await fx.flush();
-  assert.equal((fx.codex.lines.find(l => l.method === 'thread/resume') as { params: { providerThreadId: string } }).params.providerThreadId, 'codex-s9');
+  // 0.4.6 (Д1): следующий ход возьмёт Claude — resume Codex не поднимает app-server, мост отвечает сам.
+  assert.equal(fx.codex.lines.some(l => l.method === 'thread/resume'), false, 'app-server Codex ради resume не поднимался');
+  assert.deepEqual((out.find(m => m.id === 2) as { result?: unknown } | undefined)?.result, { providerThreadId: 'claude-s0', sessionRestorable: true });
   bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'turn/start', params: { threadId: 'thr_1', providerThreadId: 'claude-s0', clientRequestId: 'creq_4', input: [{ type: 'text', text: 'снова Claude' }], options } }));
   await fx.flush();
   assert.deepEqual(briefs.map(b => [b.mode, b.afterSeq]), [['delta', 12], ['snapshot', 0]]);
@@ -646,4 +648,48 @@ test('S5 сквозь сокет ленты: возврат Codex → Claude —
     if (before.claude === undefined) delete process.env.BB_CLAUDE_CODE_EXECUTABLE; else process.env.BB_CLAUDE_CODE_EXECUTABLE = before.claude;
     if (before.codex === undefined) delete process.env.BB_CODEX_BRIDGE_APP_SERVER_COMMAND; else process.env.BB_CODEX_BRIDGE_APP_SERVER_COMMAND = before.codex;
   }
+});
+
+test('0.4.6 Д1: resume треда на Codex, ход которого возьмёт Claude, — без app-server; ход остался на Codex — сессия восстанавливается перед ходом', async () => {
+  const saved: NativeSessions = { outerId: 'claude-s0', active: 'codex', sessions: { 'claude-code': { nativeId: 'claude-s0', coveredSeq: 12 }, codex: { nativeId: 'codex-s9', coveredSeq: 12 } } };
+  let peek: 'claude-code' | 'codex' = 'claude-code';
+  const fx = switchFixture({
+    nativeSessions: input => ({ sessions: input.sessions ?? saved }),
+    peekProvider: () => ({ providerId: peek, modelId: peek === 'codex' ? 'gpt-6.2-sol' : null, stage: null }),
+    handoffBrief: () => ({ text: 'DELTA', throughSeq: 14 }),
+  });
+  const { bridge, out, codex, options } = fx;
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'thread/resume', params: { threadId: 'thr_1', providerThreadId: 'claude-s0', cwd: '/p', options: { ...options, model: 'auto' } } }));
+  await fx.flush();
+  assert.equal(codex.lines.length, 0, 'мост Codex не трогали');
+  assert.deepEqual((out.find(m => m.id === 2) as { result?: unknown }).result, { providerThreadId: 'claude-s0', sessionRestorable: true });
+  // Пока ход ждал, Claude снова исчерпан — ход остаётся на Codex: сначала resume прежней сессии, потом ход.
+  peek = 'codex';
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'turn/start', params: { threadId: 'thr_1', providerThreadId: 'claude-s0', clientRequestId: 'creq_5', input: [{ type: 'text', text: 'дальше' }], options: { ...options, model: 'auto' } } }));
+  await fx.flush();
+  const methods = codex.lines.map(l => l.method);
+  assert.deepEqual(methods.filter(m => m !== 'initialize'), ['thread/resume', 'turn/start']);
+  const resume = codex.lines.find(l => l.method === 'thread/resume') as { params: { providerThreadId: string; options: { model?: string } } };
+  assert.equal(resume.params.providerThreadId, 'codex-s9');
+  assert.equal(resume.params.options.model, 'gpt-6.2-sol', 'Д4: модель ступени, не профиль каскада');
+  const turn = codex.lines.find(l => l.method === 'turn/start') as { params: { providerThreadId: string } };
+  assert.equal(turn.params.providerThreadId, 'codex-s9');
+});
+
+test('0.4.6 Д4: thread/resume и thread/start в мост Codex — без «auto» в model (Codex не знает профиль каскада)', async () => {
+  const saved: NativeSessions = { outerId: 'codex-s1', active: 'codex', sessions: { codex: { nativeId: 'codex-s1', coveredSeq: 3 } } };
+  const fx = switchFixture({
+    nativeSessions: input => ({ sessions: input.sessions ?? saved }),
+    peekProvider: () => ({ providerId: 'codex', modelId: null, stage: null }),
+  });
+  const { bridge, codex, options } = fx;
+  const codexOptions = { ...options, model: 'auto', providerOptions: { cascade: { ...options.providerOptions.cascade, provider: 'codex' } } };
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'thread/resume', params: { threadId: 'thr_1', providerThreadId: 'codex-s1', cwd: '/p', options: codexOptions } }));
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'thread/start', params: { threadId: 'thr_2', cwd: '/p', options: codexOptions } }));
+  await fx.flush();
+  const opened = codex.lines.filter(l => l.method === 'thread/resume' || l.method === 'thread/start') as { method: string; params: { options: { model?: string } } }[];
+  assert.equal(opened.length, 2);
+  for (const l of opened) assert.equal(l.params.options.model, undefined, `${l.method}: модели профиля нет`);
 });

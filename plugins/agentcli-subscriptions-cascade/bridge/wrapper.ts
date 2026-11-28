@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import type { BridgeAnswer } from '../launcher/confirm.ts';
 import { LAUNCHER_ENV } from '../launcher/main.ts';
 import { historyHint } from './context-brief.ts';
+import { CodexOwners, installChildRecorder } from './codex-owner.ts';
 import type { ConfirmPrompt, NativeSessions, RouteNote } from './route-contract.ts';
 import { catalogFrom } from './static-catalog.ts';
 import { isContinuation, NO_CONTEXT_BLOCK } from './handoff.ts';
@@ -66,6 +67,10 @@ export interface CascadeBridgeOptions {
   socketDir?: string;
   /** Срок ответа штатного моста на служебный thread/start|resume, мс. */
   innerTimeoutMs?: number;
+  /** 0.4.6: таблица «процесс app-server → тред» (тест — своя); по умолчанию — регистратор BB в globalThis. */
+  codexOwners?: CodexOwners;
+  /** Не ставить обёртку регистратора процессов (тесты, где он не нужен). */
+  noChildRecorder?: boolean;
 }
 
 interface Inner { loaded: LoadedNativeBridge; started: boolean; initialized: boolean }
@@ -145,6 +150,12 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
   const startRequests = new Map<string, string>();
   const internalWaiters = new Map<string, (message: Json) => void>();
   const pendingAsks = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+  /**
+   * 0.4.6 (Д1): тред на Codex, чей resume мост ответил сам — следующий ход возьмёт
+   * Claude, app-server Codex ради resume не поднимался. Если ход всё же останется на
+   * Codex, сессия Codex восстанавливается перед этим ходом.
+   */
+  const deferredResume = new Set<string>();
   let initParams: unknown = null;
   let context: BridgeContext | null = null;
   let loadError: NativeLoadError | null = null;
@@ -152,13 +163,15 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
   let feedPath: string | null = null;
   let internalId = 0;
   /**
-   * Тред, команду которого мост последней отдал мосту Codex (он мог поднять app-server).
-   * Процесс моста служит треду своего runtime; запись живёт 10 минут.
+   * 0.4.6 (Д2): тред app-server Codex — по процессу. Штатный мост Codex сообщает
+   * процесс и тред регистратору BB сразу после запуска (codex-owner.ts); «последний
+   * отданный тред» — только запасной путь, когда регистратор не работает.
    */
-  let codexThread: { threadId: string; at: number } | null = null;
+  const owners = options.codexOwners ?? new CodexOwners();
+  if (!options.noChildRecorder && !installChildRecorder((child, threadId) => owners.child(child.pid, threadId))) log('регистратор процессов BB недоступен — тред app-server по запасному пути');
   const noteCodexStart = (threadId: string) => {
-    codexThread = { threadId, at: Date.now() };
-    process.env.CASCADE_THREAD_ID = threadId; // запасной путь, если сокета нет
+    owners.noteThread(threadId);
+    // Адрес сервера один на всех: его можно и через окружение (тред — нельзя, Д2).
     if (serverEnv.BB_SERVER_URL) process.env.CASCADE_SERVER_URL = serverEnv.BB_SERVER_URL;
   };
   // Адрес сервера BB: у процесса моста BB_SERVER_URL может не быть — берём его из
@@ -315,16 +328,17 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
 
   function feedLine(line: string, socket: Socket, signal: AbortSignal): void {
     if (!line.trim()) return;
-    let message: { threadId?: unknown; notes?: unknown; confirm?: unknown; whoami?: unknown };
+    let message: { threadId?: unknown; notes?: unknown; confirm?: unknown; whoami?: unknown; pid?: unknown; ppid?: unknown };
     try { message = JSON.parse(line) as typeof message; } catch (error) { log(`feed: ${String(error)}`); return; }
     // Запускатель app-server Codex не знает свой тред (штатный мост Codex не передаёт
-    // ему BB_THREAD_ID): мост отвечает тредом, для которого он только что открывает
-    // сессию Codex. Нет такого — «maintenance» (служебный app-server без треда).
+    // ему BB_THREAD_ID): мост отвечает по pid процесса (0.4.6, Д2). Служебный app-server
+    // без треда — только если штатный мост сам так его записал (Д7); неизвестный — отказ.
     if (message.whoami === 'codex') {
-      const threadId = codexThread && Date.now() - codexThread.at < 10 * 60_000 ? codexThread.threadId : null;
+      const num = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? v : null);
+      const answer = owners.resolve({ pid: num(message.pid), ppid: num(message.ppid) });
+      log(`whoami pid=${String(message.pid ?? '-')} → ${JSON.stringify(answer)}`);
       // Адрес сервера BB тоже: штатный мост Codex не передаёт app-server и BB_SERVER_URL.
-      const serverUrl = serverEnv.BB_SERVER_URL ?? null;
-      socket.end(`${JSON.stringify(threadId ? { threadId, serverUrl } : { maintenance: true, serverUrl })}\n`);
+      socket.end(`${JSON.stringify({ ...answer, serverUrl: serverEnv.BB_SERVER_URL ?? null })}\n`);
       return;
     }
     if (typeof message.threadId !== 'string') return;
@@ -492,9 +506,24 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       if (target !== active) log(`switch ${threadId} ${active}→${target} skipped: ${!state ? 'нет сессии треда' : 'нет параметров сессии'}`);
       const next = { ...params };
       toNative(next, state);
-      if (active === 'codex') next.options = optionsFor(params.options, 'codex', peek?.providerId === 'codex' ? peek.modelId : null);
+      const modelId = peek?.providerId === 'codex' ? peek.modelId : null;
+      if (active === 'codex') next.options = optionsFor(params.options, 'codex', modelId);
+      if (active === 'codex' && deferredResume.has(threadId) && state && template) {
+        // Resume был отложен (ждали перехода на Claude), а ход остаётся на Codex: сначала сессия.
+        const inner = await ensureInner('codex', digests.codex ?? null);
+        const session = state.sessions.codex;
+        if (session) {
+          noteCodexStart(threadId);
+          const resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: session.nativeId, options: optionsFor(template.options ?? params.options, 'codex', modelId) });
+          if (resumed.error) throw new Error(`Codex: прежняя сессия не восстановилась — ${String(rec(resumed.error).message ?? 'ошибка')}`);
+        }
+        deferredResume.delete(threadId);
+        threadInner.set(threadId, inner);
+        log(`resume ${threadId} codex (отложенный) перед ходом`);
+      }
       return { provider: active, params: next };
     }
+    deferredResume.delete(threadId);
 
     const inner = await ensureInner(target, digests[target] ?? null);
     awaitingTurn.set(threadId, []);
@@ -595,10 +624,33 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         const switched = await prepareTurnStart(threadId, params, provider, digests);
         provider = switched.provider;
         outgoing = JSON.stringify({ ...message, params: switched.params });
-      } else if (state && typeof params.providerThreadId === 'string') {
+      } else {
         const next = { ...params };
-        toNative(next, state);
-        if (next.providerThreadId !== params.providerThreadId) outgoing = JSON.stringify({ ...message, params: next });
+        if (state && typeof params.providerThreadId === 'string') toNative(next, state);
+        const opening = method === 'thread/start' || method === 'thread/resume' || method === 'thread/fork';
+        if (threadId && provider === 'codex' && opening) {
+          let modelId: string | null = null;
+          if (method === 'thread/resume' && state?.active === 'codex' && message.id !== undefined) {
+            // 0.4.6 (Д1): следующий ход возьмёт Claude — app-server Codex не поднимаем (его запускатель
+            // при старте отказал бы кодом 75: неповторяемая ошибка, тред в error). Переход — на turn/start.
+            const peek = await server.call<{ providerId: NativeProviderId | null; modelId: string | null }>('peekProvider', {
+              threadId, requestedModel: typeof rec(params.options).model === 'string' ? rec(params.options).model : null,
+            }).catch(error => { log(`peekProvider ${threadId}: ${String(error)}`); return null; });
+            if (peek?.providerId === 'claude-code' && state.sessions.codex) {
+              deferredResume.add(threadId);
+              const outer = typeof params.providerThreadId === 'string' ? params.providerThreadId : state.outerId;
+              log(`resume ${threadId} codex отложен: ход возьмёт Claude`);
+              reply(message.id, { providerThreadId: outer, sessionRestorable: true });
+              return;
+            }
+            modelId = peek?.providerId === 'codex' ? peek.modelId : null;
+          }
+          // 0.4.6 (Д4): сессия Codex открывается без профиля каскада в model («auto» Codex не знает).
+          next.options = optionsFor(params.options, 'codex', modelId);
+          deferredResume.delete(threadId);
+        }
+        const changed = JSON.stringify(next) !== JSON.stringify(params);
+        if (changed) outgoing = JSON.stringify({ ...message, params: next });
       }
     } catch (error) {
       const text = error instanceof NativeLoadError ? nativeLoadHint(error) : error instanceof Error ? error.message : String(error);

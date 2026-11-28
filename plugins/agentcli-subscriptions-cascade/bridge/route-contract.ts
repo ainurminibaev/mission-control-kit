@@ -152,6 +152,47 @@ export type RouteTurnOutput = z.infer<typeof routeTurnOutputSchema>;
 /** Итог хода после карточек подтверждения: запуск или отказ. */
 export type RoutedTurn = Exclude<RouteTurnOutput, { action: 'confirm' }>;
 
+/**
+ * 0.4.6 (Д15): значение под схему — строки и массивы длиннее предела обрезаются по
+ * сообщениям схемы (too_big), до 6 проходов. Не вышло — ok: false.
+ */
+export function fitToSchema<T>(schema: z.ZodType<T>, value: unknown): { ok: true; value: T } | { ok: false } {
+  let current: unknown = structuredClone(value);
+  for (let pass = 0; pass < 6; pass += 1) {
+    const parsed = schema.safeParse(current);
+    if (parsed.success) return { ok: true, value: parsed.data };
+    let changed = false;
+    for (const issue of parsed.error.issues) {
+      const max = (issue as { maximum?: unknown }).maximum;
+      if (issue.code !== 'too_big' || (typeof max !== 'number' && typeof max !== 'bigint')) continue;
+      const limit = Number(max);
+      const path = issue.path;
+      if (path.length === 0) {
+        if (typeof current === 'string' && current.length > limit) { current = limit > 1 ? `${current.slice(0, limit - 1)}…` : current.slice(0, limit); changed = true; }
+        continue;
+      }
+      let parent: unknown = current;
+      for (const key of path.slice(0, -1)) parent = parent !== null && typeof parent === 'object' ? (parent as Record<PropertyKey, unknown>)[key as PropertyKey] : undefined;
+      if (parent === null || typeof parent !== 'object') continue;
+      const key = path[path.length - 1] as PropertyKey;
+      const item = (parent as Record<PropertyKey, unknown>)[key];
+      if (typeof item === 'string' && item.length > limit) { (parent as Record<PropertyKey, unknown>)[key] = limit > 1 ? `${item.slice(0, limit - 1)}…` : item.slice(0, limit); changed = true; }
+      else if (Array.isArray(item) && item.length > limit) { (parent as Record<PropertyKey, unknown>)[key] = item.slice(-limit); changed = true; }
+    }
+    if (!changed) break;
+  }
+  return { ok: false };
+}
+
+/** Ответ routeTurn под схему ответа: обрезка длинного, непригодные заметки — долой. */
+export function fitRouteOutput(out: RouteTurnOutput): RouteTurnOutput {
+  const whole = fitToSchema(routeTurnOutputSchema, out);
+  if (whole.ok) return whole.value;
+  const notes = (Array.isArray(out.notes) ? out.notes : []).flatMap(note => { const r = fitToSchema(routeNoteSchema, note); return r.ok ? [r.value] : []; });
+  const again = fitToSchema(routeTurnOutputSchema, { ...out, notes });
+  return again.ok ? again.value : out;
+}
+
 export const answerConfirmationInputSchema = z.object({
   threadId: z.string().min(1),
   projectId: z.string().nullable().default(null),
@@ -273,7 +314,7 @@ export const executorRpcContract = defineRpcContract({
    */
   syncTurn: {
     input: z.object({ threadId: z.string().min(1), stepId: z.string(), hostId: z.string(), phase: z.enum(['prepare', 'finish']) }),
-    output: z.object({ ok: z.boolean(), message: z.string(), cwd: z.string().nullable(), notes: z.array(routeNoteSchema) }),
+    output: z.object({ ok: z.boolean(), message: z.string(), cwd: z.string().nullable(), notes: z.array(routeNoteSchema), retryAs: z.enum(['limit']).nullable().optional() }),
   },
   /** Модель недоступна на аккаунте ступени («requires usage credits»): попытка ступень × модель снимается. */
   turnModelUnavailable: {

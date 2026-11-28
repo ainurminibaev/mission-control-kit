@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { syncIgnores } from '../config.ts';
 import type { CascadeConfig, Machine } from '../contract.ts';
 import { syncHostContract } from './contract.ts';
-import { runGc, type GcOptions, type GcPorts, type GcReport, type ThreadRecord, type UnitRecord } from './gc.ts';
+import { runGc, threadFromWorkspace, type GcOptions, type GcPorts, type GcReport, type ThreadRecord, type UnitRecord } from './gc.ts';
 import { symlinkModeFor, type SyncModeExt } from './mutagen.ts';
 import { projectSlug, SyncOrchestrator, type ProjectSyncState, type SyncHostCall, type SyncMachine, type SyncProgress, type SyncProjectContext, type SyncResult, type SyncStepRef, type SyncThreadRef } from './orchestrator.ts';
 
@@ -141,6 +141,19 @@ export function folderIn(ctx: Pick<SyncProjectContext, 'anchor' | 'anchorRealPat
   return posix.join(machine.sharedPath.replace(/\/+$/u, ''), ctx.slug);
 }
 
+/**
+ * 0.4.6 (Д14): рабочая папка worktree BB (`…/worktrees/<тред>-<n>/…`) принадлежит треду
+ * из пути. Тред другого проекта — значит, ход пришёл не от своего треда (так было при Д2:
+ * app-server чужого треда получил ID тестового): единицу с чужой папкой не заводим.
+ * Проект владельца неизвестен — не мешаем (подтред в окружении родителя — тот же проект).
+ */
+export async function foreignWorkspaceOwner(workspace: string, threadId: string, projectId: string, ownerProjectOf: (threadId: string) => Promise<string | null>): Promise<string | null> {
+  const owner = threadFromWorkspace(workspace);
+  if (!owner || owner === threadId) return null;
+  const ownerProject = await ownerProjectOf(owner).catch(() => null);
+  return ownerProject && ownerProject !== projectId ? owner : null;
+}
+
 /** Статусы треда, при которых его ход ещё может идти. */
 const LIVE_STATUSES = new Set(['active', 'running', 'starting', 'stopping', 'working', 'busy']);
 
@@ -187,6 +200,12 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
     const projectDefault = anchor ? projectSourceOn(await projectOf(thread.projectId), anchor.hostId) : null;
     const unitId = syncUnitId(thread.projectId, thread.workspace, projectDefault);
     if (unitId !== thread.projectId) {
+      const foreign = await foreignWorkspaceOwner(thread.workspace, thread.threadId, thread.projectId, async owner => {
+        const raw = await bb.sdk.threads.get({ threadId: owner }) as unknown as { thread?: { projectId?: unknown }; projectId?: unknown };
+        const value = raw?.thread?.projectId ?? raw?.projectId;
+        return typeof value === 'string' ? value : null;
+      });
+      if (foreign) throw new Error(`рабочая папка ${thread.workspace} принадлежит треду ${foreign} другого проекта — ход в чужую папку не пойдёт`);
       // Треды единицы — для gc (единица живёт, пока жив хоть один её тред).
       const prev = await bb.storage.kv.get<{ threads?: string[] }>(UNIT_KEY(unitId)).catch(() => undefined);
       const threads = [...new Set([...(prev?.threads ?? []), thread.threadId])].slice(-50);
@@ -350,6 +369,25 @@ export const syncRpcContract = defineRpcContract({
   syncTeardown: { input: z.object({ projectId: z.string().min(1), removeMount: z.boolean().default(false) }), output: resultSchema },
 });
 
+/**
+ * 0.4.6 (Д13): статус единицы для RPC — терпимо к состоянию после конфликта и старым
+ * записям (писатель только со списком тредов, без since, лишние поля). До 0.4.6 такой
+ * статус не проходил схему ответа: HTTP 500 «rpc output validation failed».
+ */
+export function statusWire(status: { mode: unknown; writer?: unknown; anchorTurns?: unknown }) {
+  const rec = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null);
+  const writer = rec(status.writer);
+  const threads = writer ? Object.keys(rec(writer.threads) ?? {}) : [];
+  const threadId = typeof writer?.threadId === 'string' && writer.threadId ? writer.threadId : threads[0] ?? '';
+  const since = typeof writer?.since === 'number' && Number.isFinite(writer.since) ? writer.since : 0;
+  const mode = status.mode === 'warm' || status.mode === 'off' || status.mode === 'lazy' ? status.mode : 'lazy';
+  return {
+    mode: mode as 'lazy' | 'warm' | 'off',
+    writer: writer ? { hostId: typeof writer.hostId === 'string' ? writer.hostId : '', threadId, since } : null,
+    anchorTurns: Object.keys(rec(status.anchorTurns) ?? {}),
+  };
+}
+
 const toWire = (r: SyncResult) => ({
   ok: r.ok, reason: r.ok ? null : r.reason, message: r.ok ? null : r.message, conflicts: r.ok ? [] : r.conflicts, timings: r.timings, notices: r.notices,
 });
@@ -358,10 +396,7 @@ const toWire = (r: SyncResult) => ({
 export function registerSyncServer(bb: BbPluginApi, loadConfig: () => Promise<{ config: CascadeConfig }>): SyncService {
   const service = createSyncService(bb, loadConfig);
   bb.rpc.register(syncRpcContract, {
-    syncStatus: async ({ projectId }) => {
-      const status = await service.status(projectId);
-      return { mode: status.mode, writer: status.writer ? { hostId: status.writer.hostId, threadId: status.writer.threadId, since: status.writer.since } : null, anchorTurns: Object.keys(status.anchorTurns) };
-    },
+    syncStatus: async ({ projectId }) => statusWire(await service.status(projectId)),
     syncAnchorSsh: async ({ hostId }) => ({ target: await service.anchorSsh(hostId) }),
     syncSetAnchorSsh: async ({ hostId, target }) => { await service.setAnchorSsh(hostId, target); return { target: await service.anchorSsh(hostId) }; },
     syncApplyMode: async ({ projectId }) => toWire(await service.applyMode(projectId)),

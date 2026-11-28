@@ -3,7 +3,7 @@
 //   handlers: { probe, ...syncHostHandlers },
 import type { ExperimentalHostRpcHandlers } from '@get-bb/plugin-sdk/host';
 import type { SyncHostContract } from './contract.ts';
-import { chmodFiles, ensureBindMount, inspectProjectFolder, envModes, expandHome, gitLocks, listReplicas, mutagen, prepareBeta, quarantine, removeBindMount, removeGitFiles, retireReplica, writeSnapshot } from './host-ops.ts';
+import { chmodFiles, ensureBindMount, inspectProjectFolder, envModes, expandHome, gitLocks, listReplicas, mutagen, prepareBeta, quarantine, quarantineFiles, removeBindMount, removeGitFiles, retireReplica, writeSnapshot } from './host-ops.ts';
 
 export const syncHostHandlers: ExperimentalHostRpcHandlers<SyncHostContract> = {
   syncMutagen: ({ args, timeoutMs }) => mutagen(args, timeoutMs),
@@ -14,6 +14,7 @@ export const syncHostHandlers: ExperimentalHostRpcHandlers<SyncHostContract> = {
   syncChmod: ({ root, paths, mode }) => chmodFiles(root, paths, mode),
   syncGitLocks: ({ root }) => gitLocks(root),
   syncRemoveGitFiles: ({ root, paths }) => removeGitFiles(root, paths),
+  syncQuarantineFiles: ({ root, paths, quarantineBase }) => quarantineFiles(root, paths, quarantineBase),
   syncEnsureBindMount: ({ source, target }) => ensureBindMount(source, target),
   syncRemoveBindMount: ({ target }) => removeBindMount(target),
   syncInspect: ({ root, ignores, maxFiles, maxBytes }) => inspectProjectFolder(root, ignores, { maxFiles, maxBytes }),

@@ -7,7 +7,15 @@
 //   возвращаются на опору. Перед `turn/start` (кроме первого, его подготовил
 //   маршрут) — подготовка файлов; после `turn/completed` — возврат на опору.
 //   Подготовка не удалась — мост получает ошибку на этот `turn/start`.
+// - 0.4.6 (Д6, Д10, Д1): отказ «как лимит» (ступень исчерпана посреди жизни
+//   app-server, ожидание сброса, переход на Claude при старте app-server) мост
+//   получает в форме настоящего лимита Codex: ход открыт и завершён ошибкой с
+//   `codexErrorInfo: usageLimitExceeded`. Штатный мост Codex относит её к
+//   `rate-limit`: provider-retry спрашивает доступность каскада и повторяет ход,
+//   а сам мост перед следующим ходом перезапускает app-server — запускатель
+//   снова выбирает ступень. Код выхода 75 до 0.4.6 давал неповторяемую ошибку.
 // - Песочница и сеть: как у штатного треда Codex — параметры моста не меняются.
+import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { LimitObservation } from '../bridge/route-contract.ts';
 
@@ -40,8 +48,8 @@ export interface CodexRelayPorts {
   /** Путь проекта у моста и на машине ступени; null или одинаковые — без перевода. */
   bridgeCwd: string;
   stageCwd: string | null;
-  /** Подготовка файлов к ходу (не первому). */
-  prepare(): Promise<{ ok: boolean; message: string }>;
+  /** Подготовка файлов к ходу (не первому); retryAs: 'limit' — отказ как лимит Codex (0.4.6). */
+  prepare(): Promise<{ ok: boolean; message: string; retryAs?: 'limit' | null }>;
   /** Возврат файлов на опору после хода. */
   finish(): Promise<void>;
   /**
@@ -72,8 +80,11 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
         if (!prepared) {
           const ready = await ports.prepare().catch(error => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
           if (!ready.ok) {
-            ports.log(`codex turn refused: ${ready.message}`);
-            if (message.id !== undefined) ports.toBridge(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: ready.message } }));
+            ports.log(`codex turn refused${'retryAs' in ready && ready.retryAs ? ` (${ready.retryAs})` : ''}: ${ready.message}`);
+            const codexThread = typeof (message.params as Json | undefined)?.threadId === 'string' ? String((message.params as Json).threadId) : null;
+            if (message.id !== undefined && 'retryAs' in ready && ready.retryAs === 'limit' && codexThread) {
+              for (const out of codexLimitTurn(message.id, codexThread, ready.message)) ports.toBridge(out);
+            } else if (message.id !== undefined) ports.toBridge(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: ready.message } }));
             continue;
           }
           prepared = true;
@@ -104,6 +115,68 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
       finishing = finishing.then(() => ports.finish()).catch(error => ports.log(`codex finish: ${String(error)}`));
     },
   };
+}
+
+/**
+ * 0.4.6: ход Codex, завершённый ошибкой лимита, — строки app-server для штатного моста:
+ * ответ на `turn/start`, `turn/started`, `error` (usageLimitExceeded, без повтора внутри
+ * Codex) и `turn/completed` со статусом failed. Формы — протокол app-server, как его
+ * разбирает штатный мост Codex BB 0.50 (Vc/sP, перевод `error` → provider.error rate-limit).
+ */
+export function codexLimitTurn(requestId: unknown, codexThreadId: string, message: string, turnId = `cascade-limit-${randomUUID()}`): string[] {
+  const error = { message, codexErrorInfo: 'usageLimitExceeded', additionalDetails: null };
+  const turn = (status: string, err: unknown) => ({ id: turnId, status, items: [], error: err });
+  return [
+    { jsonrpc: '2.0', id: requestId, result: { turn: turn('inProgress', null) } },
+    { jsonrpc: '2.0', method: 'turn/started', params: { threadId: codexThreadId, turn: turn('inProgress', null) } },
+    { jsonrpc: '2.0', method: 'error', params: { threadId: codexThreadId, turnId, error, willRetry: false } },
+    { jsonrpc: '2.0', method: 'turn/completed', params: { threadId: codexThreadId, turn: turn('failed', error) } },
+  ].map(m => JSON.stringify(m));
+}
+
+export interface ParkedCodexPorts {
+  stdin: NodeJS.ReadableStream;
+  toBridge(line: string): void;
+  /** Причина отказа: её увидит пользователь в ошибке хода. */
+  message: string;
+  log(line: string): void;
+}
+
+/**
+ * 0.4.6 (Д1, Д10): app-server «на паузе». Маршрут при старте app-server отказал с
+ * автоповтором (переход на Claude, ожидание сброса): вместо выхода с кодом 75
+ * (неповторяемая ошибка хода) запускатель сам отвечает штатному мосту — рукопожатие,
+ * resume прежней сессии — и отдаёт ход как лимит Codex. Новую сессию Codex
+ * (thread/start) на паузе не создаёт — ошибка с причиной. Конец stdin — выход.
+ */
+export async function runParkedCodex(ports: ParkedCodexPorts): Promise<void> {
+  const input = createInterface({ input: ports.stdin, crlfDelay: Infinity });
+  const reply = (id: unknown, result: unknown) => ports.toBridge(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  const fail = (id: unknown, text: string) => ports.toBridge(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: text } }));
+  for await (const line of input) {
+    let message: Json;
+    try { message = JSON.parse(line) as Json; } catch { continue; }
+    const id = message.id;
+    const method = typeof message.method === 'string' ? message.method : null;
+    if (method === null || id === undefined) continue; // ответы и уведомления — некому
+    const params = (message.params ?? {}) as Json;
+    switch (method) {
+      case 'initialize': reply(id, { userAgent: 'cascade-parked/0.0.0' }); break;
+      case 'skills/extraRoots/set': reply(id, {}); break;
+      case 'thread/resume':
+        if (typeof params.threadId === 'string' && params.threadId) reply(id, { thread: { id: params.threadId } });
+        else fail(id, ports.message);
+        break;
+      case 'turn/start': {
+        const thread = typeof params.threadId === 'string' ? params.threadId : null;
+        ports.log(`parked turn → limit: ${ports.message}`);
+        if (thread) for (const out of codexLimitTurn(id, thread, ports.message)) ports.toBridge(out);
+        else fail(id, ports.message);
+        break;
+      }
+      default: fail(id, `Каскад подписок: app-server на паузе — ${ports.message}`);
+    }
+  }
 }
 
 /**

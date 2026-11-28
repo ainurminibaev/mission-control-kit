@@ -3873,6 +3873,12 @@ proxy-manager 0.3.6: свой значок «Прокси».
   задание — ответ хода и ожидание вместо ошибки. Шаг — `subscriptions-cascade-0-4-4`.
 - 0.4.5: после отказа на первом сообщении следующее идёт через `routeTurn` (реле Claude);
   заголовок `bb thread tell` не мешает `/goal`. Шаг — `subscriptions-cascade-0-4-5`.
+- 0.4.6: тред app-server Codex по pid (регистратор процессов BB, Д2/Д7/Д14); отказы Codex —
+  ход-лимит Codex с автоповтором (Д1/Д6/Д10), resume без app-server при переходе на Claude,
+  модель ступени в resume (Д4); конфликт файла — карантин версии исполнителя (Д12); gc не
+  трогает реплику, папку которой использует живой тред другой единицы; worktree-треды — только на опоре (Д8).
+  Опирается на `recordChildIo` штатного моста Codex BB 0.50 (`launcher/native-codex.test.ts`).
+  Шаг — `subscriptions-cascade-0-4-6`.
 
 Опирается на BB 0.50.1: плоский каталог моделей (≤ 64), `threads.spawn({ pluginMetadata,
 environment: reuse })`, `threads.getPluginMetadata`, `providerThreadId` в событиях треда,

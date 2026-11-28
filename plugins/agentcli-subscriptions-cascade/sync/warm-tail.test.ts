@@ -101,7 +101,8 @@ test('свой незакрытый ход (finishTurn не дошёл) на т�
   s.fake.log.length = 0;
   const again = await s.timed(() => s.sync.prepareTurn(T, { hostId: MAC }));
   assert.equal(again.r.ok, true);
-  assert.deepEqual(steps(s.fake.log), ['host_mac: mutagen flush W']);
+  // 0.4.6 (Д12): быстрый путь проверяет W (список сессий) — конфликт не продолжается молча.
+  assert.deepEqual(steps(s.fake.log), ['host_mac: mutagen flush W', 'host_mac: mutagen list']);
   assert.ok(again.ms <= 3_000);
 });
 
