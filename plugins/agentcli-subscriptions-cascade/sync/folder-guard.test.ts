@@ -8,8 +8,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FakeMutagen } from './fake-mutagen.ts';
-import { inspectProjectFolder, removeBindMount, riskyProjectPath } from './host-ops.ts';
-import { SyncOrchestrator, type ProjectSyncState, type SyncProjectContext } from './orchestrator.ts';
+import { homeMarker, inspectProjectFolder, removeBindMount, riskyProjectPath } from './host-ops.ts';
+import { FOLDER_RULES, SyncOrchestrator, type ProjectSyncState, type SyncProjectContext } from './orchestrator.ts';
 import { createRouteService, type RouteDeps, type StoredThreadState } from '../bridge/route-service.ts';
 import { ACCOUNTS, NOW, TRU, TRU_MAX, MAC_GW, config, exhausted, ok, thread } from '../fixtures.ts';
 
@@ -34,10 +34,16 @@ test('проверка папки: маркеры домашнего катал�
     const big = await inspectProjectFolder(dir, [], { maxFiles: 10, maxBytes: 1e9 });
     assert.equal(big.ok, false);
     assert.match(big.reason!, /больше предела синхронизации/u);
-    await mkdir(join(dir, '.codex'));
-    const home = await inspectProjectFolder(dir, ['node_modules'], { maxFiles: 10, maxBytes: 1e9 });
+    // 0.4.3: проектные .claude/.codex/.bb/.secrets — не признак домашнего каталога.
+    for (const d of ['.claude', '.codex', '.bb', '.secrets', '.playwright-cli']) await mkdir(join(dir, d));
+    await writeFile(join(dir, '.claude', '.cc-writes'), '');
+    await writeFile(join(dir, '.gitignore'), 'node_modules\n');
+    const project = await inspectProjectFolder(dir, ['node_modules'], { maxFiles: 50, maxBytes: 1e9 });
+    assert.equal(project.ok, true, project.reason ?? '');
+    await mkdir(join(dir, '.ssh'));
+    const home = await inspectProjectFolder(dir, ['node_modules'], { maxFiles: 50, maxBytes: 1e9 });
     assert.equal(home.ok, false);
-    assert.match(home.reason!, /есть \.codex — похоже на домашний каталог/u);
+    assert.match(home.reason!, /домашний каталог: на верхнем уровне есть \.ssh$/u, 'причина — точный признак');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -135,4 +141,20 @@ test('подготовка, которая висит дольше предел�
   const r = await createRouteService(d).routeTurn({ threadId: 'thr_1', projectId: 'proj_1', provider: 'claude-code', requestedModel: `pin:${MAC_GW}`, cwd: '/srv/p', turnKey: 'k' });
   assert.ok(Date.now() - t0 < 3_000);
   assert.ok(r.action === 'refuse' && /дольше 0 мин \(шаг: env-read\)/u.test(r.message), JSON.stringify(r));
+});
+
+test('0.4.3: признаки домашнего каталога — .ssh/.bb-machines сразу, файлы профиля — только сочетанием', () => {
+  assert.equal(homeMarker(['.claude', '.codex', '.bb', '.secrets', '.gitignore', '.playwright-cli', 'src']), null, 'живая папка vseappki_copy');
+  assert.match(homeMarker(['.bb-machines', 'src'])!, /\.bb-machines/u);
+  assert.equal(homeMarker(['.profile', 'src']), null, 'один файл профиля — не признак');
+  assert.match(homeMarker(['.bash_history', '.claude.json'])!, /\.claude\.json, \.bash_history/u);
+  assert.match(homeMarker(['.cache', '.local', '.profile'])!, /\.profile, \.cache \+ \.local/u);
+});
+
+test('0.4.3: вердикт прежних правил (без rules) не действует — папка перепроверяется', async () => {
+  const o = orchestrator({ ok: true, reason: null });
+  o.states.set('proj_1', { version: 1, writer: null, anchorTurns: {}, inspected: { root: '/root', at: 1_000_000, ok: false, reason: 'в папке проекта /root есть .claude — похоже на домашний каталог' } });
+  await o.sync.prepareTurn(T, { hostId: 'host_itab' });
+  assert.equal(o.fake.inspectCalls, 1, 'старый вердикт пересчитан');
+  assert.equal(o.states.get('proj_1')!.inspected!.rules, FOLDER_RULES);
 });

@@ -108,7 +108,7 @@ export interface ProjectSyncState {
   /** 0.3.6: открытый тёплый хвост; null/нет — W на паузе. */
   tail?: TailState | null;
   /** 0.4.2: проверка папки проекта (предохранитель); перепроверка раз в сутки или при смене папки. */
-  inspected?: { root: string; at: number; ok: boolean; reason: string | null } | null;
+  inspected?: { root: string; at: number; ok: boolean; reason: string | null; rules?: number } | null;
 }
 
 export interface SyncStore {
@@ -202,6 +202,9 @@ export function projectSlug(name: string, fallbackId: string): string {
   const slug = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 64);
   return slug || fallbackId.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
 }
+
+/** Версия правил проверки папки проекта: меняется — сохранённые вердикты недействительны. */
+export const FOLDER_RULES = 2;
 
 export class SyncOrchestrator {
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -629,11 +632,12 @@ export class SyncOrchestrator {
   private async guardFolder(ctx: SyncProjectContext, state: ProjectSyncState, timings: SyncTiming[]): Promise<{ ok: boolean; reason: string | null }> {
     const root = ctx.anchorRealPath;
     const cached = state.inspected;
-    if (cached && cached.root === root && this.now() - cached.at < 24 * 3_600_000) return cached;
+    // 0.4.3: вердикт пересчитывается при смене правил проверки (FOLDER_RULES), а не только раз в сутки.
+    if (cached && cached.root === root && cached.rules === FOLDER_RULES && this.now() - cached.at < 24 * 3_600_000) return cached;
     const limits = this.deps.syncLimits ?? { maxFiles: 200_000, maxBytes: 2e9 };
     const out = await this.timed(timings, 'inspect', ctx.anchor.hostId, () => this.deps.call(ctx.anchor.hostId, 'syncInspect', { root, ignores: ctx.ignores, ...limits }),
       r => (r.ok ? `${r.files} файлов` : r.reason ?? undefined));
-    state.inspected = { root, at: this.now(), ok: out.ok, reason: out.reason };
+    state.inspected = { root, at: this.now(), ok: out.ok, reason: out.reason, rules: FOLDER_RULES };
     await this.deps.store.set(ctx.projectId, state);
     return state.inspected;
   }

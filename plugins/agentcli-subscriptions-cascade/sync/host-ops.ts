@@ -260,8 +260,24 @@ export function riskyProjectPath(path: string, home: string | null = null): stri
   return null;
 }
 
-/** Файлы и папки верхнего уровня, по которым видно домашний каталог или каталог ключей. */
-export const HOME_MARKERS = ['.ssh', '.codex', '.claude', '.bb-machines', '.gnupg', '.aws', '.kube', '.docker'];
+/**
+ * 0.4.3: признаки домашнего каталога на верхнем уровне. Проектные `.claude/`, `.codex/`, `.bb/`,
+ * `.secrets/` признаком НЕ являются (настройки агентов в репозитории — норма).
+ * - сразу: `.ssh` (ключи), `.bb-machines` (данные BB машины);
+ * - сочетание (не меньше двух): файлы оболочки и профиля пользователя.
+ */
+export const HOME_STRONG_MARKERS = ['.ssh', '.bb-machines'];
+export const HOME_SOFT_MARKERS = ['.claude.json', '.bash_history', '.zsh_history', '.profile', '.bashrc', '.zshrc'];
+
+/** Точный признак домашнего каталога по именам верхнего уровня (чистая); null — не похоже. */
+export function homeMarker(names: readonly string[]): string | null {
+  const set = new Set(names);
+  const strong = HOME_STRONG_MARKERS.filter(n => set.has(n));
+  if (strong.length) return `на верхнем уровне есть ${strong.join(', ')}`;
+  const soft = HOME_SOFT_MARKERS.filter(n => set.has(n));
+  if (set.has('.cache') && set.has('.local')) soft.push('.cache + .local');
+  return soft.length >= 2 ? `на верхнем уровне файлы домашнего каталога: ${soft.join(', ')}` : null;
+}
 
 export interface ProjectInspection { ok: boolean; reason: string | null; files: number; bytes: number; truncated: boolean }
 
@@ -273,8 +289,8 @@ export async function inspectProjectFolder(root: string, ignores: readonly strin
   const risky = riskyProjectPath(root, homedir());
   if (risky) return { ok: false, reason: `папка проекта ${resolve(root)} — ${risky}`, files: 0, bytes: 0, truncated: false };
   const top = await readdir(root).catch(() => [] as string[]);
-  const markers = top.filter(name => HOME_MARKERS.includes(name));
-  if (markers.length) return { ok: false, reason: `в папке проекта ${resolve(root)} есть ${markers.join(', ')} — похоже на домашний каталог`, files: 0, bytes: 0, truncated: false };
+  const marker = homeMarker(top);
+  if (marker) return { ok: false, reason: `папка проекта ${resolve(root)} — домашний каталог: ${marker}`, files: 0, bytes: 0, truncated: false };
   const ignored = ignoreMatcher(ignores);
   let files = 0;
   let bytes = 0;
