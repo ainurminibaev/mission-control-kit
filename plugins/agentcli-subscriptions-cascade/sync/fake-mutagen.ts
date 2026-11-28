@@ -73,6 +73,11 @@ export class FakeMutagen {
         if (this.resolveIndexOnRemove && paths.includes('.git/index')) for (const map of this.sessions.values()) for (const s of map.values()) s.conflicts = s.conflicts.filter(c => c !== '.git/index');
         return out({ removed: paths });
       }
+      case 'syncQuarantineFiles': {
+        const paths = i.paths as string[];
+        for (const map of this.sessions.values()) for (const s of map.values()) s.conflicts = s.conflicts.filter(c => !paths.includes(c));
+        return out({ moved: paths.filter(p => !p.startsWith('.git')), dir: paths.length ? '/home/u/bbfs-quarantine/x-conflict' : null });
+      }
       case 'syncEnsureBindMount': return out({ status: 'already', seconds: 0.01 });
       case 'syncRemoveBindMount': return out({ unmounted: true, removed: true });
       default: throw new Error(`fake: нет метода ${method}`);

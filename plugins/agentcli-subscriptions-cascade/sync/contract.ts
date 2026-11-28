@@ -44,6 +44,11 @@ export const syncHostContract = defineRpcContract({
     input: z.object({ root: z.string().min(1) }),
     output: z.object({ locks: z.array(z.string()), gitRunning: z.boolean() }),
   },
+  /** 0.4.6 (Д12): версия этой машины у файлов в конфликте — в карантин, из реплики — долой. */
+  syncQuarantineFiles: {
+    input: z.object({ root: z.string().min(1), paths: relPaths, quarantineBase: z.string().min(1) }),
+    output: z.object({ moved: z.array(z.string()), dir: z.string().nullable() }),
+  },
   /** Удалить файлы внутри `.git` (застрявший lock, проигравший `.git/index`). */
   syncRemoveGitFiles: {
     input: z.object({ root: z.string().min(1), paths: relPaths }),

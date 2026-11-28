@@ -519,7 +519,13 @@ test('Codex app-server без BB_THREAD_ID: тред от моста → routeTu
   assert.match(err.text(), /запускатель не узнал тред .* Codex не запущен мимо каскада/u);
   assert.equal(existsSync(marker), false);
 
-  // Тред известен мосту (запасной путь CASCADE_THREAD_ID): маршрут спрошен, ступень — Mac через терминал BB.
+  // 0.4.6 (Д2): тред из окружения (CASCADE_THREAD_ID — копия общего окружения моста) не принимается.
+  const envOnly = collect();
+  assert.equal(await runLauncher({ env: { ...base, CASCADE_THREAD_ID: 'thr_other' }, argv: [], cwd: fx.cwd, fetch: (async () => { throw new Error('сервер не должен вызываться'); }) as typeof fetch, stdin: new PassThrough(), stdout: collect(), stderr: envOnly, now: Date.now }), 75);
+  assert.match(envOnly.text(), /запускатель не узнал тред/u);
+  assert.equal(existsSync(marker), false);
+
+  // Тред известен (BB_THREAD_ID): маршрут спрошен, ступень — Mac через терминал BB.
   const terminalCalls: string[] = [];
   const route = { action: 'run', stepId: 'host_mac:codex:*', hostId: 'host_mac', providerId: 'codex', modelId: 'gpt-6.2-sol', local: false, cwd: '/opt/bbfs/proj', env: {}, stage: { machine: 'Mac' }, notes: [] };
   const server = fakeServer(route);
@@ -527,7 +533,7 @@ test('Codex app-server без BB_THREAD_ID: тред от моста → routeTu
     if (String(url).includes('/api/v1/terminals')) { terminalCalls.push(`${init.method ?? 'GET'} ${String(init.body ?? '')}`); throw new Error('нет связи с машиной ступени (тест)'); }
     return server.fetchImpl(url, init);
   }) as unknown as typeof fetch;
-  const code = await runLauncher({ env: { ...base, CASCADE_THREAD_ID: 'thr_s3' }, argv: [], cwd: fx.cwd, fetch: fetchImpl, stdin: new PassThrough(), stdout: collect(), stderr: collect(), now: Date.now });
+  const code = await runLauncher({ env: { ...base, BB_THREAD_ID: 'thr_s3' }, argv: [], cwd: fx.cwd, fetch: fetchImpl, stdin: new PassThrough(), stdout: collect(), stderr: collect(), now: Date.now });
   assert.equal(server.calls[0]?.method, 'routeTurn');
   assert.equal(server.calls[0]?.input.threadId, 'thr_s3');
   assert.equal(server.calls[0]?.input.provider, 'codex');
@@ -536,7 +542,7 @@ test('Codex app-server без BB_THREAD_ID: тред от моста → routeTu
   assert.notEqual(code, 0);
 });
 
-test('Codex app-server без BB_SERVER_URL и BB_THREAD_ID: оба от моста (запасные CASCADE_*) → routeTurn на этот адрес', async () => {
+test('Codex app-server без BB_SERVER_URL: адрес от моста (запасной CASCADE_SERVER_URL) → routeTurn на этот адрес', async () => {
   const fx = remoteFixture();
   const seen: string[] = [];
   const route = { action: 'refuse', retryable: true, message: 'тест: маршрут получен', notes: [] };
@@ -545,7 +551,7 @@ test('Codex app-server без BB_SERVER_URL и BB_THREAD_ID: оба от мос�
     return new Response(JSON.stringify({ ok: true, result: String(url).endsWith('/routeTurn') ? route : { note: null } }), { status: 200 });
   }) as unknown as typeof fetch;
   const code = await runLauncher({
-    env: { PATH: '/usr/bin:/bin', CASCADE_LAUNCHER_PROVIDER: 'codex', CASCADE_THREAD_ID: 'thr_s3', CASCADE_SERVER_URL: 'http://127.0.0.1:4999' },
+    env: { PATH: '/usr/bin:/bin', CASCADE_LAUNCHER_PROVIDER: 'codex', BB_THREAD_ID: 'thr_s3', CASCADE_SERVER_URL: 'http://127.0.0.1:4999' },
     argv: ['app-server'], cwd: fx.cwd, fetch: fetchImpl, stdin: new PassThrough(), stdout: collect(), stderr: collect(), now: Date.now,
   });
   assert.equal(code, 75, 'маршрут ответил отказом — запускатель его передал');

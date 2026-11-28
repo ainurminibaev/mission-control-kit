@@ -158,3 +158,27 @@ test('0.4.3: вердикт прежних правил (без rules) не де
   assert.equal(o.fake.inspectCalls, 1, 'старый вердикт пересчитан');
   assert.equal(o.states.get('proj_1')!.inspected!.rules, FOLDER_RULES);
 });
+
+test('0.4.6 Д14: worktree BB треда другого проекта — единица не заводится; свой, тот же проект, неизвестный владелец — можно', async () => {
+  const { foreignWorkspaceOwner } = await import('./service.ts');
+  const W = '/root/.bb/worktrees/thr_owner1-1/vseappki_copy';
+  const projectOf = async (id: string) => ({ thr_owner1: 'proj_vse' } as Record<string, string>)[id] ?? null;
+  assert.equal(await foreignWorkspaceOwner(W, 'thr_sc', 'proj_test', projectOf), 'thr_owner1');
+  assert.equal(await foreignWorkspaceOwner(W, 'thr_child', 'proj_vse', projectOf), null, 'подтред в окружении родителя');
+  assert.equal(await foreignWorkspaceOwner(W, 'thr_owner1', 'proj_test', projectOf), null, 'свой worktree');
+  assert.equal(await foreignWorkspaceOwner('/srv/projects/x-iso', 'thr_sc', 'proj_test', projectOf), null, 'владелец по пути неизвестен');
+  assert.equal(await foreignWorkspaceOwner(W, 'thr_sc', 'proj_test', async () => { throw new Error('нет связи'); }), null);
+});
+
+test('0.4.6 Д13: статус единицы после конфликта и со старыми записями проходит схему ответа syncStatus', async () => {
+  const { statusWire, syncRpcContract } = await import('./service.ts');
+  const output = syncRpcContract.syncStatus.output;
+  const cases = [
+    { mode: 'lazy', writer: { hostId: 'host_ua', threads: { thr_z: 5 } }, anchorTurns: {} },
+    { mode: 'lazy', writer: { hostId: 'host_ua', threadId: 'thr_z', since: Number.NaN, threads: { thr_z: 1 }, root: '/opt/bbfs/x', pendingFlush: true }, anchorTurns: { thr_a: 1 } },
+    { mode: 'нечто', writer: null },
+    { mode: 'warm', writer: { hostId: 'host_ua', threadId: 'thr_z', since: 3 }, anchorTurns: undefined },
+  ];
+  for (const c of cases) assert.equal(output.safeParse(statusWire(c)).success, true, JSON.stringify(c));
+  assert.deepEqual(statusWire(cases[0]!).writer, { hostId: 'host_ua', threadId: 'thr_z', since: 0 });
+});

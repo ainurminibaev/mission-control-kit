@@ -19,7 +19,7 @@ import type { z } from 'zod';
 import type { SyncHostContract } from './contract.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { transferProgress, type TransferProgress } from './mutagen.ts';
-import { createArgs, evaluateHealth, listArgs, onlyGitIndexConflict, parseSessionList, projectSelector, sessionArgs, sessionName, specFingerprint, type SymlinkMode, type SessionRole, type SessionSpec, type SessionState, type SyncModeExt } from './mutagen.ts';
+import { createArgs, evaluateHealth, listArgs, onlyGitIndexConflict, parseSessionList, projectSelector, sessionArgs, sessionName, specFingerprint, type SymlinkMode, type SessionRole, type SessionSpec, type SessionState, type SyncModeExt, type Health } from './mutagen.ts';
 
 type Method = keyof SyncHostContract & string;
 export type SyncInput<M extends Method> = z.input<SyncHostContract[M]['input']>;
@@ -116,7 +116,7 @@ export interface SyncStore {
   set(projectId: string, state: ProjectSyncState): Promise<void>;
 }
 
-export type SyncStepKind = 'mount' | 'create' | 'quarantine' | 'env-read' | 'align' | 'resume' | 'flush' | 'health' | 'locks' | 'resolve-index' | 'env-restore' | 'pause' | 'snapshot' | 'warm' | 'tail' | 'inspect';
+export type SyncStepKind = 'mount' | 'create' | 'quarantine' | 'env-read' | 'align' | 'resume' | 'flush' | 'health' | 'locks' | 'resolve-index' | 'env-restore' | 'pause' | 'snapshot' | 'warm' | 'tail' | 'inspect' | 'resolve-conflict';
 
 /** Замер шага для строки в ленте: «Mac → Tru: flush 0,6 с ✓». */
 export interface SyncTiming {
@@ -369,13 +369,13 @@ export class SyncOrchestrator {
       liveWriters = others;
       if (liveOthers.length > 0 && writer.hostId === host) {
         // Та же машина, та же реплика: ещё один писатель, как два треда одной папки в штатном BB.
-        return this.joinWriter(ctx, state, thread, writer, others, timings);
+        return this.joinWriter(ctx, state, thread, writer, others, timings, notices);
       }
       // 0.3.6: свой незакрытый ход на той же машине (finishTurn не дошёл) в ленивом режиме с
       // тёплым хвостом — W ещё работает: тот же быстрый путь (flush W), без полного цикла.
       if (liveOthers.length === 0 && writer.hostId === host && host !== anchor && ctx.mode === 'lazy' && (ctx.tailMs ?? 0) > 0
         && writer.threadId === thread.threadId && !this.writerMachine(ctx, writer).retired) {
-        return this.joinWriter(ctx, state, thread, writer, {}, timings);
+        return this.joinWriter(ctx, state, thread, writer, {}, timings, notices);
       }
       if (liveOthers.length > 0 && host !== anchor) {
         throw new Refused('busy', `Рабочую папку сейчас пишет другой тред (${liveOthers.join(', ')}) на ${this.label(ctx, writer.hostId)}`);
@@ -653,12 +653,17 @@ export class SyncOrchestrator {
    * выравнивания и карантина — они помешали бы идущему ходу; только flush W,
    * чтобы новый ход видел свежие файлы опоры.
    */
-  private async joinWriter(ctx: SyncProjectContext, state: ProjectSyncState, thread: SyncThreadRef, writer: WriterState, others: Record<string, number>, timings: SyncTiming[]) {
+  private async joinWriter(ctx: SyncProjectContext, state: ProjectSyncState, thread: SyncThreadRef, writer: WriterState, others: Record<string, number>, timings: SyncTiming[], notices: string[] = []) {
     const host = writer.hostId;
     const machine = ctx.executors.find(m => m.hostId === host);
     if (!machine) throw new Refused('unsupported', `Машина ${host} не участвует в синхронизации проекта`);
     const w = sessionName(ctx.projectId, host, 'w');
-    await this.timed(timings, 'flush', host, () => this.mutagenOk(host, sessionArgs('flush', w), 180_000), undefined, { from: ctx.anchor.hostId, to: host });
+    const flush = () => this.mutagenOk(host, sessionArgs('flush', w), 180_000);
+    await this.timed(timings, 'flush', host, flush, undefined, { from: ctx.anchor.hostId, to: host });
+    // 0.4.6 (Д12): быстрый путь тоже проверяет W — конфликт прошлого хода не продолжается молча.
+    let health = await this.timed(timings, 'health', host, () => this.health(host, ctx.projectId, w), h => (h.ok ? undefined : h.reasons.join('; ')));
+    if (!health.ok) health = await this.resolveFileConflicts(ctx, machine, w, writer.root ?? projectRoot(machine, ctx.slug), health, timings, notices, flush);
+    if (!health.ok) throw new Refused(health.conflicts.length ? 'conflict' : 'error', `${machine.label}: синхронизация не готова — ${health.reasons.join('; ')}`, health.conflicts);
     state.writer = { ...writer, threadId: writer.threadId in others ? writer.threadId : Object.keys(others)[0]!, threads: { ...others, [thread.threadId]: this.now() } };
     await this.deps.store.set(thread.projectId, state);
     return { cwd: projectRoot(machine, ctx.slug), env: {} };
@@ -707,6 +712,8 @@ export class SyncOrchestrator {
         if (health.ok) notices.push(`Конфликт .git/index решён в пользу ${machine.label}`);
       }
     }
+    // 0.4.6 (Д12): конфликт обычного файла — версия опоры остаётся, версия машины — в карантин, строка в ленту.
+    if (!health.ok) health = await this.resolveFileConflicts(ctx, machine, w, root, health, timings, notices, flush);
     pushWarnings(notices, `${machine.label} → ${ctx.anchor.label}`, health.warnings);
     if (!health.ok) {
       throw new Refused(health.conflicts.length ? 'conflict' : 'error', `${machine.label} → ${ctx.anchor.label}: ход не передаётся — ${health.reasons.join('; ')}`, health.conflicts);
@@ -777,6 +784,29 @@ export class SyncOrchestrator {
   // ---- Вспомогательное ----
 
   /** Здоровье сессии; переходный статус сразу после flush перечитываем до ~5 с. */
+  /**
+   * 0.4.6 (Д12): конфликт обычных файлов (обе стороны писали один файл). До 0.4.6 конец хода
+   * падал с «conflict», а следующий ход той же машины шёл быстрым путём на своей версии —
+   * опора и исполнитель молча расходились. Теперь: версия опоры остаётся, версия машины —
+   * в карантин на ней же (строка в ленте с путём). `.git` и прочие проблемы сессии — как раньше.
+   */
+  private async resolveFileConflicts(ctx: SyncProjectContext, machine: SyncMachine, w: string, root: string, health: Health, timings: SyncTiming[], notices: string[], flush: () => Promise<unknown>): Promise<Health> {
+    const files = health.conflicts.filter(path => path !== '.git' && !path.startsWith('.git/'));
+    if (files.length === 0) return health;
+    const session = (await this.sessions(machine.hostId, ctx.projectId)).get(w);
+    if (!session || !evaluateHealth({ ...session, conflicts: session.conflicts.filter(c => !files.includes(c)) }).ok) return health;
+    const out = await this.timed(timings, 'resolve-conflict', machine.hostId,
+      () => this.deps.call(machine.hostId, 'syncQuarantineFiles', { root, paths: files, quarantineBase: this.quarantineBase(ctx) }),
+      o => (o.moved.length ? `в карантин: ${o.moved.join(', ')}` : undefined), { from: machine.hostId, to: ctx.anchor.hostId });
+    await flush();
+    const after = await this.health(machine.hostId, ctx.projectId, w);
+    if (out.moved.length) {
+      const list = `${out.moved.slice(0, 5).join(', ')}${out.moved.length > 5 ? ` и ещё ${out.moved.length - 5}` : ''}`;
+      notices.push(`Конфликт ${out.moved.length === 1 ? 'файла' : 'файлов'} ${list}: оставлена версия ${ctx.anchor.label}, версия ${machine.label} — в карантине ${out.dir ?? ''} на ${machine.label}`);
+    }
+    return after;
+  }
+
   private async health(hostId: string, projectId: string, name: string) {
     let health = evaluateHealth((await this.sessions(hostId, projectId)).get(name));
     for (let attempt = 0; !health.ok && health.transient && attempt < 10; attempt++) {

@@ -31,14 +31,38 @@ export function unitOwners(unit: UnitRecord, threads: readonly ThreadRecord[], p
 
 export type GcVerdict =
   | { action: 'keep'; reason: string }
-  | { action: 'retire'; reason: string };
+  | { action: 'retire'; reason: string }
+  /** 0.4.6 (Д14): папку единицы использует другая единица (тред другого проекта) — снять только свою запись и сессии. */
+  | { action: 'detach'; reason: string };
 
-/** Решение по единице. live — треды, которые не архивированы и не удалены. */
-export function judgeUnit(unit: UnitRecord, owners: ReadonlySet<string>, live: ReadonlySet<string>, state: ProjectSyncState | undefined): GcVerdict {
+/**
+ * 0.4.6 (Д14): кто ещё пользуется папкой единицы — другие единицы с той же папкой
+ * (имя реплики или путь worktree) и треды другого проекта с тем же worktree.
+ * До 0.4.6 единица с чужой папкой (тред получил чужой app-server) выглядела
+ * брошенной, и gc удалял реплику живого треда другого проекта.
+ */
+export function folderSharers(unit: UnitRecord, units: readonly UnitRecord[], threads: readonly ThreadRecord[], owners: (u: UnitRecord) => ReadonlySet<string>, nameOf: (u: UnitRecord) => string | null): string[] {
+  const norm = (path: string) => path.replace(/\/+$/u, '');
+  const name = nameOf(unit);
+  const out = new Set<string>();
+  for (const other of units) {
+    if (other.unitId === unit.unitId) continue;
+    const same = norm(other.workspace) === norm(unit.workspace) || (name !== null && nameOf(other) === name);
+    if (same) for (const t of owners(other)) out.add(t);
+  }
+  for (const t of threads) if (t.workspace && t.projectId !== unit.projectId && norm(t.workspace) === norm(unit.workspace)) out.add(t.threadId);
+  for (const t of unit.threads ?? []) out.delete(t);
+  return [...out];
+}
+
+/** Решение по единице. live — треды, которые не архивированы и не удалены; sharers — другие пользователи её папки. */
+export function judgeUnit(unit: UnitRecord, owners: ReadonlySet<string>, live: ReadonlySet<string>, state: ProjectSyncState | undefined, sharers: readonly string[] = []): GcVerdict {
   if (!parseUnitId(unit.unitId).suffix) return { action: 'keep', reason: 'основная папка проекта — gc не трогает' };
   if (owners.size === 0) return { action: 'keep', reason: 'владелец неизвестен — не трогаю' };
-  const alive = [...owners].filter(t => live.has(t));
+  const alive = [...owners].filter(t => live.has(t) && !sharers.includes(t));
+  const shared = sharers.filter(t => live.has(t));
   if (alive.length) return { action: 'keep', reason: `живой тред ${alive.join(', ')}` };
+  if (shared.length) return { action: 'detach', reason: `папку использует живой тред ${shared.join(', ')} другой единицы — реплика не трогается, снимаются только запись и сессии этой единицы` };
   const liveWriter = state?.writer ? Object.keys(writerThreads(state.writer)).find(t => live.has(t)) : undefined;
   if (liveWriter) return { action: 'keep', reason: `блокировка писателя живого треда ${liveWriter}` };
   const anchorTurn = Object.keys(state?.anchorTurns ?? {}).find(t => live.has(t));
@@ -79,6 +103,7 @@ export function formatGc(report: GcReport): string {
   const retire = report.units.filter(u => u.verdict.action === 'retire');
   const keep = report.units.filter(u => u.verdict.action === 'keep');
   const retiredOnly = keep.filter(u => u.machines.length > 0);
+  for (const u of report.units.filter(x => x.verdict.action === 'detach')) lines.push(`↷ ${u.unitId} — ${u.verdict.reason}`);
   for (const u of [...retire, ...retiredOnly]) {
     lines.push(u.verdict.action === 'retire' ? `✗ ${u.unitId} — ${u.verdict.reason}` : `↺ ${u.unitId} — реплики машин, выбывших из каскада (единица остаётся: ${u.verdict.reason})`);
     for (const m of u.machines) {
@@ -121,8 +146,11 @@ export async function runGc(ports: GcPorts, options: GcOptions): Promise<GcRepor
   const defaults = new Map<string, string | null>();
   for (const projectId of new Set([...units.map(u => u.projectId), ...threads.map(t => t.projectId)])) defaults.set(projectId, await ports.projectDefault(projectId).catch(() => null));
   const owned = units.map(unit => ({ unit, owners: unitOwners(unit, threads, p => defaults.get(p) ?? null) }));
-  const scoped = options.onlyThreads ? owned.filter(o => [...o.owners].some(t => options.onlyThreads!.includes(t))) : owned;
-  const live = await ports.liveThreads([...new Set(scoped.flatMap(o => [...o.owners]))]);
+  const ownersOf = new Map(owned.map(o => [o.unit.unitId, o.owners] as const));
+  const nameOf = (u: UnitRecord) => { try { return replicaTargets(config, u, null)[0]?.name ?? null; } catch { return null; } };
+  const scoped = (options.onlyThreads ? owned.filter(o => [...o.owners].some(t => options.onlyThreads!.includes(t))) : owned)
+    .map(o => ({ ...o, sharers: folderSharers(o.unit, units, threads, u => ownersOf.get(u.unitId) ?? new Set(), nameOf) }));
+  const live = await ports.liveThreads([...new Set(scoped.flatMap(o => [...o.owners, ...o.sharers]))]);
   const report: GcReport = { dryRun: options.dryRun, units: [], unknownReplicas: [], errors: [] };
   const onlyHost = options.hostId ?? null;
 
@@ -152,13 +180,26 @@ export async function runGc(ports: GcPorts, options: GcOptions): Promise<GcRepor
   }
 
   const known = new Map<string, Set<string>>();
-  for (const { unit, owners } of scoped) {
+  for (const { unit, owners, sharers } of scoped) {
     const state = await ports.unitState(unit.unitId).catch(() => undefined);
-    const verdict = judgeUnit(unit, owners, live, state);
+    const verdict = judgeUnit(unit, owners, live, state, sharers);
     const result: GcUnitResult = { unitId: unit.unitId, workspace: unit.workspace, owners: [...owners], verdict, machines: [] };
     const targets = replicaTargets(config, unit, onlyHost, retired);
     for (const t of targets) known.set(t.machine.hostId, (known.get(t.machine.hostId) ?? new Set()).add(t.name));
     report.units.push(result);
+    if (verdict.action === 'detach') {
+      // Папка чужая (живой тред другой единицы): только сессии с меткой этой единицы и её запись.
+      let clean = true;
+      for (const t of targets) {
+        const sessions = sessionsBy.get(t.machine.hostId)?.get(labelValue(unit.unitId))?.length ?? 0;
+        if (options.dryRun || sessions === 0) continue;
+        const out = await ports.call(t.machine.hostId, 'syncMutagen', { args: ['sync', 'terminate', '--label-selector', unitSelector(unit.unitId)], timeoutMs: 60_000 }).catch(error => ({ exitCode: 1, stdout: '', stderr: String(error) }));
+        if (out.exitCode !== 0) { clean = false; report.errors.push(`${t.machine.label}: сессии ${unit.unitId} не сняты — ${(out.stderr || out.stdout).trim().slice(0, 200)}`); }
+      }
+      if (!options.dryRun && clean) await ports.forgetUnit(unit.unitId).catch(error => report.errors.push(`запись ${unit.unitId}: ${String(error)}`));
+      ports.log?.(`gc ${unit.unitId}: ${options.dryRun ? 'предпросмотр' : clean ? 'отвязана' : 'частично'} — ${verdict.reason}`);
+      continue;
+    }
     // Единица жива — собираются только реплики выбывших машин без открытой там блокировки
     // писателя (её сначала закрывает ход: правки возвращаются на опору).
     const retiredOnly = verdict.action !== 'retire';

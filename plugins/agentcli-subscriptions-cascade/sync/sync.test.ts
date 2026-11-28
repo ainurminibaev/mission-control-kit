@@ -123,14 +123,14 @@ test('«Тёплый»: R работает между ходами, карант
   assert.equal(fake.session(MAC, 'r')!.paused, true);
 });
 
-test('конфликт при передаче хода: отказ, W не на паузе, писатель остаётся; следующий ход снова отказ', async () => {
+test('конфликт в .git (не index) при передаче хода: отказ, W не на паузе, писатель остаётся; следующий ход снова отказ', async () => {
   const { fake, sync, states } = setup();
   await sync.prepareTurn(T, { hostId: MAC });
-  fake.conflictsAfterFlush = ['src/a.ts'];
+  fake.conflictsAfterFlush = ['.git/HEAD'];
   const result = await sync.finishTurn(T, { hostId: MAC });
   assert.equal(result.ok, false);
   assert.equal(!result.ok && result.reason, 'conflict');
-  assert.deepEqual(!result.ok && result.conflicts, ['src/a.ts']);
+  assert.deepEqual(!result.ok && result.conflicts, ['.git/HEAD']);
   assert.equal(fake.session(MAC, 'w')!.paused, false);
   assert.equal(states.get('proj_1')!.writer?.hostId, MAC);
   const next = await sync.prepareTurn(T, { hostId: TRU });
@@ -698,7 +698,7 @@ test('блокировка брошенного треда снимается, �
     now: () => 1_000_000, sleep: async () => {}, gitWaitMs: 0, threadActive: async id => id !== 'thr_a',
   });
   assert.equal((await sync.prepareTurn(T, { hostId: MAC })).ok, true);
-  fake.conflictsAfterFlush = ['src/a.ts']; // возврат A на опору упрётся в конфликт
+  fake.conflictsAfterFlush = ['.git/HEAD']; // возврат A на опору упрётся в конфликт (в .git — без правила)
   const taken = await sync.prepareTurn(T2, { hostId: UA });
   assert.equal(taken.ok, true, taken.ok ? '' : taken.message);
   assert.ok(taken.notices.some(n => /не вернулись на Tru .*остались на Mac/u.test(n)), taken.notices.join('\n'));
@@ -771,4 +771,26 @@ test('прогресс подготовки: шаги начались/зако�
   assert.ok(events.some(e => e.kind === 'step' && e.step === 'flush' && e.state === 'done'));
   const transfer = events.find(e => e.kind === 'transfer');
   assert.deepEqual(transfer && { done: transfer.done, files: transfer.files }, { done: 2341, files: 10520 }, 'счётчики Mutagen во время передачи');
+});
+
+test('0.4.6 Д12: конфликт обычного файла в конце хода — версия опоры остаётся, версия машины в карантин, строка; ход передан', async () => {
+  const { fake, sync, states } = setup();
+  await sync.prepareTurn(T, { hostId: MAC });
+  fake.conflictsAfterFlush = ['conflict.txt'];
+  const result = await sync.finishTurn(T, { hostId: MAC });
+  assert.equal(result.ok, true, result.ok ? '' : result.message);
+  assert.ok(result.notices.some(n => /Конфликт файла conflict\.txt: оставлена версия Tru, версия Mac — в карантине .* на Mac/u.test(n)), result.notices.join('\n'));
+  assert.ok(fake.log.some(l => /syncQuarantineFiles/u.test(l)));
+  assert.equal(states.get('proj_1')!.writer, null);
+});
+
+test('0.4.6 Д12: быстрый путь своей незакрытой машины — конфликт не продолжается молча: решается до хода', async () => {
+  const { fake, sync } = setup();
+  await sync.prepareTurn(T, { hostId: MAC });
+  // Конец хода не дошёл (finishTurn не вызван), а в W — конфликт одного файла.
+  fake.session(MAC, 'w')!.conflicts = ['conflict.txt'];
+  const next = await sync.prepareTurn(T2, { hostId: MAC });
+  assert.equal(next.ok, true, next.ok ? '' : next.message);
+  assert.ok(next.notices.some(n => /Конфликт файла conflict\.txt/u.test(n)), next.notices.join('\n'));
+  assert.deepEqual(fake.session(MAC, 'w')!.conflicts, []);
 });
