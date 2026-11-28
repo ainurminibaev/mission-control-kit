@@ -12,6 +12,7 @@ import type { CascadeConfig, DiscoveredAccount, ModelRow, Step } from './contrac
 import { effectiveModelId } from './models.ts';
 import { pinnedEntries, stepTitle, type BlockedModel, type PinEntry } from './pins.ts';
 import { SUBTHREAD_CODEX_ID } from './contract.ts';
+import { BRIEF_TEMPLATE } from './brief.ts';
 
 export interface ResolveChoice { profileId: string; label: string }
 
@@ -21,7 +22,7 @@ export interface ResolveChoice { profileId: string; label: string }
  * CLI по умолчанию или выберет каскад по приоритету); effort — effort родителя, если
  * в просьбе нет явного; spawn — готовые аргументы запуска.
  */
-export interface ResolveMatch extends ResolveChoice { model: string | null; effort: string | null; spawn: string[] }
+export interface ResolveMatch extends ResolveChoice { model: string | null; effort: string | null; spawn: string[]; /** 0.4.4: шаблон задания, если правило дерева требует 4 части. */ brief?: string }
 
 export interface ResolveFallback {
   /** Штатный провайдер BB (`claude-code`, `codex`); null — не понятно, какой. */
@@ -52,6 +53,8 @@ export interface ResolveInput {
   hosts: readonly { hostId: string; name: string }[];
   blocked?: BlockedModel;
   text: string;
+  /** 0.4.4: подтреды этого треда пойдут по правилу, требующему задание из 4 частей. */
+  briefRequired?: boolean;
   /** 0.3.5: effort родителя (последний ход треда, откуда вызван resolve); null — неизвестен. */
   parentEffort?: string | null;
 }
@@ -130,7 +133,11 @@ export function resolveRequest(input: ResolveInput): ResolveResult {
   const level = (args: string[]) => (effort ? [...args, '--reasoning-level', effort] : args);
   if ('match' in core) {
     const m = core.match;
-    return { match: { ...m, model: matchModel(input, m.profileId), effort, spawn: level(['--provider', 'subscriptions-cascade', '--model', m.profileId]) } };
+    // Задание из 4 частей нужно, если правило дерева родителя ведёт подтред на Codex
+    // (наследование) или подтред сам идёт по «Подтред · Codex».
+    // Закреплённая ступень — явный выбор: правило дерева на неё не действует (0.3.5), задание обычное.
+    const brief = m.profileId === SUBTHREAD_CODEX_ID || (input.briefRequired && !m.profileId.startsWith('pin:')) ? BRIEF_TEMPLATE : undefined;
+    return { match: { ...m, model: matchModel(input, m.profileId), effort, spawn: level(['--provider', 'subscriptions-cascade', '--model', m.profileId]), ...(brief ? { brief } : {}) } };
   }
   if ('candidates' in core) return { candidates: core.candidates, effort };
   const f = core.fallback;
@@ -318,7 +325,7 @@ export function formatResolve(result: ResolveResult): string {
   const q = (id: string) => `'${id.replace(/'/gu, `'\\''`)}'`;
   if ('match' in result) {
     const m = result.match;
-    return `Ступень: ${m.label}${m.model ? ` · модель ${m.model}` : ''}${m.effort ? ` · effort ${m.effort}` : ''}\nЗапуск: bb thread spawn … ${m.spawn.map(a => (a.startsWith('--') ? a : q(a))).join(' ')}\n`;
+    return `Ступень: ${m.label}${m.model ? ` · модель ${m.model}` : ''}${m.effort ? ` · effort ${m.effort}` : ''}\nЗапуск: bb thread spawn … ${m.spawn.map(a => (a.startsWith('--') ? a : q(a))).join(' ')}\n${m.brief ? `Задание — из 4 частей, иначе ход не начнётся:\n${m.brief}\n` : ''}`;
   }
   if ('candidates' in result) {
     if (result.candidates.length === 0) return 'Подходящих ступеней нет.\n';

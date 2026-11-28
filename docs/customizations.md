@@ -3869,6 +3869,8 @@ proxy-manager 0.3.6: свой значок «Прокси».
 - 0.4.3: признаки домашнего каталога — `.ssh`/`.bb-machines` или сочетание файлов
   профиля; проектные `.claude/.codex/.bb/.secrets` не признак; вердикт пересчитывается
   при смене правил. Шаг — `subscriptions-cascade-0-4-3`.
+- 0.4.4: `BB_CASCADE_DESCENDANTS`/`BB_CASCADE_BRIEF`, шаблон задания в `resolve`; неполное
+  задание — ответ хода и ожидание вместо ошибки. Шаг — `subscriptions-cascade-0-4-4`.
 
 Опирается на BB 0.50.1: плоский каталог моделей (≤ 64), `threads.spawn({ pluginMetadata,
 environment: reuse })`, `threads.getPluginMetadata`, `providerThreadId` в событиях треда,

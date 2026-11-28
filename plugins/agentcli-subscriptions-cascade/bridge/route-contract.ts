@@ -135,7 +135,8 @@ export const routeTurnOutputSchema = z.discriminatedUnion('action', [
      * каскада, ход пойдёт на другую ступень/провайдера); `overload` — как
      * перегрузка (повтор через секунды, без смены ступени: плагин обновился).
      */
-    retryAs: z.enum(['limit', 'overload']).optional(),
+    /** 0.4.4: `answer` — не ошибка, а ответ хода текстом: тред не падает в error и ждёт нового сообщения. */
+    retryAs: z.enum(['limit', 'overload', 'answer']).optional(),
     notes: z.array(routeNoteSchema).default([]),
   }),
   z.object({
