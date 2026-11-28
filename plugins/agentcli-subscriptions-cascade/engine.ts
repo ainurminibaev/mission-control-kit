@@ -279,7 +279,15 @@ export function selectStep(input: SelectInput): Decision {
   // Исчерпание и недоступность — как раньше.
   const sticky = (c: Candidate) => c.stepId === thread.currentStepId && c.health.available && !c.health.exhausted && c.health.unknown
     && thread.lastRunAt != null && now - thread.lastRunAt <= STICKY_UNKNOWN_MS;
-  let freeAll = all.filter(c => (isReady(c, onUnknown) || sticky(c)) && !thread.skippedStepIds.includes(c.stepId));
+  const notSkipped = (c: Candidate) => !thread.skippedStepIds.includes(c.stepId);
+  const unknownTryable = (c: Candidate) => c.health.available && !c.health.exhausted && c.health.unknown;
+  // 0.4.2: модель важнее известности квоты. Лучшая модель на ступени с неизвестной квотой
+  // пробуется раньше худшей модели на ступени с известной квотой (`onUnknown: skip` значит
+  // «сначала известные» только внутри одной модели). План идёт «модель → ступени», поэтому
+  // более ранняя попытка другой модели (или фазы) — лучшая модель.
+  const firstKnown = all.find(c => (isReady(c, onUnknown) || sticky(c)) && notSkipped(c));
+  const betterModel = (c: Candidate) => firstKnown !== undefined && all.indexOf(c) < all.indexOf(firstKnown) && (c.rowKey !== firstKnown.rowKey || c.phase !== firstKnown.phase);
+  let freeAll = all.filter(c => (isReady(c, onUnknown) || sticky(c) || (unknownTryable(c) && betterModel(c))) && notSkipped(c));
   // 0.3.7: готовых нет, но есть ступени с неизвестной квотой (не исчерпаны, машина на
   // связи) — пробуем их по порядку профиля (`onUnknown: skip` значит «сначала известные»).
   // Ожидание сброса и вопрос владельцу — только когда всё действительно исчерпано.
@@ -403,4 +411,27 @@ export function nextThreadState(state: ThreadCascadeState, decision: Decision, n
     default:
       return state;
   }
+}
+
+/**
+ * 0.4.2: почему ход идёт не на лучшей модели плана: «Opus недоступен: Tru исчерпан, iTAB 402,
+ * UA квота неизвестна → Sonnet». null — выбрана первая модель плана.
+ */
+export function downgradeReason(input: SelectInput, chosen: Target, label: (stepId: string) => string, modelName: (rowKey: string | null, providerId: string) => string): string | null {
+  const plan = buildPlan(input);
+  if (!Array.isArray(plan)) return null;
+  const live = plan.filter(a => a.skip === null);
+  const pickedIndex = live.findIndex(a => a.stepId === chosen.stepId && a.modelId === chosen.modelId);
+  if (pickedIndex <= 0) return null;
+  const picked = live[pickedIndex]!;
+  const top = live[0]!;
+  if (top.rowKey === picked.rowKey && top.phase === picked.phase) return null;
+  const reasons = live.filter(a => a.rowKey === top.rowKey && a.phase === top.phase).map(a => {
+    const h = input.health(a.stepId, a.modelId);
+    const why = h.exhausted ? (/лимит модели|402/u.test(h.reason ?? '') ? '402 лимит' : 'исчерпан')
+      : !h.available ? (/недоступна на этой ступени/u.test(h.reason ?? '') ? '402 тариф' : /не готова/u.test(h.reason ?? '') ? 'не готова' : 'недоступна')
+      : h.unknown ? 'квота неизвестна' : input.thread.skippedStepIds.includes(a.stepId) ? 'пропущена' : 'занята';
+    return `${label(a.stepId)} ${why}`;
+  });
+  return `${modelName(top.rowKey, top.providerId)} недоступен: ${[...new Set(reasons)].join(', ')} → ${modelName(picked.rowKey, picked.providerId)}`;
 }

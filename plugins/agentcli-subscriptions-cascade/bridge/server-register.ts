@@ -41,7 +41,7 @@ export interface ExecutorDeps {
   /** Сборка брошенных реплик единиц-worktree (sync/gc.ts). */
   gc?(options: GcOptions): Promise<GcReport>;
   /** Пометить модель недоступной на аккаунте машины (видно в таблице моделей). */
-  blockModel?(hostId: string, modelId: string, reason: string): Promise<void>;
+  blockModel?(hostId: string, modelId: string, reason: string, kind?: 'plan' | 'quota'): Promise<void>;
   /** Мастер «Настроить» на сервере (CLI setup, ленивая настройка при ходе). */
   setup?(input: { hostIds?: string[]; dryRun?: boolean; recheck?: boolean; reset?: boolean; allowSsh?: string[] }): Promise<{ wizard: WizardMachineState[]; notes: string[] }>;
   /** Записать конфигурацию (тестовая квота треда из CLI/RPC). */

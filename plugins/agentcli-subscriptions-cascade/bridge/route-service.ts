@@ -5,7 +5,7 @@ import { profileName } from '../pins.ts';
 import { bindingEpoch } from '../config.ts';
 import { grant, pruneConsents, type Consent } from '../consent.ts';
 import type { CascadeConfig, DiscoveredAccount, Step } from '../contract.ts';
-import { BUSY_RECHECK_MS, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
+import { BUSY_RECHECK_MS, downgradeReason, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
 import { previewText, usesTestQuota } from '../profiles.ts';
 import { buildHandoff, type ThreadEventRow } from './handoff.ts';
 import { briefRefusalText, briefTextFromEvents, checkBrief, BRIEF_PART_TITLES } from '../brief.ts';
@@ -65,7 +65,7 @@ export interface StoredThreadState {
    */
   observed?: Record<string, { until: number; at: number }> | null;
   /** Модель недоступна на аккаунте ступени: `stepId|modelId` → до когда и почему. */
-  modelBlocks?: Record<string, { until: number; reason: string; kind?: 'plan' | 'quota' }> | null;
+  modelBlocks?: Record<string, { until: number; reason: string; kind?: 'plan' | 'quota'; at?: number }> | null;
   /**
    * Согласие «на этот ход», которое должно пережить автоповтор того же хода
    * (смена провайдера внутри хода): ступень и срок; используется один раз.
@@ -116,6 +116,8 @@ export interface RouteDeps {
   busyWaitMs?: number;
   /** Сколько ждать места на занятой ступени (maxConcurrent, onBusy: wait). По умолчанию 30 мин. */
   stepBusyWaitMs?: number;
+  /** 0.4.2: предел всей подготовки хода (повторы, мастер), мс. По умолчанию 5 мин; дольше — отказ с причиной. */
+  prepDeadlineMs?: number;
   /** Повторы шага подготовки при сбое (обрыв SSH, ошибка Mutagen). По умолчанию 2, пауза 5 с. */
   prepRetries?: number;
   prepRetryPauseMs?: number;
@@ -124,7 +126,7 @@ export interface RouteDeps {
    * согласия). consent — текст разрешения, если без него не обойтись.
    */
   /** Пометить ячейку модели × машина недоступной (видно в таблице моделей). */
-  blockModel?(hostId: string, modelId: string, reason: string): Promise<void>;
+  blockModel?(hostId: string, modelId: string, reason: string, kind?: 'plan' | 'quota'): Promise<void>;
   ensureMachine?(hostId: string): Promise<{ ok: boolean; message: string; consent: string | null }>;
   /** Постоянные правила «навсегда» проекта (карточка подтверждения). Нет порта — правил нет. */
   projectConsents?(projectId: string): Promise<Consent[]>;
@@ -348,7 +350,12 @@ export function withObserved(base: HealthLookup, observed: StoredThreadState['ob
     if (blocked && now < blocked.until) {
       // 0.4.0: «лимит тарифа исчерпан» — исчерпание модели на ступени со сроком перепроверки;
       // «только в тарифе …» — модель недоступна на этой ступени.
-      if (blocked.kind === 'quota') return { available: true, exhausted: true, unknown: false, resetsAt: blocked.until, reason: `лимит модели на ступени исчерпан: ${blocked.reason}` };
+      if (blocked.kind === 'quota') {
+        // 0.4.2: пакет шлюза пополнили — показание кабинета после блока с остатком > 0 снимает его.
+        const fresh = base(stepId, modelId);
+        if (fresh.packageOkAt != null && blocked.at != null && fresh.packageOkAt > blocked.at) return fresh;
+        return { available: true, exhausted: true, unknown: false, resetsAt: blocked.until, reason: `лимит модели на ступени исчерпан: ${blocked.reason}` };
+      }
       return { available: false, exhausted: false, unknown: false, resetsAt: null, reason: `недоступна на этой ступени: ${blocked.reason}` };
     }
     const mark = observed?.[stepId];
@@ -778,6 +785,14 @@ export function createRouteService(deps: RouteDeps): RouteService {
       mark('решение');
       flushMarks(decision.stepId);
       const notes: RouteNote[] = [];
+      // 0.4.2: ход не на лучшей модели плана — причина одной строкой.
+      const downgrade = downgradeReason({
+        config, requestedModel: profileId, accounts: deps.accounts(), now,
+        thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped] },
+        health: withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks), ignoreHome: codexRouted,
+      }, decision, stepId => { const st = config.steps.find(x => x.id === stepId); return st ? machineLabel(config, st.hostId) : stepId; },
+      (rowKey, providerId) => (rowKey ? config.models.find(r => r.key === rowKey)?.displayName.split(/\s+/u)[0] : null) ?? providerLabel(providerId));
+      if (downgrade) notes.push({ kind: 'notice', message: downgrade.slice(0, 300) });
       const to = stageLabel(config, decision);
       if (!input.probe && decision.providerId !== input.provider) {
         // Другой провайдер (Claude ↔ Codex): его ход ведёт штатный мост другого
@@ -837,15 +852,25 @@ export function createRouteService(deps: RouteDeps): RouteService {
         // обычного хода «Ход на Mac · …», а не перехода «Сбой на Mac → Mac» (S9, 0.2.13).
         const prepAsSwitch = changed || prev === null || skipped.length > 0;
         prep.begin(input.threadId, { reason: prepAsSwitch ? switchReason : 'start', from: prepAsSwitch ? fromStage : null, to, stepId: decision.stepId });
-        const prepareOnce = () => deps.sync!.prepareTurn({ threadId: input.threadId, projectId, workspace }, { hostId: decision.hostId }, event => prep.event(input.threadId, event)).catch(error => ({
-          ok: false as const, reason: 'error', message: error instanceof Error ? error.message : String(error), conflicts: [], timings: [], notices: [],
-        }));
+        // 0.4.2: вся подготовка (повторы, мастер) — не дольше prepDeadlineMs; дольше — отказ с причиной.
+        const prepStarted = deps.now();
+        const deadline = deps.prepDeadlineMs ?? 5 * 60_000;
+        let lastStep = 'подготовка';
+        const timedOut = (): SyncOutcome => ({ ok: false, reason: 'timeout', message: `подготовка ${to.machine} дольше ${Math.round(deadline / 60_000)} мин (шаг: ${lastStep}) — ход не начат`, conflicts: [], timings: [], notices: [] });
+        const prepareOnce = (): Promise<SyncOutcome> => {
+          const left = deadline - (deps.now() - prepStarted);
+          if (left <= 0) return Promise.resolve(timedOut());
+          const run = deps.sync!.prepareTurn({ threadId: input.threadId, projectId, workspace }, { hostId: decision.hostId }, event => { if (event.kind === 'step') lastStep = event.step; prep.event(input.threadId, event); }).catch(error => ({
+            ok: false as const, reason: 'error', message: error instanceof Error ? error.message : String(error), conflicts: [], timings: [], notices: [],
+          }));
+          return Promise.race([run, new Promise<SyncOutcome>(resolve => { const t = setTimeout(() => resolve(timedOut()), left); (t as { unref?: () => void }).unref?.(); })]);
+        };
         const sleep = deps.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
         // Сбой шага (обрыв SSH, ошибка Mutagen, машина уснула) — повтор с паузой, без молчаливого ожидания.
         const retries = deps.prepRetries ?? 2;
         const prepare = async (): Promise<SyncOutcome> => {
           let result: SyncOutcome = await prepareOnce();
-          for (let attempt = 1; attempt <= retries && !result.ok && result.reason === 'error'; attempt += 1) {
+          for (let attempt = 1; attempt <= retries && !result.ok && result.reason === 'error' && deps.now() - prepStarted < deadline; attempt += 1) {
             prep.attempt(input.threadId, `повтор ${attempt + 1}/${retries + 1}: ${result.message.slice(0, 100)}`);
             await sleep(deps.prepRetryPauseMs ?? 5_000);
             result = await prepareOnce();
@@ -886,6 +911,19 @@ export function createRouteService(deps: RouteDeps): RouteService {
         }
         if (waited >= 10_000) notes.push({ kind: 'wait', cause: 'recheck', until: null, note: `Ждал освобождения рабочей папки ${Math.round(waited / 1000)} с`, stepId: decision.stepId });
         notes.push(...syncNotes(config, outcome));
+        // 0.4.2: папку проекта нельзя синхронизировать (домашний каталог, корень, ключи, размер) —
+        // ход только на ступенях опоры, со строкой в ленте.
+        if (!outcome.ok && outcome.reason === 'unsafe') {
+          const anchorSteps = new Set(config.steps.filter(st => st.hostId === anchor).map(st => st.id));
+          const away = config.steps.filter(st => !anchorSteps.has(st.id)).map(st => st.id);
+          const line: RouteNote = { kind: 'notice', message: `${outcome.message.slice(0, 220)} — ход только на ${anchor ? machineLabel(config, anchor) : 'опоре'}`.slice(0, 300) };
+          if (anchorSteps.size > 0 && !skipped.includes(away[0] ?? '')) {
+            const next = await routeOnce(input, [...new Set([...skipped, ...away])]);
+            return { ...next, notes: [line, ...next.notes] };
+          }
+          const message = refusalText(`синхронизация ${to.machine}`, `${outcome.message}; на опоре ступеней нет`);
+          return { action: 'refuse', retryable: false, message, notes: [...notes, line, { kind: 'problem', message: message.slice(0, 300), stage: to, stepId: decision.stepId, note: REFUSAL_ACTIONS }] };
+        }
         if (!outcome.ok) {
           // Подготовка на этой ступени не удалась и не из-за конфликта файлов:
           // ступень пропускается в этом ходе, берётся следующая разрешённая (сколько ни есть).
@@ -986,11 +1024,12 @@ export function createRouteService(deps: RouteDeps): RouteService {
       const blocks = Object.fromEntries(Object.entries(stored.modelBlocks ?? {}).filter(([, b]) => b.until > now));
       const kind = modelRefusalKind(input.reason);
       // Тариф: на сутки (суточная перепроверка) и в таблице моделей. Лимит: перепроверка через час, таблица не трогается.
-      blocks[`${input.stepId}|${input.modelId}`] = { until: now + (kind === 'quota' ? OBSERVED_UNKNOWN_RESET_MS : 24 * 3_600_000), reason: input.reason.slice(0, 200), kind };
+      blocks[`${input.stepId}|${input.modelId}`] = { until: now + (kind === 'quota' ? OBSERVED_UNKNOWN_RESET_MS : 24 * 3_600_000), reason: input.reason.slice(0, 200), kind, at: now };
       await deps.save(input.threadId, { ...stored, modelBlocks: blocks });
       const config = await deps.loadConfig();
       const step = config.steps.find(st => st.id === input.stepId);
-      if (kind === 'plan' && step && input.modelId) await deps.blockModel?.(step.hostId, input.modelId, input.reason).catch(() => undefined);
+      // 0.4.2: блок общий для ступени (лимит и тариф — свойство аккаунта, а не треда): новый тред его видит.
+      if (step && input.modelId) await deps.blockModel?.(step.hostId, input.modelId, input.reason, kind).catch(() => undefined);
       return { ok: true };
     });
   }

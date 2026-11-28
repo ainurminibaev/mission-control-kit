@@ -139,6 +139,11 @@ export interface StepHealth {
   /** Когда можно вернуться: самый поздний сброс блокирующих окон; null — неизвестно. */
   resetsAt: Instant | null;
   reason: string | null;
+  /**
+   * 0.4.2: когда получено показание пакета шлюза с остатком > 0 (кабинет vclaude). По нему
+   * снимается блок «лимит тарифа исчерпан» (402), поставленный раньше этого показания.
+   */
+  packageOkAt?: Instant | null;
 }
 
 /** Недавнее показание с таким запасом считается известным (0.3.5), см. `staleOkMinutes`. */
@@ -178,6 +183,9 @@ export function healthFromReading(reading: Reading | undefined, modelId: string 
   const isPackage = (w: WindowSample) => w.remaining !== undefined && w.scope.kind === 'package';
   const fresh = applicable.length > 0 && reading.coverage === 'snapshot'
     && applicable.every(w => w.timeBasis !== 'unknown-cache' && w.observedAt !== null && now - w.observedAt <= (isPackage(w) ? Math.max(freshMs, packageMs) : freshMs));
+  const pkg = applicable.filter(w => isPackage(w) && (w.remaining?.amount ?? 0) > 0 && w.observedAt !== null);
+  const packageOkAt = pkg.length > 0 ? Math.max(...pkg.map(w => w.observedAt!)) : null;
+  const withPkg = (h: StepHealth): StepHealth => (packageOkAt !== null ? { ...h, packageOkAt } : h);
   if (!fresh) {
     // 0.3.5: показание старше positiveFreshSeconds, но не старше staleOkMinutes и с
     // запасом (≤ 90 % использовано) — квота известна. Окна 5 ч/неделя и пакет vclaude
@@ -185,10 +193,10 @@ export function healthFromReading(reading: Reading | undefined, modelId: string 
     const graceMs = (args.policies.staleOkMinutes ?? 15) * 60_000;
     const recent = applicable.length > 0 && applicable.every(w => w.timeBasis !== 'unknown-cache' && w.observedAt !== null
       && now - w.observedAt <= graceMs && w.usedPercent !== null && w.usedPercent <= STALE_OK_MAX_USED_PERCENT);
-    if (recent) return { available: true, exhausted: false, unknown: false, resetsAt: null, reason: null };
-    return { available: true, exhausted: false, unknown: true, resetsAt: null, reason: 'квота неизвестна: данные устарели' };
+    if (recent) return withPkg({ available: true, exhausted: false, unknown: false, resetsAt: null, reason: null });
+    return withPkg({ available: true, exhausted: false, unknown: true, resetsAt: null, reason: 'квота неизвестна: данные устарели' });
   }
-  return { available: true, exhausted: false, unknown: false, resetsAt: null, reason: null };
+  return withPkg({ available: true, exhausted: false, unknown: false, resetsAt: null, reason: null });
 }
 
 const millions = (n: number) => n >= 1e6 ? `${(n / 1e6).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} млн` : n.toLocaleString('ru-RU', { maximumFractionDigits: 0 });

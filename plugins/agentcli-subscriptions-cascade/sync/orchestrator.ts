@@ -107,6 +107,8 @@ export interface ProjectSyncState {
   anchorTurns: Record<string, number>;
   /** 0.3.6: открытый тёплый хвост; null/нет — W на паузе. */
   tail?: TailState | null;
+  /** 0.4.2: проверка папки проекта (предохранитель); перепроверка раз в сутки или при смене папки. */
+  inspected?: { root: string; at: number; ok: boolean; reason: string | null } | null;
 }
 
 export interface SyncStore {
@@ -114,7 +116,7 @@ export interface SyncStore {
   set(projectId: string, state: ProjectSyncState): Promise<void>;
 }
 
-export type SyncStepKind = 'mount' | 'create' | 'quarantine' | 'env-read' | 'align' | 'resume' | 'flush' | 'health' | 'locks' | 'resolve-index' | 'env-restore' | 'pause' | 'snapshot' | 'warm' | 'tail';
+export type SyncStepKind = 'mount' | 'create' | 'quarantine' | 'env-read' | 'align' | 'resume' | 'flush' | 'health' | 'locks' | 'resolve-index' | 'env-restore' | 'pause' | 'snapshot' | 'warm' | 'tail' | 'inspect';
 
 /** Замер шага для строки в ленте: «Mac → Tru: flush 0,6 с ✓». */
 export interface SyncTiming {
@@ -135,7 +137,7 @@ export type SyncProgressEvent =
 
 export type SyncProgress = (event: SyncProgressEvent) => void;
 
-export type SyncRefusal = 'sync-off' | 'busy' | 'conflict' | 'git-busy' | 'unsupported' | 'not-configured' | 'error';
+export type SyncRefusal = 'sync-off' | 'busy' | 'conflict' | 'git-busy' | 'unsupported' | 'not-configured' | 'error' | 'unsafe';
 
 export type SyncResult =
   | { ok: true; cwd: string; env: Record<string, string>; timings: SyncTiming[]; notices: string[] }
@@ -164,6 +166,8 @@ export interface SyncOrchestratorDeps {
   staleAfterMs?: number;
   /** Сколько ждать живой git перед отказом. По умолчанию 10 с. */
   gitWaitMs?: number;
+  /** 0.4.2: предел синхронизации папки проекта; выше — ход только на опоре. По умолчанию 200 тыс. файлов и 2 ГБ. */
+  syncLimits?: { maxFiles: number; maxBytes: number };
   /** 0.3.6: отложенное закрытие тёплого хвоста (таймер сервера); нет — закрывает следующая подготовка. */
   schedule?(ms: number, fn: () => void): void;
   /** Карантин на исполнителе: `<база>/<slug>/<время>/`. */
@@ -284,9 +288,14 @@ export class SyncOrchestrator {
       const ctx = await this.deps.context(projectId);
       const state = await this.load(projectId);
       if (state.writer) throw new Refused('busy', `Идёт ход на ${this.label(ctx, state.writer.hostId)}: сначала закройте его`);
-      for (const machine of ctx.executors) await this.mutagenOk(machine.hostId, ['sync', 'terminate', '--label-selector', projectSelector(projectId)], 60_000);
+      // 0.4.2: bind mount снимается и тогда, когда снять сессии на какой-то машине не вышло.
+      const errors: string[] = [];
+      for (const machine of ctx.executors) {
+        await this.mutagenOk(machine.hostId, ['sync', 'terminate', '--label-selector', projectSelector(projectId)], 60_000).catch(error => errors.push(`${machine.label}: ${error instanceof Error ? error.message : String(error)}`));
+      }
       if (options.removeMount) await this.deps.call(ctx.anchor.hostId, 'syncRemoveBindMount', { target: projectRoot(ctx.anchor, ctx.slug) });
       await this.deps.store.set(projectId, emptyState());
+      if (errors.length) throw new Refused('error', `сессии сняты не везде: ${errors.join('; ')}${options.removeMount ? ' (bind mount снят)' : ''}`);
       return { cwd: projectRoot(ctx.anchor, ctx.slug), env: {} };
     }));
   }
@@ -308,6 +317,21 @@ export class SyncOrchestrator {
 
     const abandoned = (threadId: string, since: number) => this.abandoned(threadId, since, now);
     void stale;
+
+    // 0.4.2: предохранитель — домашний каталог, корень, системный путь, каталог ключей или
+    // слишком большая папка не монтируются в общий путь и не синхронизируются. Ход на опоре
+    // идёт в реальной папке, на исполнителе — отказ 'unsafe' (маршрут уводит ход на опору).
+    const guard = await this.guardFolder(ctx, state, timings);
+    if (!guard.ok) {
+      if (host === anchor) {
+        for (const [threadId, since] of Object.entries(state.anchorTurns)) if (threadId === thread.threadId || await abandoned(threadId, since)) delete state.anchorTurns[threadId];
+        state.anchorTurns[thread.threadId] = now;
+        await this.deps.store.set(thread.projectId, state);
+        notices.push(`${guard.reason}: на другие машины не синхронизируется, ход в реальной папке на ${ctx.anchor.label}`);
+        return { cwd: ctx.anchorRealPath, env: {} };
+      }
+      throw new Refused('unsafe', `${guard.reason}: на другие машины не синхронизируется`);
+    }
 
     // 0.3.6: тёплый хвост. Та же машина, срок не вышел, писателя нет — быстрый путь
     // (flush W + проверка). Другая машина-исполнитель или срок вышел — сначала обычное
@@ -601,6 +625,19 @@ export class SyncOrchestrator {
     }
   }
 
+  /** Проверка папки проекта на опоре (кэш в состоянии единицы на сутки). */
+  private async guardFolder(ctx: SyncProjectContext, state: ProjectSyncState, timings: SyncTiming[]): Promise<{ ok: boolean; reason: string | null }> {
+    const root = ctx.anchorRealPath;
+    const cached = state.inspected;
+    if (cached && cached.root === root && this.now() - cached.at < 24 * 3_600_000) return cached;
+    const limits = this.deps.syncLimits ?? { maxFiles: 200_000, maxBytes: 2e9 };
+    const out = await this.timed(timings, 'inspect', ctx.anchor.hostId, () => this.deps.call(ctx.anchor.hostId, 'syncInspect', { root, ignores: ctx.ignores, ...limits }),
+      r => (r.ok ? `${r.files} файлов` : r.reason ?? undefined));
+    state.inspected = { root, at: this.now(), ok: out.ok, reason: out.reason };
+    await this.deps.store.set(ctx.projectId, state);
+    return state.inspected;
+  }
+
   /** Писатель единицы (для маршрута: предпочесть его машину, строка ожидания). */
   async writerOf(projectId: string): Promise<{ hostId: string; threadIds: string[] } | null> {
     const state = await this.load(projectId);
@@ -798,7 +835,7 @@ export class SyncOrchestrator {
   private async load(projectId: string): Promise<ProjectSyncState> {
     const saved = await this.deps.store.get(projectId).catch(() => undefined);
     if (!saved || saved.version !== 1) return emptyState();
-    return { version: 1, writer: saved.writer ?? null, anchorTurns: { ...(saved.anchorTurns ?? {}) }, ...(saved.tail ? { tail: { ...saved.tail } } : {}) };
+    return { version: 1, writer: saved.writer ?? null, anchorTurns: { ...(saved.anchorTurns ?? {}) }, ...(saved.tail ? { tail: { ...saved.tail } } : {}), ...(saved.inspected ? { inspected: { ...saved.inspected } } : {}) };
   }
 
   private snapshotKey(ctx: SyncProjectContext, machine: SyncMachine) {
