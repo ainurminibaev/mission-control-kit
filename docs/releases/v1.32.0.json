@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.32.0",
+  "title": "Каскад подписок 0.4.3: проектная .claude больше не считается домашним каталогом",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "subscriptions-cascade-0-4-3",
+      "title": "Каскад подписок 0.4.3 — проектная папка .claude больше не запирает проект на опоре",
+      "component": "agentcli-subscriptions-cascade",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "agentcli-subscriptions-cascade",
+        "0.4.3"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "agentcli-subscriptions-cascade",
+        "0.4.3"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "agentcli-subscriptions-cascade",
+        "0.4.3"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег agentcli-subscriptions-cascade/v0.4.2."
+    }
+  ]
+}
