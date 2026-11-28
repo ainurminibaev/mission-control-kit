@@ -94,3 +94,8 @@ test('профиль в списке моделей и в схеме «i»: по
   assert.match(preview.subthreads.text, /^потомок: сейчас ход пошёл бы на: GPT-6\.2 Sol · MacBook|^потомок: сейчас ход пошёл бы на: .*Mac/u);
   assert.equal(profilePreview(c, 'auto', ACCOUNTS, () => ok, NOW).subthreads, null, 'у других профилей второй цепочки нет');
 });
+
+test('0.4.5: задание, пришедшее через bb thread tell, с заголовком «[bb message from thread:…]» — /goal находится', () => {
+  const told = ['[bb message from thread:thr_parent]', '', RU].join('\n');
+  assert.equal(checkBrief(told).ok, true, JSON.stringify(checkBrief(told)));
+});

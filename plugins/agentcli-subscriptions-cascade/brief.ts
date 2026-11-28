@@ -70,9 +70,12 @@ export function headingOf(line: string): { part: Exclude<BriefPart, 'goal'>; res
   return null;
 }
 
-/** Первая непустая строка — `/goal <текст>`. */
+/** 0.4.5: заголовок сообщения от другого треда (`bb thread tell`) — не часть задания. */
+const TELL_HEADER = /^\s*\[bb message from [^\]]*\]\s*$/iu;
+
+/** Первая непустая строка (без заголовка `bb thread tell`) — `/goal <текст>`. */
 export function hasGoal(text: string): boolean {
-  const first = text.split(/\r?\n/u).find(l => l.trim() !== '');
+  const first = text.split(/\r?\n/u).find(l => l.trim() !== '' && !TELL_HEADER.test(l));
   return first !== undefined && /^\s*\/goal\s+\S/iu.test(first);
 }
 

@@ -62,3 +62,33 @@ test('неполное задание — мягкий отказ: ответ х
   const full = world(['/goal x; готово, когда тесты', '## Контекст', 'a', '## Как делать', '1. b', '## Критерии приёмки', '- c'].join('\n'));
   assert.equal((await full.routes.peekProvider({ threadId: 'thr_child', requestedModel: 'auto-codex-children' })).providerId, 'codex');
 });
+
+test('0.4.5: цепочка «мягкий отказ → tell с полным заданием → ход на Codex» на уровне маршрута', async () => {
+  const store = new Map<string, StoredThreadState>();
+  store.set('thr_parent', { engine: thread({ threadId: 'thr_parent' }), profileId: 'auto-codex-children', lastRun: null, pendingFlushHostId: null });
+  const outcome = { ok: true as const, cwd: '/opt/bbfs/app', env: {}, timings: [], notices: [] };
+  let text = 'Напиши слово ок.';
+  const d: RouteDeps = {
+    loadConfig: async () => cfg(), accounts: () => ACCOUNTS, health: () => () => ok, refreshLimits: async () => {}, observeLimit: () => {},
+    threadInfo: async id => ({ projectId: 'p', hostId: TRU, parentThreadId: id === 'thr_child' ? 'thr_parent' : null, providerId: 'subscriptions-cascade', isolatedWorkspace: false }),
+    load: async id => store.get(id), save: async (id, s) => { store.set(id, s); }, now: () => NOW,
+    sync: { prepareTurn: async () => outcome, finishTurn: async () => outcome },
+    threadEvents: async () => [{ seq: 1, type: 'client/turn/requested', data: { requestId: 'r', input: [{ type: 'text', text }] } }],
+  };
+  const routes = createRouteService(d);
+  const turn = (provider: 'claude-code' | 'codex', key: string) => routes.routeTurn({ threadId: 'thr_child', projectId: 'p', provider, requestedModel: 'auto-codex-children', cwd: '/srv/p', turnKey: key });
+  // Ход 1: мост Claude, неполное задание — мягкий отказ.
+  assert.equal((await routes.peekProvider({ threadId: 'thr_child', requestedModel: 'auto-codex-children' })).providerId, 'claude-code');
+  const first = await turn('claude-code', 'k1');
+  assert.ok(first.action === 'refuse' && first.retryAs === 'answer');
+  // Ход 2: полное задание через bb thread tell. Ход пришёл в мост Claude (там жила сессия):
+  // каскад отвечает «переход на Codex» автоповтором, мост выбирает Codex.
+  text = ['[bb message from thread:thr_parent]', '', '/goal Ответь ок; готово, когда ответ — «ок»', '## Контекст', 'нет', '## Как делать', '1. ответь', '## Критерии приёмки', '- ответ «ок»'].join('\n');
+  const second = await turn('claude-code', 'k2');
+  assert.ok(second.action === 'refuse' && second.retryAs === 'limit' && /Переход на Codex/u.test(second.message), JSON.stringify(second));
+  assert.equal((await routes.peekProvider({ threadId: 'thr_child', requestedModel: 'auto-codex-children' })).providerId, 'codex');
+  assert.equal((await routes.retryAvailability('thr_child')).kind, 'ready');
+  // Повтор уже в мосту Codex — ход на ступени Codex с профилем subthread-codex.
+  const third = await turn('codex', 'k2');
+  assert.ok(third.action === 'run' && third.providerId === 'codex' && third.env.BB_CASCADE_PROFILE === 'subthread-codex', JSON.stringify(third));
+});
