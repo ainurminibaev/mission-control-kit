@@ -8,6 +8,7 @@ import { normalizeConfig, seedConfig, sharedPathFor, stageOf, stepId } from './c
 import {
   PROVIDER_ID, hostContract, rpcContract, stepSchema,
   type CascadeConfig, type CascadeState, type DiscoveredAccount, type Machine, type Platform, type WizardMachineState,
+  type Step,
 } from './contract.ts';
 import { toDiscoveredAccount } from './discovery.ts';
 import { registerExecutor } from './bridge/server-register.ts';
@@ -78,21 +79,28 @@ export default function plugin(bb: BbPluginApi) {
     onRetired: () => retire(),
     setup: input => setup(input),
     gc: options => fileSync.gc(options),
-    blockModel: async (hostId, modelId, reason) => {
+    blockModel: async (hostId, modelId, reason, kind = 'plan') => {
       modelBlocks = Object.fromEntries(Object.entries(modelBlocks).filter(([, b]) => b.until > Date.now()));
-      modelBlocks[`${hostId}|${modelId}`] = { until: Date.now() + 24 * 3_600_000, reason: reason.slice(0, 200) };
+      modelBlocks[`${hostId}|${modelId}`] = { until: Date.now() + (kind === 'quota' ? 3_600_000 : 24 * 3_600_000), reason: reason.slice(0, 200), kind, at: Date.now() };
       await bb.storage.kv.set(MODEL_BLOCKS_KEY, modelBlocks);
     },
     saveConfig: async config => { await settings.experimental_set({ config: JSON.stringify(normalizeConfig(config), null, 2) }); },
     accounts: () => accounts,
     hosts: () => hosts.map(h => ({ hostId: h.hostId, name: h.name })),
-    blockedModel: (hostId, modelId) => blockedModel(hostId, modelId) !== null,
+    blockedModel: (hostId, modelId) => planBlocked(hostId, modelId),
     ensureDiscovered: () => discover(false),
     health: (config, threadId) => quotaLookupFor(config, threadId, (id, modelId) => {
       const step = config.steps.find(s => s.id === id);
       const blocked = step ? blockedModel(step.hostId, modelId) : null;
-      if (blocked) return { available: false, exhausted: false, unknown: false, resetsAt: null, reason: `недоступна на этой ступени: ${blocked.reason}` };
+      if (blocked && blocked.kind !== 'quota') return { available: false, exhausted: false, unknown: false, resetsAt: null, reason: `недоступна на этой ступени: ${blocked.reason}` };
       const health = healthFromReading(step ? monitor.current(stageOf(step)) : undefined, modelId, { connected: step ? connected.has(step.hostId) : false, now: Date.now(), policies: config.policies });
+      // 0.4.2: «лимит тарифа исчерпан» держится, пока кабинет не покажет остаток после блока.
+      if (blocked?.kind === 'quota') {
+        if (health.packageOkAt != null && blocked.at != null && health.packageOkAt > blocked.at) {
+          delete modelBlocks[`${step!.hostId}|${modelId}`];
+          void bb.storage.kv.set(MODEL_BLOCKS_KEY, modelBlocks).catch(() => undefined);
+        } else return { available: true, exhausted: true, unknown: false, resetsAt: blocked.until, reason: `лимит модели на ступени исчерпан: ${blocked.reason}` };
+      }
       // 0.3.5: неготовая ступень (check) недоступна с причиной — маршрут её пропускает.
       const mark = readiness[id];
       return withReadiness(health, mark && !mark.ready ? mark.reason ?? 'проверка не пройдена' : null);
@@ -103,8 +111,12 @@ export default function plugin(bb: BbPluginApi) {
       if (stale.length > 0) void checkSteps({ stepIds: stale }).catch(() => undefined);
       // 0.3.6: опрос квоты не держит ход. Есть показание — ход идёт по нему, опрос в фоне;
       // нет показания (первый ход ступени) — ждём не дольше preTurnBudgetMs.
-      const first = steps.filter(s => !monitor.current(stageOf(s)));
-      for (const s of steps) if (monitor.current(stageOf(s))) void monitor.refresh(stageOf(s), 20_000).catch(() => undefined);
+      // 0.4.2: ступень с блоком «лимит» (402) и показанием кабинета старше 2 мин — свежее
+      // показание ждём в пределах бюджета: пополненный пакет снимет блок уже в этом ходе.
+      const quotaBlocked = (s: Step) => Object.entries(modelBlocks).some(([k, b]) => k.startsWith(`${s.hostId}|`) && b.kind === 'quota' && b.until > Date.now());
+      const stalePackage = (s: Step) => { const r = monitor.current(stageOf(s)); return r?.kind !== 'sample' || r.receivedAt < Date.now() - 120_000; };
+      const first = steps.filter(s => !monitor.current(stageOf(s)) || (s.quotaSource === 'vclaude' && quotaBlocked(s) && stalePackage(s)));
+      for (const s of steps) if (monitor.current(stageOf(s)) && !first.includes(s)) void monitor.refresh(stageOf(s), 20_000).catch(() => undefined);
       await Promise.all(first.map(s => monitor.refresh(stageOf(s), config.policies.preTurnBudgetMs).catch(() => undefined)));
     },
     // 0.3.7: по умолчанию — последние показания монитора, без опроса и обнаружения (ответ
@@ -127,12 +139,14 @@ export default function plugin(bb: BbPluginApi) {
 
   // Модели, недоступные на аккаунте машины (ответ CLI в ходе): `hostId|modelId` → до когда и почему.
   const MODEL_BLOCKS_KEY = 'model-blocks';
-  let modelBlocks: Record<string, { until: number; reason: string }> = {};
+  let modelBlocks: Record<string, { until: number; reason: string; kind?: 'plan' | 'quota'; at?: number }> = {};
   void bb.storage.kv.get<typeof modelBlocks>(MODEL_BLOCKS_KEY).then(v => { if (v) modelBlocks = v; }).catch(() => undefined);
   const blockedModel = (hostId: string, modelId: string | null) => {
     const b = modelId ? modelBlocks[`${hostId}|${modelId}`] : undefined;
     return b && b.until > Date.now() ? b : null;
   };
+  /** Модель недоступна на тарифе ступени (а не временно исчерпана). */
+  const planBlocked = (hostId: string, modelId: string | null) => { const b = blockedModel(hostId, modelId); return b !== null && b.kind !== 'quota'; };
 
   let accounts: DiscoveredAccount[] = [];
   let hosts: CascadeState['hosts'] = [];
@@ -278,7 +292,7 @@ export default function plugin(bb: BbPluginApi) {
   let catalogKey = '';
   async function syncProvider(config: CascadeConfig): Promise<void> {
     if (!alive) return;
-    const models = providerModels(config, accounts, (hostId, modelId) => blockedModel(hostId, modelId) !== null);
+    const models = providerModels(config, accounts, planBlocked);
     const key = JSON.stringify(models);
     if (key === catalogKey && registration) return;
     catalogKey = key;
@@ -320,7 +334,9 @@ export default function plugin(bb: BbPluginApi) {
     for (const row of config.models) {
       cells[row.key] = Object.fromEntries(config.machines.map(m => {
         const cell = resolveCell(row, m.hostId, accounts.find(a => a.hostId === m.hostId && a.providerId === row.providerId));
-        const blocked = blockedModel(m.hostId, cell.modelId);
+        const found = blockedModel(m.hostId, cell.modelId);
+        // Лимит модели (402 «лимит исчерпан») — временное, в таблице только тариф (0.4.2).
+        const blocked = found?.kind === 'quota' ? null : found;
         return [m.hostId, blocked ? { ...cell, status: 'blocked' as const, reason: `${blocked.reason} (до ${new Date(blocked.until).toISOString().slice(0, 16).replace('T', ' ')} UTC)` } : cell];
       }));
     }

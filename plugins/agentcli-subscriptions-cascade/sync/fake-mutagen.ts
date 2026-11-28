@@ -21,6 +21,9 @@ export class FakeMutagen {
   quarantineResult = { changed: 0, deleted: 0, dir: null as string | null, hadSnapshot: true };
   prepareBetaResult = { created: true, movedTo: null as string | null };
   envFiles: { path: string; mode: number }[] = [];
+  /** 0.4.2: ответ проверки папки проекта; вызовы считаются в inspectCalls (в журнал не пишутся). */
+  inspection = { ok: true, reason: null as string | null, files: 10, bytes: 1000, truncated: false };
+  inspectCalls = 0;
   /** Очередь ответов syncGitLocks; последний повторяется. */
   gitLocks: { locks: string[]; gitRunning: boolean }[] = [{ locks: [], gitRunning: false }];
   /** Конфликты, которые появятся в W после следующего flush. */
@@ -56,6 +59,7 @@ export class FakeMutagen {
       if (this.failCommand && args.includes(this.failCommand)) return out({ exitCode: 1, stdout: '', stderr: `fake ${this.failCommand} failed`, seconds: 0, binary: 'mutagen' });
       return out(await this.mutagen(hostId, args));
     }
+    if (method === 'syncInspect') { this.inspectCalls += 1; return out(this.inspection); }
     this.log.push(`${hostId}: ${method}${method === 'syncRemoveGitFiles' || method === 'syncChmod' ? ` ${(i.paths as string[]).join(',')}` : ''}`);
     switch (method) {
       case 'syncPrepareBeta': return out(this.prepareBetaResult);

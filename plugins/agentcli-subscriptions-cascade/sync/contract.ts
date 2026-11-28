@@ -54,6 +54,11 @@ export const syncHostContract = defineRpcContract({
     input: z.object({ source: z.string().min(1), target: z.string().min(1) }),
     output: z.object({ status: z.enum(['same-path', 'mounted', 'already']), seconds: z.number() }),
   },
+  /** 0.4.2: можно ли синхронизировать папку проекта (путь, маркеры домашнего каталога, объём). */
+  syncInspect: {
+    input: z.object({ root: z.string().min(1), ignores: z.array(z.string()).default([]), maxFiles: z.number().int().positive(), maxBytes: z.number().positive() }),
+    output: z.object({ ok: z.boolean(), reason: z.string().nullable(), files: z.number(), bytes: z.number(), truncated: z.boolean() }),
+  },
   /** Опора: снять bind mount и удалить пустую точку монтирования. */
   syncRemoveBindMount: {
     input: z.object({ target: z.string().min(1) }),

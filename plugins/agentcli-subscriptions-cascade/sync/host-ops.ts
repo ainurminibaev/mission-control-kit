@@ -242,6 +242,63 @@ export async function removeGitFiles(root: string, paths: readonly string[]) {
   return { removed };
 }
 
+// ---- Предохранитель папки проекта (0.4.2) ----
+
+/** Каталоги, которые никогда не синхронизируются целиком (корень, системные, общие корни домов). */
+const SYSTEM_ROOTS = new Set(['/', '/root', '/home', '/Users', '/etc', '/usr', '/var', '/opt', '/srv', '/bin', '/sbin', '/lib', '/lib64', '/boot', '/proc', '/sys', '/dev', '/tmp', '/mnt', '/media', '/run', '/snap', '/private', '/System', '/Library', '/Applications', '/Volumes']);
+
+/**
+ * Опасная папка проекта по одному пути (чистая): корень, системный каталог, домашний
+ * каталог (`/root`, `/home/<u>`, `/Users/example`, `$HOME`), общий путь каскада. null — путь допустим.
+ */
+export function riskyProjectPath(path: string, home: string | null = null): string | null {
+  const p = resolve(path).replace(/\/+$/u, '') || '/';
+  if (SYSTEM_ROOTS.has(p)) return p === '/root' ? 'домашний каталог' : 'корень или системный каталог';
+  if (/^\/(home|Users)\/[^/]+$/u.test(p)) return 'домашний каталог';
+  if (home && resolve(home) === p) return 'домашний каталог';
+  if (p === '/opt/bbfs' || p === 'C:\\bbfs') return 'общий путь каскада';
+  return null;
+}
+
+/** Файлы и папки верхнего уровня, по которым видно домашний каталог или каталог ключей. */
+export const HOME_MARKERS = ['.ssh', '.codex', '.claude', '.bb-machines', '.gnupg', '.aws', '.kube', '.docker'];
+
+export interface ProjectInspection { ok: boolean; reason: string | null; files: number; bytes: number; truncated: boolean }
+
+/**
+ * Можно ли синхронизировать папку: путь, маркеры домашнего каталога на верхнем уровне,
+ * объём без исключённого (обход останавливается на пределе — оценка за секунды).
+ */
+export async function inspectProjectFolder(root: string, ignores: readonly string[], limits: { maxFiles: number; maxBytes: number }): Promise<ProjectInspection> {
+  const risky = riskyProjectPath(root, homedir());
+  if (risky) return { ok: false, reason: `папка проекта ${resolve(root)} — ${risky}`, files: 0, bytes: 0, truncated: false };
+  const top = await readdir(root).catch(() => [] as string[]);
+  const markers = top.filter(name => HOME_MARKERS.includes(name));
+  if (markers.length) return { ok: false, reason: `в папке проекта ${resolve(root)} есть ${markers.join(', ')} — похоже на домашний каталог`, files: 0, bytes: 0, truncated: false };
+  const ignored = ignoreMatcher(ignores);
+  let files = 0;
+  let bytes = 0;
+  const stack = [''];
+  while (stack.length) {
+    const rel = stack.pop()!;
+    let names: string[];
+    try { names = await readdir(rel ? join(root, rel) : root); } catch { continue; }
+    for (const name of names) {
+      const r = rel ? `${rel}/${name}` : name;
+      if (ignored(r)) continue;
+      const st = await lstat(join(root, r)).catch(() => null);
+      if (!st) continue;
+      if (st.isDirectory()) { stack.push(r); continue; }
+      files += 1;
+      bytes += st.size;
+      if (files > limits.maxFiles || bytes > limits.maxBytes) {
+        return { ok: false, reason: `папка проекта больше предела синхронизации (${files > limits.maxFiles ? `> ${limits.maxFiles} файлов` : `> ${Math.round(limits.maxBytes / 1e9)} ГБ`})`, files, bytes, truncated: true };
+      }
+    }
+  }
+  return { ok: true, reason: null, files, bytes, truncated: false };
+}
+
 // ---- Bind mount на опоре ----
 
 /** Точки монтирования из /proc/self/mountinfo (поле 5, с раскодированием \040 и т. п.). */
@@ -279,16 +336,20 @@ export async function ensureBindMount(source: string, target: string, deps: { mo
   return { status: 'mounted' as const, seconds: seconds() };
 }
 
-export async function removeBindMount(target: string) {
+export async function removeBindMount(target: string, deps: { mountinfo?: () => Promise<string>; umount?: (args: string[]) => Promise<ExecOutput> } = {}) {
   const dst = resolve(target);
   let unmounted = false;
-  if (process.platform === 'linux') {
-    const mounts = parseMountPoints(await readFile('/proc/self/mountinfo', 'utf8').catch(() => ''));
-    if (mounts.has(dst)) {
-      const out = await run('umount', [dst], { timeoutMs: 15_000 });
-      if (out.exitCode !== 0) throw new Error(`umount: ${(out.stderr || out.stdout).trim().slice(0, 300)}`);
-      unmounted = true;
+  const umount = deps.umount ?? (args => run('umount', args, { timeoutMs: 15_000 }));
+  const mounted = async () => parseMountPoints(await (deps.mountinfo ?? (() => readFile('/proc/self/mountinfo', 'utf8').catch(() => '')))()).has(dst);
+  if (process.platform === 'linux' || deps.mountinfo) {
+    // 0.4.2: снимаем, пока точка смонтирована (bind mount мог быть сделан дважды); занята —
+    // ленивое снятие (`-l`), а не молчаливый успех.
+    for (let attempt = 0; attempt < 4 && await mounted(); attempt += 1) {
+      const out = await umount(attempt < 2 ? [dst] : ['-l', dst]);
+      if (out.exitCode === 0) unmounted = true;
+      else if (attempt === 3) throw new Error(`umount: ${(out.stderr || out.stdout).trim().slice(0, 300)}`);
     }
+    if (await mounted()) throw new Error(`${dst} всё ещё смонтирован после umount`);
   }
   const removed = await rmdir(dst).then(() => true, () => false);
   return { unmounted, removed };
