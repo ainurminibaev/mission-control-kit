@@ -3866,6 +3866,9 @@ proxy-manager 0.3.6: свой значок «Прокси».
   > 2 ГБ / 200 тыс. файлов — только опора); teardown снимает bind mount; предел подготовки
   5 мин; лучшая модель при неизвестной квоте раньше худшей; причина понижения модели;
   общий блок 402. Шаг — `subscriptions-cascade-0-4-2`.
+- 0.4.3: признаки домашнего каталога — `.ssh`/`.bb-machines` или сочетание файлов
+  профиля; проектные `.claude/.codex/.bb/.secrets` не признак; вердикт пересчитывается
+  при смене правил. Шаг — `subscriptions-cascade-0-4-3`.
 
 Опирается на BB 0.50.1: плоский каталог моделей (≤ 64), `threads.spawn({ pluginMetadata,
 environment: reuse })`, `threads.getPluginMetadata`, `providerThreadId` в событиях треда,
