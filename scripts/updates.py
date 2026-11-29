@@ -19,9 +19,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import platform_compat as compat
 
@@ -40,6 +42,7 @@ SERVER = 'server'
 # one pair per step, until `release` assembles them into a version.
 NEXT = 'next'
 LOCAL_STATE = ('config', 'plugin-patches')
+CACHE_AGE = 14 * 24 * 60 * 60
 
 
 class UpdateError(Exception):
@@ -736,13 +739,53 @@ def run_step(root, step, install=False, commit=None):
 
 # --- commands ----------------------------------------------------------------
 
+@contextlib.contextmanager
+def cache_lock(root):
+    directory = state_dir(root)
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / 'cache.flock').open('a') as guard:
+        compat.lock(guard)
+        yield directory / 'releases'
+
+
+def abandoned_fetches(releases):
+    if not releases.is_dir():
+        return []
+    cutoff = time.time() - CACHE_AGE
+    return [path for path in sorted(releases.iterdir())
+            if re.fullmatch(r'\.fetch-[a-z0-9_]{8}', path.name)
+            and not path.is_symlink() and path.is_dir() and path.stat().st_mtime < cutoff]
+
+
+def command_gc(args, root):
+    """List or remove abandoned temporary release downloads."""
+    if not (state_dir(root) / 'releases').is_dir():
+        return {'mode': 'apply' if args.apply else 'check', 'abandonedDownloads': []}
+    with cache_lock(root) as releases:
+        paths = abandoned_fetches(releases)
+        if args.apply:
+            for path in paths:
+                shutil.rmtree(path)
+    return {'mode': 'apply' if args.apply else 'check',
+            'abandonedDownloads': [str(path) for path in paths]}
+
+
 def command_fetch(args, root):
     """Download the pinned release to the installation's private release directory."""
     version_key(args.release)
+    with cache_lock(root) as releases:
+        for path in abandoned_fetches(releases):
+            try:
+                shutil.rmtree(path)
+            except OSError as error:
+                print(f'Could not clean an abandoned release download: {error}', file=sys.stderr)
+        return fetch_release(args, root, releases)
+
+
+def fetch_release(args, root, releases):
     repository = getattr(args, 'repository', None)
     origin = f'https://github.com/{repository}.git' if repository else git(root, 'remote', 'get-url', 'origin')
     tag = f'refs/tags/{args.release}'
-    releases = state_dir(root) / 'releases'
     checkout = releases / args.commit
     if checkout.exists():
         refs = {name: sha for sha, name in (line.split('\t', 1) for line in
@@ -1253,6 +1296,9 @@ def main(argv=None, root=ROOT):
         return command
 
     add('status', command_status).add_argument('--dependencies', action='store_true', help='check dependencies of recorded releases')
+    cleanup = add('gc', command_gc).add_mutually_exclusive_group(required=True)
+    cleanup.add_argument('--check', action='store_true')
+    cleanup.add_argument('--apply', action='store_true')
     add('fetch', command_fetch, release=True, commit=True).add_argument('--repository', help='GitHub owner/repository (default: origin)')
     command = add('baseline', command_baseline, release=True, commit=True)
     command.add_argument('--note', default='')

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { buildPrompt, newerThan, parseRepository, stableReleases, type LocalStatus, type Release } from "./releases.ts";
+import { buildPrompt, compareTags, newerThan, parseRepository, parseTag, stableReleases, type LocalStatus, type Release } from "./releases.ts";
 
 const run = promisify(execFile);
 const ReleaseSchema = z.object({ tag: z.string(), title: z.string(), notes: z.string(), url: z.string(), publishedAt: z.string() });
@@ -57,6 +57,15 @@ const ComponentSchema = z.object({ id: z.string(), name: z.string(), description
 const PlanSchema = z.object({ tag: z.string(), components: z.array(ComponentSchema), untested: z.array(UntestedSchema) });
 export type UpdatePlan = z.infer<typeof PlanSchema>;
 export type UpdateStatus = z.infer<typeof StatusSchema> & { job: UpdateJob | null; untested: z.infer<typeof UntestedSchema>[] };
+
+export function reconcileButtonJob(status: UpdateStatus): UpdateStatus {
+  const { job, installed, remaining, runOwner, runRelease } = status;
+  if (job?.state === "failed" && installed && remaining === 0 && !runOwner && !runRelease
+    && parseTag(job.tag) && parseTag(installed) && compareTags(job.tag, installed) <= 0) {
+    return { ...status, job: null };
+  }
+  return status;
+}
 const StartSchema = z.object({ threadId: z.string(), existing: z.boolean(), tag: z.string() });
 /** Either the thread already applying the update, or what to put on the new-thread screen. */
 const ComposeSchema = z.object({ tag: z.string(), threadId: z.string().nullable(), projectId: z.string().nullable(),
@@ -219,7 +228,7 @@ export default async function configUpdates(bb: BbPluginApi) {
     archiveWhenDone: { type: "boolean", label: "Архивировать тред после успешного обновления", default: true,
       description: "Тред обновления уходит в архив, когда релиз применён полностью и агент закончил ответ. При остатке или ошибке тред остаётся." },
   });
-  let status: UpdateStatus = { ...EMPTY, ...((await bb.storage.kv.get<UpdateStatus>("status")) ?? {}) };
+  let status = reconcileButtonJob({ ...EMPTY, ...((await bb.storage.kv.get<UpdateStatus>("status")) ?? {}) });
   let local: LocalStatus = { installed: null, partial: null, run: null, lastRun: null };
   let root = "";
   // Where the checkout is when the plugin cannot see it from its own folder (a Git install).
@@ -283,12 +292,12 @@ export default async function configUpdates(bb: BbPluginApi) {
       // Stored status must stay small: full notes only for the newest releases.
       pending = pending.map((release, index, list) => (index < list.length - NOTES_FOR ? { ...release, notes: "" } : release));
       const untested = await untestedPlugins(installedPlugins);
-      const next = await publish({ checkedAt, okAt: checkedAt, error: null, repository, installed: local.installed?.release ?? null, pending, commit,
+      const next = await publish(reconcileButtonJob({ checkedAt, okAt: checkedAt, error: null, repository, installed: local.installed?.release ?? null, pending, commit,
         job: status.job, untested,
         installedAt: local.installed?.at ?? null, installedAuto: local.installed?.how === "auto-accept",
         remaining: local.partial?.remaining.length ?? 0, dependencyIssues: local.dependencyIssues ?? [],
         runOwner: local.run?.owner ?? null, runRelease: local.run?.release ?? null,
-        threadId: status.threadId, threadAt: status.threadAt, lastRunOwner: local.lastRun?.owner ?? null });
+        threadId: status.threadId, threadAt: status.threadAt, lastRunOwner: local.lastRun?.owner ?? null }));
       return next;
     } catch (error) {
       // Keep the last known answer; never turn a failed check into "up to date".

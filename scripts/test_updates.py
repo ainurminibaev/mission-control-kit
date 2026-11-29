@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,48 @@ import updates
 
 MARK = [sys.executable, '-c', 'import pathlib,sys; pathlib.Path(sys.argv[1]).write_text("x")']
 HAS = [sys.executable, '-c', 'import pathlib,sys; sys.exit(0 if pathlib.Path(sys.argv[1]).exists() else 1)']
+
+
+class ReleaseCacheTest(unittest.TestCase):
+    def test_gc_only_removes_old_fetch_scratch_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            releases = root / 'releases'
+            releases.mkdir()
+            abandoned = releases / '.fetch-abc123__'
+            fresh = releases / '.fetch-abc12345'
+            prepared = releases / ('a' * 40)
+            foreign = releases / '.fetch-manual-notes'
+            for path in (abandoned, fresh, prepared, foreign):
+                path.mkdir()
+            old = time.time() - updates.CACHE_AGE - 60
+            for path in (abandoned, prepared, foreign):
+                os.utime(path, (old, old))
+            with patch.dict(os.environ, {'BB_CONFIG_UPDATES_DIR': temp}):
+                for option, expected in (('--check', [str(abandoned)]), ('--apply', [str(abandoned)]), ('--apply', [])):
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(updates.main(['gc', option], root), 0)
+                    self.assertEqual(json.loads(output.getvalue())['abandonedDownloads'], expected)
+                    self.assertEqual(abandoned.exists(), option == '--check')
+            self.assertTrue(all(path.is_dir() for path in (fresh, prepared, foreign)))
+
+    def test_fetch_cleans_abandoned_downloads_before_preparing_the_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            abandoned = root / 'releases' / '.fetch-abc12345'
+            abandoned.mkdir(parents=True)
+            old = time.time() - updates.CACHE_AGE - 60
+            os.utime(abandoned, (old, old))
+            def prepare(*_):
+                self.assertFalse(abandoned.exists())
+                return {}
+
+            with (patch.dict(os.environ, {'BB_CONFIG_UPDATES_DIR': temp}),
+                  patch.object(updates, 'fetch_release', side_effect=prepare) as fetch):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(updates.main(['fetch', 'v1.0.0', '--commit', 'a' * 40], root), 0)
+                fetch.assert_called_once()
 
 
 def step(name, **extra):
