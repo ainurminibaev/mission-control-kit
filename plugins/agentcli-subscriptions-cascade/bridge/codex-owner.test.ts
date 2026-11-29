@@ -95,8 +95,10 @@ test('Д2 сквозь сокет моста: запускатель спраш�
   });
   bridge.start!({ pluginId: 'agentcli-subscriptions-cascade', dataDir, tempDir: dataDir });
   try {
-    const socket = readFileSync(process.env.BB_CODEX_BRIDGE_APP_SERVER_COMMAND!, 'utf8').match(/CASCADE_FEED_SOCKET='([^']+)'/u)?.[1];
+    const socket = readFileSync(process.env.BB_CODEX_BRIDGE_APP_SERVER_COMMAND!, 'utf8').match(/CASCADE_FEED_SOCKET=\$\{CASCADE_FEED_SOCKET:-'([^']+)'\}/u)?.[1];
     assert.ok(socket);
+    // 0.4.8: свой сокет мост отдаёт дочерним процессам через окружение.
+    assert.equal(process.env.CASCADE_FEED_SOCKET, socket);
     // Штатный мост Codex сообщает процессы через общий регистратор BB.
     const slot = (globalThis as unknown as Record<PropertyKey, { recorder: { recordChildIo(c: unknown, m: unknown): void } }>)[RECORDER_SLOT];
     assert.ok(slot?.recorder, 'мост каскада поставил обёртку регистратора');

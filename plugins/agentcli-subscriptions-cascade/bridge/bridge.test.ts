@@ -190,7 +190,7 @@ test('обёртка: события запускателя через соке�
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'cxd-')));
   fx.bridge.start!({ pluginId: 'p', dataDir, tempDir: dataDir });
   await new Promise(r => setTimeout(r, 50));  // сокет слушает асинхронно
-  const socket = process.env.BB_CLAUDE_CODE_EXECUTABLE ? readFileSync(process.env.BB_CLAUDE_CODE_EXECUTABLE, 'utf8').match(/CASCADE_FEED_SOCKET='([^']+)'/u)?.[1] : undefined;
+  const socket = process.env.BB_CLAUDE_CODE_EXECUTABLE ? readFileSync(process.env.BB_CLAUDE_CODE_EXECUTABLE, 'utf8').match(/CASCADE_FEED_SOCKET=\$\{CASCADE_FEED_SOCKET:-'([^']+)'\}/u)?.[1] : undefined;
   assert.ok(socket);
   await new Promise<void>((resolve, reject) => {
     const c = connect(socket!);
@@ -215,6 +215,27 @@ test('скрипт запускателя: кавычки в путях не л�
   const script = launcherScript({ nodePath: "/n o'de", artifact: '/a/host.mjs', provider: 'codex', self: '/s.sh', feed: null, log: '/l', pluginId: 'p' });
   assert.match(script, /exec '\/n o'\\''de' '\/a\/host\.mjs' "\$@"/u);
   assert.ok(!script.includes('CASCADE_FEED_SOCKET'));
+});
+
+test('0.4.8: сокет моста из окружения важнее зашитого в общий скрипт', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'cxf-test-'));
+  try {
+    // Вместо node — печать сокета, который увидит запускатель.
+    const fake = join(dir, 'fake.sh');
+    writeFileSync(fake, '#!/bin/sh\necho "$CASCADE_FEED_SOCKET"\n', { mode: 0o755 });
+    const script = launcherScript({ nodePath: '/bin/sh', artifact: fake, provider: 'codex', self: '/s.sh', feed: "/tmp/cxf-last bridge's.sock", log: '/l', pluginId: 'p' });
+    const path = join(dir, 'codex.sh');
+    writeFileSync(path, script, { mode: 0o755 });
+    const run = (env: NodeJS.ProcessEnv) => execFileSync('/bin/sh', [path], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' }).trim();
+    assert.equal(run({ CASCADE_FEED_SOCKET: '/tmp/cxf-own.sock' }), '/tmp/cxf-own.sock');
+    assert.equal(run({}), "/tmp/cxf-last bridge's.sock");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- Маршрутизатор ----

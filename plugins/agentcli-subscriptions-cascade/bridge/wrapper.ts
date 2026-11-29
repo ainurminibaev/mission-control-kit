@@ -85,7 +85,11 @@ export function launcherScript(args: { nodePath: string; artifact: string; provi
     `${LAUNCHER_ENV.self}=${shellQuote(args.self)}`,
     `${LAUNCHER_ENV.log}=${shellQuote(args.log)}`,
     `${LAUNCHER_ENV.pluginId}=${shellQuote(args.pluginId)}`,
-    ...(args.feed ? [`${LAUNCHER_ENV.feed}=${shellQuote(args.feed)}`] : []),
+    // 0.4.8: скрипт один на машину, а мостов (и сокетов) — по одному на тред. Свой
+    // сокет мост передаёт app-server'у через окружение; зашитый — только запасной
+    // (мост старой версии, окружение не дошло). Иначе запускатель спрашивал
+    // «чей я?» у моста, писавшего скрипт последним, или у уже умершего.
+    ...(args.feed ? [`${LAUNCHER_ENV.feed}=\${${LAUNCHER_ENV.feed}:-${shellQuote(args.feed)}}`] : []),
   ];
   return `#!/bin/sh\n# Каскад подписок: запускатель ${args.provider} (создаётся мостом, не править)\n${env.join(' ')} exec ${shellQuote(args.nodePath)} ${shellQuote(args.artifact)} "$@"\n`;
 }
@@ -397,6 +401,9 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     const dir = join(ctx.dataDir, 'launcher');
     mkdirSync(dir, { recursive: true });
     const artifact = fileURLToPath(options.ownArtifactUrl);
+    // Свой сокет — дочерним процессам этого моста (app-server наследует process.env).
+    if (feedPath) process.env[LAUNCHER_ENV.feed] = feedPath;
+    else delete process.env[LAUNCHER_ENV.feed];
     for (const provider of Object.keys(NATIVE_BRIDGES) as NativeProviderId[]) {
       const self = join(dir, `${provider}.sh`);
       writeFileSync(self, launcherScript({

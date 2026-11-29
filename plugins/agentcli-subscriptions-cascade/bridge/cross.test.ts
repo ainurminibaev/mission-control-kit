@@ -469,7 +469,7 @@ test('сквозная карточка: запускатель → сокет �
   try {
     await fx.flush();
     const { readFileSync } = await import('node:fs');
-    const socket = readFileSync(process.env.BB_CLAUDE_CODE_EXECUTABLE!, 'utf8').match(/CASCADE_FEED_SOCKET='([^']+)'/u)?.[1];
+    const socket = readFileSync(process.env.BB_CLAUDE_CODE_EXECUTABLE!, 'utf8').match(/CASCADE_FEED_SOCKET=\$\{CASCADE_FEED_SOCKET:-'([^']+)'\}/u)?.[1];
     assert.ok(socket);
     bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
     bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'thread/start', params: { threadId: 'thr_1', cwd: '/p', options } }));
@@ -618,7 +618,7 @@ test('S5 сквозь сокет ленты: возврат Codex → Claude —
   const before = { claude: process.env.BB_CLAUDE_CODE_EXECUTABLE, codex: process.env.BB_CODEX_BRIDGE_APP_SERVER_COMMAND };
   bridge.start!({ pluginId: 'agentcli-subscriptions-cascade', dataDir, tempDir: dataDir });
   const { readFileSync } = await import('node:fs');
-  const socket = readFileSync(process.env.BB_CLAUDE_CODE_EXECUTABLE!, 'utf8').match(/CASCADE_FEED_SOCKET='([^']+)'/u)?.[1];
+  const socket = readFileSync(process.env.BB_CLAUDE_CODE_EXECUTABLE!, 'utf8').match(/CASCADE_FEED_SOCKET=\$\{CASCADE_FEED_SOCKET:-'([^']+)'\}/u)?.[1];
   const send = (notes: unknown[]) => new Promise<void>(resolve => {
     const c = createConnection(socket!);
     c.on('connect', () => c.end(`${JSON.stringify({ threadId: 'thr_1', notes })}\n`, () => resolve()));
