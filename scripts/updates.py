@@ -545,7 +545,28 @@ def tagged_plugin_source(plugin_id, plugin):
     return source.startswith('git:') and f'@semver:{plugin_id}/:' in source
 
 
-def plugin_state(step, root, plugins, commit=None):
+def matches_pinned_source(root, plugin_id, plugin, commit):
+    source = str(plugin.get('source') or '')
+    if not source.startswith('path:') or not plugin.get('rootDir'):
+        return False
+    installed = Path(plugin['rootDir']).resolve()
+    if Path(source.removeprefix('path:')).resolve() != installed:
+        return False
+    relative = f'plugins/{plugin_id}'
+    files = git(root, 'ls-tree', '-rz', '--name-only', commit, '--', relative).split('\0')
+    directory = root / relative
+    try:
+        for name in filter(None, files):
+            pinned = root / name
+            local = installed / pinned.relative_to(directory)
+            if pinned.is_symlink() or local.resolve() != local or local.read_bytes() != pinned.read_bytes():
+                return False
+    except (OSError, RuntimeError):
+        return False
+    return bool(files[0])
+
+
+def plugin_state(step, root, plugins, commit=None, check_only=False):
     """(ok, detail) — the running plugin is this checkout's build of the release version.
 
     The wanted version comes from the pinned commit, not from the working tree:
@@ -562,6 +583,8 @@ def plugin_state(step, root, plugins, commit=None):
     prepared = prepared_plugin_source(root, step['plugin'], plugin) if commit else None
     legacy = same_plugin_source(installation_root(root), step['plugin'], plugin)
     tagged = commit and not prepared and tagged_plugin_source(step['plugin'], plugin)
+    matching = (check_only and commit and not prepared and not tagged and plugin.get('version') == wanted
+                and matches_pinned_source(root, step['plugin'], plugin, commit))
     if tagged:
         if version_tuple(plugin.get('version')) < version_tuple(wanted):
             return False, f'installed {plugin.get("version")} from its Git tag, release has {wanted}; run bb plugin update {step["plugin"]}'
@@ -573,14 +596,15 @@ def plugin_state(step, root, plugins, commit=None):
                 or git(prepared, 'status', '--porcelain', '--', relative)
                 or git(prepared, 'rev-parse', 'HEAD') != prepared.name):
             return False, 'installed plugin source differs from the pinned release'
-    elif not (legacy and (not commit or newer) or prepared and newer):
+    elif not (legacy and (not commit or newer) or prepared and newer or matching):
         return False, 'the pinned release build is not installed'
     if plugin.get('version') != wanted and not newer:
         return False, f'installed {plugin.get("version")}, release has {wanted}'
     if plugin.get('enabled') and plugin.get('status') not in ('running', 'needs-configuration'):
         return False, f'status {plugin.get("status")}: {plugin.get("statusDetail")}'
     which = f'{plugin.get("version")} (newer than release {wanted}; a later build is installed)' if newer else wanted
-    source = f'release {prepared.name}' if prepared else 'its Git tag' if tagged else 'the existing installation'
+    source = (f'release {prepared.name}' if prepared else 'its Git tag' if tagged else
+              'a local source matching the pinned release files' if matching else 'the existing installation')
     waiting = (" (waits for the user's settings: " + (plugin.get('statusDetail') or '')[:160] + ')'
                if plugin.get('enabled') and plugin.get('status') == 'needs-configuration' else '')
     return True, f'{step["plugin"]} {which} from {source}' + ('' if plugin.get('enabled') else ' (disabled by the user, kept)') + waiting
@@ -626,11 +650,14 @@ def excluded_plugin(root, plugin_id):
         return False
 
 
-def settled(root, step, commit=None):
+def settled(root, step, commit=None, check_only=False):
     """(status, how, detail) when the step needs no action here, else None. Changes nothing."""
     if step['kind'] == BUNDLE:
         report = bundle_module().check(root, commit)
-        return ('verified', 'existing', *bundle_record(report)) if report['converged'] else None
+        if report['converged'] or check_only:
+            return ('verified' if report['converged'] else 'failed', 'existing' if report['converged'] else 'verify',
+                    *bundle_record(report))
+        return None
     if step['kind'] == 'local-plugin':
         plugins = installed_plugins()
         if step['plugin'] not in plugins and excluded_plugin(root, step['plugin']):
@@ -639,10 +666,10 @@ def settled(root, step, commit=None):
             return 'not-applicable', 'not-selected', 'plugin is not installed here; the user did not choose it'
         if step['plugin'] in plugins:
             require_dependencies(step, plugins)
-        ok, detail = plugin_state(step, root, plugins, commit)
+        ok, detail = plugin_state(step, root, plugins, commit, check_only)
         if ok:
             return 'verified', 'existing', detail
-        return None
+        return ('failed', 'verify', detail) if check_only else None
     if step.get('applies'):
         code, output = execute(step['applies'], root)
         if code != 0:
@@ -651,7 +678,9 @@ def settled(root, step, commit=None):
     if not step.get('verify'):
         return None
     code, output = execute(step['verify'], root)
-    return ('verified', 'existing', output) if code == 0 else None
+    if code == 0:
+        return 'verified', 'existing', output
+    return ('failed', 'verify', output or f'Verification exited with code {code}') if check_only else None
 
 
 def run_step(root, step, install=False, commit=None):
@@ -833,7 +862,13 @@ def command_run(args, root):
     with journal(root) as data:
         dependencies_done(manifests, data, tag, step, machine, mode, commit, run and run['release'])
     try:
-        status, how, detail, *extra = run_step(checkout, step, args.install, commit)
+        if getattr(args, 'check_only', False):
+            result = settled(checkout, step, commit, check_only=True)
+            if result is None:
+                raise UpdateError('This step has no automatic check. Use `record` with evidence.', 3)
+        else:
+            result = run_step(checkout, step, args.install, commit)
+        status, how, detail, *extra = result
         checks = extra[0] if extra else observed_checks(step) if status == 'verified' else None
     except UpdateError as error:
         if error.code != 3:
@@ -1228,7 +1263,9 @@ def main(argv=None, root=ROOT):
     command = add('run', command_run, run=True)
     command.add_argument('step', help='vX.Y.Z/<step id>, or next/<step id> with --development')
     command.add_argument('--machine', help='BB machine id for an executor step run on this machine')
-    command.add_argument('--install', action='store_true', help='the user agreed to install a new component')
+    action = command.add_mutually_exclusive_group()
+    action.add_argument('--install', action='store_true', help='the user agreed to install a new component')
+    action.add_argument('--check-only', action='store_true', help='record the existing state without applying the step')
     command.add_argument('--development', action='store_true', help='author check before publishing; no run lock')
     command = add('record', command_record, run=True)
     command.add_argument('step')
