@@ -398,13 +398,14 @@ test('обёртка: model/list без каталога от сервера —
   const { bridge, out } = wrapperFixture({ missing: true });
   bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'model/list', params: { cwd: '/' } }));
   bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'model/list', params: { providerOptions: { catalog: [] } } }));
-  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'model/list', params: { providerOptions: { catalog: [{ id: 'mine', displayName: 'Мой' }] } } }));
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'model/list', params: { providerOptions: { catalog: [{ id: 'mine', displayName: 'Мой' }], selectedOnlyModels: [{ model: 'gpt-6.2-sol' }] } } }));
   await bridge.close();
   const models = (id: number) => ((out.find(m => m.id === id)!.result as { models: { id: string; isDefault?: boolean }[] }).models);
   assert.deepEqual(models(7).map(m => m.id), ['auto', 'auto-no-codex', 'auto-codex-children', 'fable-then-auto', 'fable-no-codex', 'fable-codex-children', 'only-opus-5.5', 'only-fable-5.2', 'only-codex']);
   assert.equal(models(7)[0]!.isDefault, true);
-  assert.deepEqual(models(8).map(m => m.id), models(7).map(m => m.id), 'пустой каталог — тоже статический');
+  assert.deepEqual(models(8), [], 'явно пустой каталог не подменяется профилями по умолчанию');
   assert.deepEqual(models(9).map(m => m.id), ['mine'], 'каталог сервера главнее');
+  assert.deepEqual(out.find(m => m.id === 9)!.result, { models: [{ id: 'mine', displayName: 'Мой' }], selectedOnlyModels: [{ model: 'gpt-6.2-sol' }] });
 });
 
 test('маршрут: чужая машина без общего пути — понятный отказ, а не запуск в несуществующей папке', async () => {

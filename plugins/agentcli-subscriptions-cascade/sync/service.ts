@@ -8,7 +8,7 @@
 import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { ATTACHMENT_MAX_BYTES, copyAttachments } from './attachments.ts';
+import { copyAttachments, type AttachmentCopyReport } from './attachments.ts';
 import { diagnosedRpc } from './rpc-diagnostics.ts';
 import { z } from 'zod';
 import { syncIgnores } from '../config.ts';
@@ -23,7 +23,7 @@ export interface SyncThreadInput { threadId: string; projectId: string; workspac
 
 export interface SyncService {
   /** Сборка брошенных реплик единиц-worktree (gc). */
-  copyThreadAttachments(threadId: string, sourceHostId: string, targetHostId: string): Promise<string | null>;
+  copyThreadAttachments(threadId: string, sourceHostId: string, targetHostId: string): Promise<AttachmentCopyReport | null>;
   refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
   worktreeOnAnchor(root: string, anchorHostId: string): Promise<boolean>;
   gc(options: GcOptions): Promise<GcReport>;
@@ -183,17 +183,14 @@ export function threadActiveFrom(raw: unknown): boolean | null {
 
 export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ config: CascadeConfig }>): SyncService {
   const client = bb.hosts.experimental_client({ contract: syncHostContract });
-  const hostCall = (deadline?: AbortSignal): SyncHostCall => (hostId, method, input) => {
+  const call: SyncHostCall = (hostId, method, input) => {
     const timeoutMs = method === 'syncMutagen' ? Number((input as { timeoutMs?: number }).timeoutMs ?? 120_000) + 15_000 : 120_000;
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
+    const signal = AbortSignal.timeout(timeoutMs);
     return diagnosedRpc({
       hostId, method, signal, step: syncRpcStep.getStore()?.step ?? method, log: line => bb.log.warn(line),
       call: () => { signal.throwIfAborted(); return client.call(method, input, { hostId, signal }) as never; },
     });
   };
-
-  const call = hostCall();
 
   async function anchorSsh(hostId: string): Promise<string | null> {
     const value = await bb.storage.kv.get<string>(SSH_KEY(hostId)).catch(() => undefined);
@@ -338,16 +335,18 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
   return {
     copyThreadAttachments: async (threadId, source, target) => {
       if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;
+      const started = performance.now();
+      const unavailable = (warning: string): AttachmentCopyReport => ({ warning, bytes: 0, files: 0, ms: performance.now() - started });
       try {
-        const machine = await bb.sdk.hosts.get({ hostId: source });
-        if (!machine.threadStorageRootPath) return 'BB не сообщил путь к хранилищу вложений на машине треда';
+        const machine = await bb.sdk.hosts.get({ hostId: source, signal: AbortSignal.timeout(10_000) });
+        if (!machine.threadStorageRootPath) return unavailable('BB не сообщил путь к хранилищу вложений на машине треда');
         const base = machine.threadStorageRootPath.replace(/[\\/]+$/u, '');
         const sep = base.includes('\\') ? '\\' : '/';
-        const skipped = await copyAttachments(hostCall(AbortSignal.timeout(30_000)), source, target, [base, threadId, 'Attachments'].join(sep));
-        return skipped ? `Часть вложений не перенеслась (${skipped}). Предел — ${ATTACHMENT_MAX_BYTES / (1024 * 1024)} МиБ на файл, 32 МиБ на ход` : null;
+        const { skipped, bytes, files } = await copyAttachments(call, source, target, [base, threadId, 'Attachments'].join(sep));
+        return { bytes, files, ms: performance.now() - started, warning: skipped ? `Не удалось прочитать часть вложений (${skipped}). Каскад проверит их при следующем ходе` : null };
       } catch (error) {
         bb.log.warn(`вложения треда ${threadId} ${source} → ${target}: ${String(error)}`);
-        return 'Вложения треда недоступны на исполнителе по исходному пути. Подробности в журнале каскада';
+        return unavailable('Не удалось завершить перенос вложений. Каскад продолжит его при следующем ходе. Подробности в журнале');
       }
     },
     refreshProjectNote: async thread => {

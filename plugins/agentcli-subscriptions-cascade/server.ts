@@ -16,7 +16,7 @@ import { describeReading, healthFromReading, LimitMonitor, readingFromUsageLimit
 import { RETIRED } from './bridge/route-service.ts';
 import { checkStep, limitsReport, tauStateOf, withReadiness, type StepCheck } from './readiness.ts';
 import { applyAutoMatches, resolveCell, suggestRows } from './models.ts';
-import { providerModels, quotaLookupFor } from './profiles.ts';
+import { PROVIDER_MODELS_MAX, providerModels, quotaLookupFor, selectedOnlyModels } from './profiles.ts';
 import { revokeSsh, runWizard, wizardPlan, type ExecResult, type ProbeResult, type WizardDeps } from './wizard.ts';
 import { MUTAGEN_FIND } from './sync/setup.ts';
 import { MUTAGEN_LABEL } from './sync/mutagen.ts';
@@ -24,7 +24,16 @@ import { timelineExtensionKinds } from './timeline/contract.ts';
 import { registerTimelineServer } from './timeline/server.ts';
 import { registerSyncServer, syncModeOf } from './sync/service.ts';
 
-export default function plugin(bb: BbPluginApi) {
+export const CATALOG_KEY = 'provider:catalog:last';
+const catalogModelSchema = z.object({
+  id: z.string().min(1), model: z.string().min(1), displayName: z.string(), description: z.string(),
+  isDefault: z.boolean(), defaultReasoningEffort: z.string(),
+  supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string(), description: z.string() })),
+});
+const catalogSchema = z.object({ models: z.array(catalogModelSchema), selectedOnly: z.array(catalogModelSchema) });
+type ProviderCatalog = z.infer<typeof catalogSchema>;
+
+export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
     config: {
       type: 'string', experimental_multiline: true, default: '',
@@ -202,7 +211,7 @@ export default function plugin(bb: BbPluginApi) {
   // (переустановка: remove → install → config set) — ход идёт по ней, а не по умолчанию.
   const LAST_CONFIG_KEY = 'config:last';
   let lastSavedRaw: string | null = null;
-  async function loadConfig(): Promise<{ config: CascadeConfig; seeded: boolean; restored?: boolean }> {
+  async function loadConfig(readMachines = true): Promise<{ config: CascadeConfig; seeded: boolean; restored?: boolean }> {
     const raw = (await settings.get()).config.trim();
     if (raw) {
       try {
@@ -218,7 +227,7 @@ export default function plugin(bb: BbPluginApi) {
     // Пустые настройки: каскад по умолчанию строится по машинам BB. До первого
     // обнаружения берём лёгкий список машин (без проб), иначе каскад без машин
     // не даёт ни ступеней, ни каталога моделей.
-    if (hosts.length === 0) await quickHosts().catch(() => undefined);
+    if (readMachines && hosts.length === 0) await quickHosts().catch(() => undefined);
     return { config: seedConfig(hosts.map(h => ({ id: h.hostId, name: h.name, platform: h.platform }))), seeded: true };
   }
 
@@ -287,17 +296,22 @@ export default function plugin(bb: BbPluginApi) {
     discoveredAt = Date.now();
   }
 
-  // ---- Провайдер «Каскад»: каталог моделей едет в bridgeOptions, перерегистрация при изменении ----
+  // BB 0.50.1: заменить каталог через handle нельзя, а повторная регистрация
+  // живого id отклоняется. Для нового набора id заменяем без await между вызовами.
   let registration: { dispose(): void } | null = null;
-  let catalogKey = '';
-  async function syncProvider(config: CascadeConfig): Promise<void> {
-    if (!alive) return;
-    const models = providerModels(config, accounts, planBlocked);
-    const key = JSON.stringify(models);
-    if (key === catalogKey && registration) return;
-    catalogKey = key;
-    registration?.dispose();
-    registration = bb.providers.register({
+  let advertised: ProviderCatalog | null = null;
+  let catalogWrites = Promise.resolve();
+  let savedCatalog: string | null = null;
+  function buildCatalog(config: CascadeConfig): ProviderCatalog {
+    const models = providerModels(config, accounts, planBlocked, advertised?.models);
+    return { models, selectedOnly: selectedOnlyModels(config, models) };
+  }
+  function catalogIds(catalog: ProviderCatalog): string {
+    return JSON.stringify([catalog.models.map(m => m.id).sort(), catalog.selectedOnly.map(m => m.id).sort()]);
+  }
+  function registerCatalog({ models, selectedOnly }: ProviderCatalog) {
+    const bridgeModels = (values: typeof models) => values.map(m => ({ ...m, reasoningDiscovery: 'known' }));
+    return bb.providers.register({
       id: PROVIDER_ID,
       displayName: 'Каскад подписок',
       icon: './assets/icon.svg',
@@ -316,11 +330,42 @@ export default function plugin(bb: BbPluginApi) {
       env: { passthrough: ['CLAUDE_CODE_OAUTH_TOKEN'] },
       extensionKinds: timelineExtensionKinds,
       maintenance: { health: false, usage: false, installation: false },
-      models: { scope: 'host', fallback: models.length > 0 ? models.map(m => ({ id: m.id, displayName: m.displayName, description: m.description, supportedReasoningEfforts: m.supportedReasoningEfforts, defaultReasoningEffort: m.defaultReasoningEffort, isDefault: m.isDefault })) : [] },
-      experimental_bridgeOptions: { catalog: models.map(m => ({ ...m, reasoningDiscovery: 'known' })) },
+      models: { scope: 'host', fallback: models.slice(0, PROVIDER_MODELS_MAX).map(m => ({ id: m.id, displayName: m.displayName, description: m.description, supportedReasoningEfforts: m.supportedReasoningEfforts, defaultReasoningEffort: m.defaultReasoningEffort, isDefault: m.isDefault })) },
+      experimental_bridgeOptions: { catalog: bridgeModels(models), selectedOnlyModels: bridgeModels(selectedOnly) },
       deriveProviderOptions: ctx => executor.deriveProviderOptions(ctx) as never,
     });
   }
+
+  function syncProvider(catalog: ProviderCatalog): void {
+    if (!alive) return;
+    if (!advertised || catalogIds(advertised) !== catalogIds(catalog)) {
+      const previous = advertised;
+      registration?.dispose();
+      registration = null;
+      advertised = null;
+      try {
+        registration = registerCatalog(catalog);
+        advertised = catalog;
+      } catch (error) {
+        if (previous) {
+          try { registration = registerCatalog(previous); advertised = previous; }
+          catch (restoreError) { bb.log.warn(`восстановление каталога каскада: ${String(restoreError)}`); }
+        }
+        throw error;
+      }
+    }
+    // Свежие подписи пригодятся при следующем запуске, даже если id те же.
+    const snapshot = JSON.stringify(catalog);
+    if (snapshot !== savedCatalog) {
+      savedCatalog = snapshot;
+      catalogWrites = catalogWrites.then(() => bb.storage.kv.set(CATALOG_KEY, catalog)).catch(error => {
+        if (savedCatalog === snapshot) savedCatalog = null;
+        if (alive) bb.log.warn(`сохранение каталога каскада: ${String(error)}`);
+      });
+    }
+  }
+
+  function refreshCatalog(config: CascadeConfig): void { syncProvider(buildCatalog(config)); }
 
   async function state(refresh: boolean): Promise<CascadeState> {
     await discover(refresh).catch(error => bb.log.warn(`обнаружение: ${error instanceof Error ? error.message : String(error)}`));
@@ -344,7 +389,7 @@ export default function plugin(bb: BbPluginApi) {
       const account = accounts.find(a => a.hostId === step.hostId && a.providerId === step.providerId);
       if (account && !account.loggedIn) issues.push(`${label(config, step.hostId)} · ${step.providerId}: CLI не залогинен — ступень будет пропускаться.`);
     }
-    await syncProvider(config).catch(error => issues.push(`Провайдер не зарегистрирован: ${error instanceof Error ? error.message : String(error)}`));
+    try { refreshCatalog(config); } catch (error) { issues.push(`Каталог провайдера: ${String(error)}`); }
     issues.push(...executor.issues());
     const projects = (await bb.sdk.projects.list().catch(() => [])).map(p => ({ id: p.id, name: p.name }));
     const stepLimits: CascadeState['stepLimits'] = {};
@@ -498,14 +543,16 @@ export default function plugin(bb: BbPluginApi) {
     },
   }, { experimental_discoverable: true, experimental_description: 'Каскад подписок: состояние и настройки экрана, мастер «Настроить» (wizardPlan, wizardRun: recheck — перепроверить, reset — с нуля, allowSsh — разрешить вход на опору по ключу).' });
 
-  // Регистрация провайдера при загрузке: сразу (каталог есть всегда, см. providerModels),
-  // затем в фоне обнаружение машин и уточнённый каталог — без ожидания экрана настроек.
-  void loadConfig().then(({ config }) => syncProvider(config))
-    .catch(error => bb.log.warn(`провайдер: ${String(error)}`))
-    .then(() => discover(false))
-    .then(() => loadConfig()).then(({ config }) => syncProvider(config))
+  // Хранилище локальное. Регистрация входит в транзакцию загрузки плагина и
+  // происходит до обнаружения машин. На чистой установке хватает настроек.
+  const cached = catalogSchema.safeParse(await bb.storage.kv.get(CATALOG_KEY).catch(() => undefined));
+  syncProvider(cached.success ? cached.data : buildCatalog((await loadConfig(false)).config));
+  void discover(false).then(() => loadConfig()).then(({ config }) => refreshCatalog(config))
     .catch(error => bb.log.warn(`обнаружение при запуске: ${String(error)}`));
-  settings.onChange(() => { void loadConfig().then(({ config }) => syncProvider(config)).catch(() => undefined); void executor.refreshTestFlags(); });
+  settings.onChange(() => {
+    void loadConfig().then(({ config }) => refreshCatalog(config)).catch(error => bb.log.warn(`каталог каскада: ${String(error)}`));
+    void executor.refreshTestFlags();
+  });
 }
 
 function label(config: CascadeConfig, hostId: string): string {

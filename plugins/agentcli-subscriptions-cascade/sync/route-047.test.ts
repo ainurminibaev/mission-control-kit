@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { applyPrep, beginPrep, prepNote } from '../bridge/prep-progress.ts';
 import { createRouteService } from '../bridge/route-service.ts';
 import { configSchema, modelRowSchema, profileSchema } from '../contract.ts';
 import { ACCOUNTS, MAC, NOW, TRU, TRU_MAX, UA, UA_CODEX, config, exhausted, ok } from '../fixtures.ts';
-import { ATTACHMENT_MAX_BYTES, copyAttachments } from './attachments.ts';
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PAGE_SIZE, attachmentList, copyAttachments } from './attachments.ts';
 import { syncHostContract } from './contract.ts';
 import { FakeMutagen } from './fake-mutagen.ts';
 import { syncHostHandlers } from './host-handlers.ts';
@@ -129,7 +129,7 @@ test('C: проектные исключения, .env*, заметка для �
   assert.equal((await walk(root, forProject.ignores)).has(SYNC_NOTE), false);
 });
 
-test('D: хосты получают один абсолютный путь; передаются только новые и изменённые вложения', async t => {
+test('D: файл больше 32 МиБ передаётся частями и докачивается после обрыва', async t => {
   const base = await mkdtemp(join(await realpath(tmpdir()), 'bb-cascade-attachments-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const suffix = 'thread-storage/thr_1/Attachments';
@@ -137,33 +137,76 @@ test('D: хосты получают один абсолютный путь; п�
   const absolute = roots[TRU];
   for (const root of Object.values(roots)) await mkdir(join(root, 'nested'), { recursive: true });
   await writeFile(join(roots[TRU], 'nested', 'image.png'), Buffer.from([0, 1, 255]));
-  await writeFile(join(roots[TRU], 'large.bin'), '');
-  await truncate(join(roots[TRU], 'large.bin'), ATTACHMENT_MAX_BYTES + 1);
-  await symlink(join(roots[TRU], 'nested', 'image.png'), join(roots[TRU], 'link'));
+  await writeFile(join(roots[TRU], 'empty'), '');
+  const size = 33 * 1024 * 1024 + 12;
+  const source = join(roots[TRU], 'large.bin');
+  const target = join(roots[MAC], 'large.bin');
+  await writeFile(source, 'start');
+  await truncate(source, size);
+  const tail = await open(source, 'r+');
+  try { await tail.write('end', size - 3); } finally { await tail.close(); }
+  await symlink(source, join(roots[TRU], 'link'));
   await writeFile(join(roots[MAC], 'executor-only'), 'leave here');
-  const writes: string[] = [];
+  const writes: { path: string; offset: number }[] = [];
+  const chunk = ATTACHMENT_CHUNK_BYTES / 2;
+  let interrupt = true;
   const call: SyncHostCall = async (host, method, input) => {
     assert.equal((input as { root: string }).root, absolute);
-    if (method === 'syncAttachmentWrite') writes.push((input as { path: string }).path);
+    if (method === 'syncAttachmentWrite') {
+      const part = syncHostContract.syncAttachmentWrite.input.parse(input);
+      if (interrupt && part.file.path === 'large.bin' && part.offset === chunk * 3) throw new Error('connection interrupted');
+      assert.ok(Buffer.byteLength(part.data, 'base64') <= chunk);
+      writes.push({ path: part.file.path, offset: part.offset });
+    }
     const rpc = syncHostContract[method];
     const payload = rpc.input.parse({ ...input, root: roots[host as keyof typeof roots] });
     return rpc.output.parse(await syncHostHandlers[method](payload as never, {} as never)) as never;
   };
-  assert.equal(await copyAttachments(call, TRU, MAC, absolute), 2);
+  await assert.rejects(copyAttachments(call, TRU, MAC, absolute, chunk), /connection interrupted/u);
+  await assert.rejects(stat(target), { code: 'ENOENT' });
+  const before = writes.length;
+  interrupt = false;
+  assert.deepEqual(await copyAttachments(call, TRU, MAC, absolute, chunk), { bytes: size - chunk * 3 + 3, files: 2, skipped: 1 });
+  assert.deepEqual(writes[before], { path: 'large.bin', offset: chunk * 3 });
+  assert.equal((await stat(target)).size, size);
+  const copied = await open(target, 'r');
+  try {
+    const edge = Buffer.alloc(8);
+    await copied.read(edge, 0, 5, 0);
+    await copied.read(edge, 5, 3, size - 3);
+    assert.equal(edge.toString(), 'startend');
+  } finally { await copied.close(); }
   assert.deepEqual(await readFile(join(roots[MAC], 'nested', 'image.png')), Buffer.from([0, 1, 255]));
-  assert.deepEqual(writes, ['nested/image.png']);
-  assert.equal(await copyAttachments(call, TRU, MAC, absolute), 2);
-  assert.equal(writes.length, 1, 'unchanged file yields no write');
-  await writeFile(join(roots[TRU], 'nested', 'image.png'), 'new');
+  assert.equal((await stat(join(roots[MAC], 'empty'))).size, 0);
+  assert.deepEqual(await copyAttachments(call, TRU, MAC, absolute), { bytes: 0, files: 0, skipped: 1 });
+  const image = join(roots[TRU], 'nested', 'image.png');
+  await writeFile(image, 'new');
+  await utimes(image, new Date(), new Date(Date.now() + 2_000));
   await writeFile(join(roots[TRU], 'new.txt'), 'also new');
-  await copyAttachments(call, TRU, MAC, absolute);
+  assert.equal((await copyAttachments(call, TRU, MAC, absolute)).files, 2);
   assert.equal(await readFile(join(roots[MAC], 'nested', 'image.png'), 'utf8'), 'new');
   assert.equal(await readFile(join(roots[MAC], 'new.txt'), 'utf8'), 'also new');
-  await rm(join(roots[TRU], 'nested', 'image.png'));
-  await copyAttachments(call, TRU, MAC, absolute);
+  await rm(image);
+  assert.equal((await copyAttachments(call, TRU, MAC, absolute)).files, 0);
   assert.equal(await readFile(join(roots[MAC], 'nested', 'image.png'), 'utf8'), 'new');
   assert.equal(await readFile(join(roots[MAC], 'executor-only'), 'utf8'), 'leave here');
-  await assert.rejects(readFile(join(roots[MAC], 'large.bin')), { code: 'ENOENT' });
+});
+
+test('D: все страницы вложений, включая большой список и вложенные пути', async t => {
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), 'bb-cascade-list-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const root = join(tmp, 'thread-storage/thr_1/Attachments');
+  await mkdir(join(root, 'a'), { recursive: true });
+  const all = ['a.txt', 'b', ...Array.from({ length: ATTACHMENT_PAGE_SIZE * 4 + 1 }, (_, i) => `a/${String(i).padStart(4, '0')}`)];
+  for (const name of all) await writeFile(join(root, name), '');
+  const seen: string[] = [];
+  let after: string | null = null;
+  do {
+    const page: Awaited<ReturnType<typeof attachmentList>> = await attachmentList(root, after);
+    seen.push(...page.files.map(f => f.path));
+    after = page.next;
+  } while (after !== null);
+  assert.deepEqual(seen, all.sort());
 });
 
 test('D и E: маршрут и закреплённый Codex копируют вложения; worktree выбирает следующую ступень опоры', async () => {
@@ -191,16 +234,21 @@ test('D и E: маршрут и закреплённый Codex копируют 
       finishTurn: async () => healthy,
       refreshProjectNote: async t => { localNotes.push(t.workspace); return null; },
       worktreeOnAnchor: async (path, anchor) => foundOnAnchor && path === worktree && anchor === TRU,
-      copyThreadAttachments: async (...args) => { copies.push(args); return null; },
+      copyThreadAttachments: async (...args) => { copies.push(args); return { files: 1, bytes: 33 * 1024 * 1024, ms: 1_500, warning: null }; },
     },
   });
   const route = make();
   const pinned = await route.syncTurn({ ...thread, stepId: UA_CODEX, hostId: UA, phase: 'prepare' });
   assert.ok(pinned.ok);
+  assert.ok(pinned.notes.some(note => note.kind === 'attachments' && note.label === 'Вложения · 33 МиБ' && note.ms === 1500));
   assert.deepEqual(copies, [[thread.threadId, TRU, UA]]);
   const ordinary = await route.routeTurn({ ...requested, provider: 'codex' });
   assert.equal(ordinary.action === 'run' && ordinary.hostId, UA, JSON.stringify(ordinary));
+  assert.ok(ordinary.notes.some(note => note.kind === 'attachments' && note.label === 'Вложения · 33 МиБ'));
   assert.deepEqual(copies[1], [thread.threadId, TRU, UA], 'ordinary route copies as well');
+  const nativeStartup = await make().routeTurn({ ...requested, provider: 'codex', deferAttachments: true });
+  assert.equal(nativeStartup.action, 'run');
+  assert.equal(copies.length, 2, 'app-server startup defers streaming to the actual turn');
   realPath = worktree;
   const local = await make().routeTurn({ ...requested, cwd: worktree });
   assert.equal(local.action === 'run' && local.stepId, TRU_MAX, JSON.stringify(local));
@@ -215,7 +263,7 @@ test('D и E: маршрут и закреплённый Codex копируют 
   const missing = await make().routeTurn({ ...requested, cwd: worktree });
   assert.equal(missing.action, 'refuse');
   assert.match(missing.action === 'refuse' ? missing.message : '', /рабочая копия на опоре Tru недоступна/u);
-  assert.deepEqual(prepared, [turn.cwd, worktree], 'missing worktree never prepares the shared checkout');
+  assert.deepEqual(prepared, [turn.cwd, turn.cwd, worktree], 'missing worktree never prepares the shared checkout');
   foundOnAnchor = true;
   c.steps = c.steps.filter(s => s.hostId !== TRU);
   assert.equal((await make().routeTurn({ ...requested, cwd: worktree })).action, 'refuse');

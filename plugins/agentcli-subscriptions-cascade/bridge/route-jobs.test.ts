@@ -19,7 +19,7 @@ test('билет: долгое решение — сначала pending, пот
   await assert.rejects(failing.start(null), /синхронизация упала/u);
 });
 
-test('запускатель: подготовка 6 минут (> 300 с undici) — опрос по билету, каждый запрос короткий, ход получает решение', async () => {
+test('запускатель: подготовка 25 минут (вложения) — опрос по билету, каждый запрос короткий, ход получает решение', async () => {
   let clock = 0;
   const calls: { method: string; body: Record<string, unknown> }[] = [];
   const run = { action: 'run', stepId: 's', hostId: 'h', providerId: 'claude-code', modelId: null, local: true, cwd: null, env: {}, stage: { machine: 'Mac' }, notes: [] };
@@ -27,7 +27,7 @@ test('запускатель: подготовка 6 минут (> 300 с undici
     const method = String(url).split('/').pop()!;
     calls.push({ method, body: JSON.parse(init.body) as Record<string, unknown> });
     clock += 60_000; // каждый запрос ждёт решения минуту
-    const result = clock < 6 * 60_000 ? { action: 'pending', ticket: 'tk' } : run;
+    const result = clock < 25 * 60_000 ? { action: 'pending', ticket: 'tk' } : run;
     return new Response(JSON.stringify({ ok: true, result }), { status: 200 });
   }) as unknown as typeof fetch;
   const io = { env: { BB_SERVER_URL: 'http://bb.test' }, fetch: fetchImpl, now: () => clock } as never;
@@ -36,7 +36,7 @@ test('запускатель: подготовка 6 минут (> 300 с undici
   assert.equal(calls[0]!.method, 'routeTurn');
   assert.equal(calls[0]!.body.async, true);
   assert.ok(calls.slice(1).every(c => c.method === 'routeTurnResult' && c.body.ticket === 'tk'));
-  assert.ok(clock >= 6 * 60_000, 'решение пришло позже 300 с');
+  assert.ok(clock >= 25 * 60_000, 'решение пришло после прежнего предела ожидания');
   // Старый сервер флага не знает — отвечает решением сразу.
   const old = { env: { BB_SERVER_URL: 'http://bb.test' }, fetch: (async () => new Response(JSON.stringify({ ok: true, result: run }), { status: 200 })) as unknown as typeof fetch, now: () => 0 } as never;
   assert.equal((await routeByTicket(old, {})).action, 'run');

@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { connect } from 'node:net';
 import { dirname } from 'node:path';
 import {
-  answerConfirmationOutputSchema, routeNoteSchema, routeTurnAsyncOutputSchema, routeTurnOutputSchema,
+  answerConfirmationOutputSchema, routeNoteSchema, routeTurnAsyncOutputSchema, routeTurnOutputSchema, syncTurnAsyncOutputSchema,
   type ConfirmPrompt, type LimitObservation, type NativeProvider, type RouteNote, type RouteTurnOutput, type RoutedTurn,
 } from '../bridge/route-contract.ts';
 import { parseBridgeAnswer, resolveRoute, type BridgeAnswer } from './confirm.ts';
@@ -34,12 +34,6 @@ export const LAUNCHER_ENV = {
   log: 'CASCADE_LAUNCHER_LOG',
   pluginId: 'CASCADE_PLUGIN_ID',
 } as const;
-
-/**
- * Сколько ждать решения сервера перед ходом. Решение включает синхронизацию
- * файлов: первая синхронизация проекта на машине ступени идёт минутами.
- */
-export const ROUTE_TIMEOUT_MS = 20 * 60_000;
 
 /** Текст отказа, когда сервер каскада не ответил: ход не запущен. */
 export function serverDownMessage(error: unknown): string {
@@ -81,25 +75,22 @@ async function callServer<T>(io: LauncherIo, method: string, input: unknown, tim
   return json.result as T;
 }
 
-/**
- * Решение сервера перед ходом с прогрессом подготовки: пока ждём routeTurn,
- * раз в `pollMs` спрашиваем turnProgress и шлём заметку `prep` в ленту —
- * строка перехода обновляется на месте (синхронизация идёт минутами).
- */
-/**
- * routeTurn по билету (0.3.0): каждый запрос короче минуты, решение — когда
- * готово, но не дольше ROUTE_TIMEOUT_MS. Длинная подготовка (ожидание рабочей
- * папки, первая синхронизация) больше не рвёт fetch на 300 с. Старый сервер
- * флага не знает и отвечает решением сразу — так тоже работает.
- */
-export async function routeByTicket(io: LauncherIo, input: unknown, requestMs = 60_000): Promise<RouteTurnOutput> {
-  const startedAt = io.now();
-  let reply = routeTurnAsyncOutputSchema.parse(await callServer<unknown>(io, 'routeTurn', { ...(input as Record<string, unknown>), async: true }, requestMs));
-  while (reply.action === 'pending') {
-    if (io.now() - startedAt > ROUTE_TIMEOUT_MS) throw new Error(`сервер каскада не решил ход за ${Math.round(ROUTE_TIMEOUT_MS / 60_000)} мин`);
-    reply = routeTurnAsyncOutputSchema.parse(await callServer<unknown>(io, 'routeTurnResult', { ticket: reply.ticket }, requestMs));
+/** Короткие запросы по билету. Долгий перенос вложений ограничен только таймаутом отдельной части. */
+async function byTicket<T>(
+  io: LauncherIo, method: 'routeTurn' | 'syncTurn', input: unknown,
+  schema: { parse(raw: unknown): T | { action: 'pending'; ticket: string } }, requestMs: number,
+): Promise<T> {
+  const pending = (reply: T | { action: 'pending'; ticket: string }): reply is { action: 'pending'; ticket: string } =>
+    typeof reply === 'object' && reply !== null && 'action' in reply && reply.action === 'pending';
+  let reply = schema.parse(await callServer<unknown>(io, method, { ...(input as Record<string, unknown>), async: true }, requestMs));
+  while (pending(reply)) {
+    reply = schema.parse(await callServer<unknown>(io, `${method}Result`, { ticket: reply.ticket }, requestMs));
   }
   return reply;
+}
+
+export function routeByTicket(io: LauncherIo, input: unknown, requestMs = 60_000): Promise<RouteTurnOutput> {
+  return byTicket<RouteTurnOutput>(io, 'routeTurn', input, routeTurnAsyncOutputSchema, requestMs);
 }
 
 export async function routeWithProgress(io: LauncherIo, threadId: string, input: unknown, pollMs = 1_500): Promise<RouteTurnOutput> {
@@ -202,13 +193,13 @@ export function askBridge(io: Pick<LauncherIo, 'env'>, threadId: string, prompt:
 }
 
 /** Решение хода с карточками подтверждения (launcher/confirm.ts). */
-function routeWithConfirm(io: LauncherIo, threadId: string, input: { provider: NativeProvider; requestedModel: string | null; probe: boolean }): Promise<RoutedTurn> {
+function routeWithConfirm(io: LauncherIo, threadId: string, input: { provider: NativeProvider; requestedModel: string | null; probe: boolean; deferAttachments?: boolean }): Promise<RoutedTurn> {
   const projectId = io.env.BB_PROJECT_ID ?? null;
   const turnKey = `turn-${randomUUID()}`;
   return resolveRoute({
-    // Решение с прогрессом подготовки в ленте и таймаутом ROUTE_TIMEOUT_MS (синхронизация идёт минутами).
+    // Решение с прогрессом подготовки в ленте и короткими запросами по билету (синхронизация идёт минутами).
     routeTurn: key => routeWithProgress(io, threadId, {
-      threadId, projectId, provider: input.provider, requestedModel: input.requestedModel, probe: input.probe, cwd: io.cwd, turnKey: key,
+      threadId, projectId, provider: input.provider, requestedModel: input.requestedModel, probe: input.probe, deferAttachments: input.deferAttachments, cwd: io.cwd, turnKey: key,
     }),
     ask: (prompt, key) => askBridge(io, threadId, prompt, key),
     answer: async a => answerConfirmationOutputSchema.parse(await callServer(io, 'answerConfirmation', { threadId, projectId, ...a }, 60_000)),
@@ -598,7 +589,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
   // требует согласия здесь — карточка через мост, как у Claude. Показать её нельзя — отказ с причиной.
   let route: RoutedTurn;
   try {
-    route = await routeWithConfirm(io, threadId, { provider: 'codex', requestedModel: null, probe: false });
+    route = await routeWithConfirm(io, threadId, { provider: 'codex', requestedModel: null, probe: false, deferAttachments: true });
   } catch (error) {
     return refuseServerDown(io, threadId, error);
   }
@@ -624,7 +615,8 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     bridgeCwd: io.cwd,
     stageCwd: stageCwd && stageCwd !== io.cwd ? stageCwd : null,
     prepare: async () => {
-      const r = await callServer<{ ok: boolean; message: string; notes: RouteNote[]; retryAs?: 'limit' | null }>(io, 'syncTurn', { threadId, stepId: runRoute.stepId, hostId: runRoute.hostId, phase: 'prepare' }, ROUTE_TIMEOUT_MS);
+      const r = await byTicket<{ ok: boolean; message: string; notes: RouteNote[]; retryAs?: 'limit' | null }>(
+        io, 'syncTurn', { threadId, stepId: runRoute.stepId, hostId: runRoute.hostId, phase: 'prepare' }, syncTurnAsyncOutputSchema, 60_000);
       await sendFeed(io, threadId, r.notes);
       return r;
     },

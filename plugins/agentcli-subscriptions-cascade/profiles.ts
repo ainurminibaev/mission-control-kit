@@ -4,7 +4,7 @@
 import { AUTO_MODEL_ID, SUBTHREAD_CODEX_ID, type CascadeConfig, type DiscoveredAccount, type Profile, type QuotaState, type Step, type TestQuotaEntry } from './contract.ts';
 import { buildPlan, explainProfile, profileSteps, stepConfirm, type Attempt, type Decision, type HealthLookup, type ThreadCascadeState } from './engine.ts';
 import type { StepHealth } from './limits.ts';
-import { pinnedEntries, type BlockedModel } from './pins.ts';
+import { parsePin, pinnedEntries, type BlockedModel } from './pins.ts';
 import { descendantsOf, isSubthreadCodexId } from './subthreads.ts';
 import { profileName } from './pins.ts';
 
@@ -192,11 +192,13 @@ function confirmPhrase(config: CascadeConfig, live: readonly Attempt[]): string 
  * description модели в списке провайдера.
  * «Старт: Opus · Tru. Сначала Opus на Tru → Mac → UA, потом любые модели; Codex — с подтверждением».
  */
-export function describeProfile(config: CascadeConfig, profile: Profile, accounts: readonly DiscoveredAccount[]): string {
+export function describeProfile(config: CascadeConfig, profile: Profile, accounts: readonly DiscoveredAccount[], blocked: BlockedModel = () => false): string {
   const plan = buildPlan({ config, requestedModel: profile.id, accounts, thread: NEUTRAL_THREAD });
   if (!Array.isArray(plan)) return plan.reason === 'unknown-model' ? 'Модель профиля не найдена в таблице' : 'Профиль выключен';
-  const live = plan.filter(a => a.skip === null);
-  if (live.length === 0) return 'Нет ступеней для этого профиля';
+  const configured = plan.filter(a => a.skip === null);
+  if (configured.length === 0) return 'Нет ступеней для этого профиля';
+  const live = configured.filter(a => a.modelId === null || !blocked(a.hostId, a.modelId));
+  if (live.length === 0) return 'Ступени есть, но модели профиля сейчас недоступны на аккаунтах';
   const first = live[0]!;
   const parts: string[] = [];
   const row = profile.modelKey ? config.models.find(r => r.key === profile.modelKey) : undefined;
@@ -256,48 +258,47 @@ export interface ProviderModel {
   supportedReasoningEfforts: { reasoningEffort: string; description: string }[];
 }
 
-/**
- * Пункты списка моделей провайдера «Каскад»: включённые профили в порядке
- * владельца, у которых есть хотя бы одна участвующая ступень. Первый — по умолчанию.
- *
- * Список никогда не пустой, пока есть включённые профили: если ни у одного нет
- * ступени (пустые настройки, машины ещё не обнаружены), показываются все
- * включённые профили с подсказкой — иначе BB отвечает «No models available»
- * и тред на каскаде создать нельзя.
- */
-/** Предел списка моделей провайдера у BB 0.50 (`PROVIDER_FALLBACK_MODELS_MAX`). */
+/** Предел SDK для fallback. model/list может отдать больше профилей. */
 export const PROVIDER_MODELS_MAX = 64;
 
-/**
- * Пункты списка моделей провайдера «Каскад»: сначала профили, потом закреплённые
- * ступени («Tru · Codex · GPT-6.2»). Выбор модели BB 0.50.1 групп и вложенности
- * не умеет (одна вкладка провайдера, плоский список с поиском), поэтому список
- * плоский; всего не больше 64 пунктов — лишние закреплённые не показываются.
- */
-export function providerModels(config: CascadeConfig, accounts: readonly DiscoveredAccount[], blocked?: BlockedModel): ProviderModel[] {
-  const profiles = profileModels(config, accounts);
-  const pinned = pinnedEntries(config, accounts, blocked).map((e): ProviderModel => ({
+export function providerModels(config: CascadeConfig, accounts: readonly DiscoveredAccount[], blocked?: BlockedModel, previous: readonly ProviderModel[] = []): ProviderModel[] {
+  const profiles = config.profiles.filter(p => p.enabled && !p.hidden).map((p, i): ProviderModel => ({
+    id: p.id, model: p.id, displayName: p.name,
+    description: config.steps.length === 0 ? PENDING_STEPS_HINT : describeProfile(config, p, accounts, blocked),
+    isDefault: i === 0, defaultReasoningEffort: 'medium', supportedReasoningEfforts: EFFORTS.map(e => ({ ...e })),
+  }));
+  // Тариф и квота могут изменить маршрут, но не удаляют выбранный пункт.
+  const current = new Map(pinnedEntries(config, accounts).map(e => [e.id, {
     id: e.id, model: e.id, displayName: e.label, description: e.description,
     isDefault: false, defaultReasoningEffort: 'medium', supportedReasoningEfforts: EFFORTS.map(x => ({ ...x })),
-  }));
-  return [...profiles, ...pinned].slice(0, PROVIDER_MODELS_MAX);
+  } as ProviderModel]));
+  const pinned: ProviderModel[] = [];
+  for (const old of previous) {
+    const pin = parsePin(config, old.id);
+    if (!pin?.step.enabled || !config.machines.some(m => m.hostId === pin.step.hostId && m.enabled)) continue;
+    if (pin.modelKey !== null && !config.models.some(row => row.key === pin.modelKey && row.enabled
+      && row.providerId === pin.step.providerId && row.cells[pin.step.hostId]?.source !== 'none')) continue;
+    // Уже показанный пункт живёт, пока его разрешают настройки; сбой
+    // обнаружения или отсутствие CLI видны в маршруте, но не сбрасывают ID.
+    pinned.push(current.get(old.id) ?? { ...old, description: 'Закреплённая ступень или её модель сейчас недоступна' });
+    current.delete(old.id);
+  }
+  const slots = Math.max(0, PROVIDER_MODELS_MAX - profiles.length);
+  return [...profiles, ...[...pinned, ...current.values()].slice(0, slots)];
 }
 
-function profileModels(config: CascadeConfig, accounts: readonly DiscoveredAccount[]): ProviderModel[] {
-  const entry = (p: Profile, description: string, isDefault: boolean): ProviderModel => ({
-    id: p.id, model: p.id, displayName: p.name, description,
-    isDefault, defaultReasoningEffort: 'medium', supportedReasoningEfforts: EFFORTS.map(e => ({ ...e })),
-  });
-  const out: ProviderModel[] = [];
-  for (const p of config.profiles) {
-    if (!p.enabled || p.hidden) continue;
-    const plan = buildPlan({ config, requestedModel: p.id, accounts, thread: NEUTRAL_THREAD });
-    if (!Array.isArray(plan) || !plan.some(a => a.skip === null)) continue;
-    out.push(entry(p, describeProfile(config, p, accounts), out.length === 0));
+/** BB принимает эти ID для уже выбранной модели, не показывая их в меню каскада. */
+export function selectedOnlyModels(config: CascadeConfig, models: readonly ProviderModel[]): ProviderModel[] {
+  const aliases = new Map<string, string>([['gpt-6.2-sol', 'GPT-6.2 Sol']]);
+  for (const row of config.models.filter(r => r.enabled)) {
+    aliases.set(row.key, row.displayName);
+    for (const cell of Object.values(row.cells)) if (cell.modelId) aliases.set(cell.modelId, row.displayName);
   }
-  if (out.length > 0) return out;
-  const enabled = config.profiles.filter(p => p.enabled);
-  return enabled.map((p, i) => entry(p, PENDING_STEPS_HINT, i === 0));
+  const visible = new Set(models.map(m => m.id));
+  return [...aliases].filter(([id]) => !visible.has(id)).slice(0, 1000).map(([id, displayName]) => ({
+    id, model: id, displayName, description: 'Выбранная ранее модель CLI. Маршрут определяет каскад.',
+    isDefault: false, defaultReasoningEffort: 'medium', supportedReasoningEfforts: EFFORTS.map(e => ({ ...e })),
+  }));
 }
 
 /** Подпись профиля, пока ступени не найдены (до обнаружения машин). */

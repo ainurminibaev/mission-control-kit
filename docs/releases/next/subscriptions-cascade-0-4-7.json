@@ -1,6 +1,6 @@
 {
   "id": "subscriptions-cascade-0-4-7",
-  "title": "Каскад подписок 0.4.7 — замеры RPC, исключения проекта, вложения и маршрут worktree",
+  "title": "Каскад подписок 0.4.7 — замеры RPC, исключения проекта, потоковые вложения, стабильный каталог и worktree",
   "component": "agentcli-subscriptions-cascade",
   "where": "server",
   "kind": "command",

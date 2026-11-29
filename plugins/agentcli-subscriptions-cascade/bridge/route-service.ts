@@ -1,3 +1,4 @@
+import type { AttachmentCopyReport } from '../sync/attachments.ts';
 import { SYNC_NOTE } from '../sync/note-name.ts';
 import { threadFromWorkspace } from '../sync/workspace.ts';
 import { timingSplit } from '../sync/lines.ts';
@@ -31,7 +32,7 @@ export type SyncOutcome =
   | { ok: false; reason: string; message: string; conflicts: string[]; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; hostMs?: number; deliveryMs?: number; ok: boolean; detail?: string }[]; notices: string[] };
 
 export interface SyncPort {
-  copyThreadAttachments?(threadId: string, sourceHostId: string, targetHostId: string): Promise<string | null>;
+  copyThreadAttachments?(threadId: string, sourceHostId: string, targetHostId: string): Promise<AttachmentCopyReport | null>;
   refreshProjectNote?(thread: { threadId: string; projectId: string; workspace?: string | null }): Promise<string | null>;
   worktreeOnAnchor?(workspace: string, anchorHostId: string): Promise<boolean>;
   /** workspace — рабочая папка треда на опоре (worktree): своя единица синхронизации и блокировка. */
@@ -347,6 +348,16 @@ function freshState(threadId: string, info: ThreadInfo | null): StoredThreadStat
     },
     profileId: null, lastRun: null, pendingFlushHostId: null,
   };
+}
+
+function addAttachmentNotes(notes: RouteNote[], report: AttachmentCopyReport | null | undefined, stage: StageLabel, stepId: string) {
+  if (!report) return;
+  if (report.warning) notes.push({ kind: 'notice', message: report.warning.slice(0, 300) });
+  if (report.files === 0 || (report.ms < 1_000 && report.bytes < 1024 * 1024)) return;
+  const unit = report.bytes >= 1024 ** 3 ? 'ГиБ' : report.bytes >= 1024 ** 2 ? 'МиБ' : 'КиБ';
+  const divisor = unit === 'ГиБ' ? 1024 ** 3 : unit === 'МиБ' ? 1024 ** 2 : 1024;
+  const volume = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(report.bytes / divisor);
+  notes.push({ kind: 'attachments', stage, stepId, label: `Вложения · ${volume} ${unit}`, ms: Math.round(report.ms) });
 }
 
 function syncNotes(config: CascadeConfig, outcome: SyncOutcome): RouteNote[] {
@@ -1022,9 +1033,9 @@ export function createRouteService(deps: RouteDeps): RouteService {
         const warning = await deps.sync?.refreshProjectNote?.({ threadId: input.threadId, projectId, workspace });
         if (warning) notes.push({ kind: 'notice', message: warning.slice(0, 300) });
       }
-      if (bridgeHost && !local) {
-        const warning = await deps.sync?.copyThreadAttachments?.(input.threadId, bridgeHost, decision.hostId);
-        if (warning) notes.push({ kind: 'notice', message: warning.slice(0, 300) });
+      if (bridgeHost && !local && !input.deferAttachments) {
+        const transfer = await deps.sync?.copyThreadAttachments?.(input.threadId, bridgeHost, decision.hostId);
+        addAttachmentNotes(notes, transfer, to, decision.stepId);
       }
       notes.unshift(...busyNotes);
       if (settingsNote) notes.unshift({ kind: 'notice', message: settingsNote.slice(0, 300) });
@@ -1083,8 +1094,8 @@ export function createRouteService(deps: RouteDeps): RouteService {
       }
       const copyAttachments = async (notes: RouteNote[]) => {
         if (!homeHost || homeHost === input.hostId) return;
-        const warning = await deps.sync?.copyThreadAttachments?.(input.threadId, homeHost, input.hostId);
-        if (warning) notes.push({ kind: 'notice', message: warning.slice(0, 300) });
+        const transfer = await deps.sync?.copyThreadAttachments?.(input.threadId, homeHost, input.hostId);
+        addAttachmentNotes(notes, transfer, { machine: machineLabel(config, input.hostId).slice(0, 80) }, input.stepId.slice(0, 120));
       };
       // 0.4.6 (Д6): ступень app-server выбрана при его старте. Исчерпана (лимит из хода,
       // тестовая квота), выключена или недоступна — ход отказывает как лимит Codex: штатный

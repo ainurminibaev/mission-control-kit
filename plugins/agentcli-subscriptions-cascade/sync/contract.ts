@@ -2,7 +2,7 @@
 // (исполнитель или опора). Сервер вызывает их через bb.hosts.experimental_client.
 // Пути — абсолютные пути машины; относительные пути проверяются на «..».
 import { defineRpcContract } from '@get-bb/plugin-sdk';
-import { ATTACHMENT_LIST_LIMIT, ATTACHMENT_MAX_BYTES } from './attachments.ts';
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PAGE_SIZE } from './attachments.ts';
 import { z } from 'zod';
 
 const hostTiming = { hostMs: z.number().nonnegative().optional() };
@@ -11,21 +11,26 @@ const relPaths = z.array(z.string().min(1)).max(10_000);
 
 const attachmentRoot = z.string().min(1).max(2048);
 const attachmentPath = z.string().min(1).max(1024);
-const attachmentHash = z.string().regex(/^[0-9a-f]{64}$/u);
-const attachmentData = z.string().max(4 * Math.ceil(ATTACHMENT_MAX_BYTES / 3));
+const byteCount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const attachmentFile = z.object({ path: attachmentPath, size: byteCount, mtimeMs: z.number().int() });
+const attachmentData = z.base64().max(4 * Math.ceil(ATTACHMENT_CHUNK_BYTES / 3));
 
 export const syncHostContract = defineRpcContract({
   syncAttachmentList: {
-    input: z.object({ root: attachmentRoot, paths: z.array(attachmentPath).max(ATTACHMENT_LIST_LIMIT).optional() }),
-    output: z.object({ ...hostTiming, files: z.array(z.object({ path: attachmentPath, hash: attachmentHash, size: z.number().int().min(0).max(ATTACHMENT_MAX_BYTES) })), skipped: z.number() }),
+    input: z.object({ root: attachmentRoot, after: attachmentPath.nullable() }),
+    output: z.object({ ...hostTiming, files: z.array(attachmentFile).max(ATTACHMENT_PAGE_SIZE), skipped: z.number(), next: attachmentPath.nullable() }),
+  },
+  syncAttachmentOffsets: {
+    input: z.object({ root: attachmentRoot, files: z.array(attachmentFile).max(ATTACHMENT_PAGE_SIZE) }),
+    output: z.object({ ...hostTiming, offsets: z.array(byteCount.nullable()).max(ATTACHMENT_PAGE_SIZE) }),
   },
   syncAttachmentRead: {
-    input: z.object({ root: attachmentRoot, path: attachmentPath, hash: attachmentHash }),
+    input: z.object({ root: attachmentRoot, file: attachmentFile, offset: byteCount, length: byteCount.max(ATTACHMENT_CHUNK_BYTES) }),
     output: z.object({ ...hostTiming, data: attachmentData.nullable() }),
   },
   syncAttachmentWrite: {
-    input: z.object({ root: attachmentRoot, path: attachmentPath, hash: attachmentHash, data: attachmentData }),
-    output: z.object({ ...hostTiming, written: z.boolean() }),
+    input: z.object({ root: attachmentRoot, file: attachmentFile, offset: byteCount, data: attachmentData }),
+    output: z.object({ ...hostTiming, offset: byteCount }),
   },
   syncCheckWorktree: {
     input: z.object({ root: z.string().min(1) }),

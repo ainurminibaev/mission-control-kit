@@ -2,15 +2,16 @@
 //   contract: { ...hostContract, ...syncHostContract },
 //   handlers: { probe, ...syncHostHandlers },
 import type { ExperimentalHostRpcHandlers } from '@get-bb/plugin-sdk/host';
-import { attachmentList, attachmentRead, attachmentWrite } from './attachments.ts';
+import { attachmentList, attachmentOffsets, attachmentRead, attachmentWrite } from './attachments.ts';
 import { writeProjectNote } from './project-note.ts';
 import type { SyncHostContract } from './contract.ts';
 import { chmodFiles, ensureBindMount, inspectProjectFolder, envModes, expandHome, gitLocks, listReplicas, mutagen, prepareBeta, quarantine, quarantineFiles, removeBindMount, removeGitFiles, retireReplica, writeSnapshot, checkWorktree } from './host-ops.ts';
 
 const handlers: ExperimentalHostRpcHandlers<SyncHostContract> = {
-  syncAttachmentList: ({ root, paths }) => attachmentList(root, paths),
-  syncAttachmentRead: ({ root, path, hash }) => attachmentRead(root, path, hash),
-  syncAttachmentWrite: ({ root, path, hash, data }) => attachmentWrite(root, path, hash, data),
+  syncAttachmentList: ({ root, after }) => attachmentList(root, after),
+  syncAttachmentOffsets: ({ root, files }) => attachmentOffsets(root, files),
+  syncAttachmentRead: ({ root, file, offset, length }) => attachmentRead(root, file, offset, length),
+  syncAttachmentWrite: ({ root, file, offset, data }) => attachmentWrite(root, file, offset, data),
   syncCheckWorktree: ({ root }) => checkWorktree(root),
   syncProjectNote: writeProjectNote,
   syncMutagen: ({ args, timeoutMs }) => mutagen(args, timeoutMs),

@@ -363,6 +363,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     ...consentAndHandoffPorts(bb),
   });
   const routeJobs = createRouteJobs((input: Parameters<RouteService['routeTurn']>[0]) => routes.routeTurn(input));
+  const syncJobs = createRouteJobs((input: Parameters<RouteService['syncTurn']>[0]) => routes.syncTurn(input));
 
   /** Подмена квоты треда: `spec` пустой — только показать; clear — снять перед записью. */
   async function applyTestQuota(threadId: string, spec: string, clear: boolean): Promise<{ config: CascadeConfig } | { error: string }> {
@@ -395,7 +396,8 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     turnProgress: async ({ threadId }) => ({ note: routes.turnProgress(threadId) }),
     turnLimits: input => routes.turnLimits(input),
     turnModelUnavailable: input => routes.turnModelUnavailable(input),
-    syncTurn: input => routes.syncTurn(input),
+    syncTurn: input => input.async ? syncJobs.start(input) : routes.syncTurn(input),
+    syncTurnResult: ({ ticket }) => syncJobs.result(ticket),
     answerConfirmation: input => routes.answerConfirmation(input),
     peekProvider: input => routes.peekProvider(input),
     handoffBrief: input => routes.handoffBrief(input),

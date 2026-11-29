@@ -33,5 +33,10 @@ export function staticCatalog(): CatalogEntry[] {
 /** Каталог для ответа model/list: от сервера, иначе статический. */
 export function catalogFrom(providerOptions: unknown): unknown[] {
   const catalog = providerOptions !== null && typeof providerOptions === 'object' ? (providerOptions as Record<string, unknown>).catalog : undefined;
-  return Array.isArray(catalog) && catalog.length > 0 ? catalog : staticCatalog();
+  return Array.isArray(catalog) ? catalog : staticCatalog();
+}
+
+export function selectedOnlyFrom(providerOptions: unknown): unknown[] {
+  const value = providerOptions !== null && typeof providerOptions === 'object' ? (providerOptions as Record<string, unknown>).selectedOnlyModels : undefined;
+  return Array.isArray(value) ? value : [];
 }

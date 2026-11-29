@@ -25,6 +25,7 @@ export type StageLabel = z.infer<typeof stageLabelSchema>;
 export const routeNoteSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('switch'), reason: z.enum(['limit', 'return', 'unavailable', 'auth', 'error', 'manual', 'start', 'removed']), from: stageLabelSchema.nullable(), to: stageLabelSchema, resetAt: z.number().nullable().optional(), stepId: text(120), window: text(60).optional() }),
   z.object({ kind: z.literal('sync'), from: text(80), to: text(80), ms: z.number().nonnegative(), ok: z.boolean(), detail: text(300).optional() }),
+  z.object({ kind: z.literal('attachments'), stage: stageLabelSchema, stepId: text(120), label: text(80), ms: z.number().nonnegative() }),
   z.object({ kind: z.literal('run'), stage: stageLabelSchema, stepId: text(120) }),
   z.object({ kind: z.literal('wait'), cause: z.enum(['reset', 'offline', 'recheck']), until: z.number().nullable().optional(), note: text(300).optional(), stepId: text(120).optional() }),
   /** note — что сделать владельцу: «Повторите ход · пропустить ступень … · настройки …». */
@@ -64,6 +65,8 @@ export const routeTurnInputSchema = z.object({
   requestedModel: z.string().nullable().default(null),
   /** Короткая проба моста (без сохранения сессии): ступень не меняется, синхронизации нет. */
   probe: z.boolean().default(false),
+  /** Старт app-server Codex. Вложения копирует syncTurn перед настоящим ходом. */
+  deferAttachments: z.boolean().optional(),
   /** Папка, в которой мост запустил CLI. */
   cwd: z.string().min(1),
   /**
@@ -73,7 +76,7 @@ export const routeTurnInputSchema = z.object({
   turnKey: z.string().min(1).max(160).nullable().default(null),
   /**
    * 0.3.0: запускатель умеет ждать решения по билету. Подготовка (ожидание
-   * рабочей папки, первая синхронизация) идёт до 20 мин, а HTTP-запрос дольше
+   * рабочей папки, синхронизация, вложения) может идти долго, а HTTP-запрос дольше
    * 300 с рвёт undici («fetch failed»). С `async` сервер отвечает не позже чем
    * через ~20 с: решением или `{ action: 'pending', ticket }`, дальше — опрос
    * `routeTurnResult`. Без флага (старый запускатель) — ответ, как раньше.
@@ -302,6 +305,9 @@ export type ThreadStatus = z.infer<typeof threadStatusSchema>;
 export const routeTurnPendingSchema = z.object({ action: z.literal('pending'), ticket: z.string().min(1) });
 export const routeTurnAsyncOutputSchema = z.union([routeTurnPendingSchema, routeTurnOutputSchema]);
 
+export const syncTurnOutputSchema = z.object({ ok: z.boolean(), message: z.string(), cwd: z.string().nullable(), notes: z.array(routeNoteSchema), retryAs: z.enum(['limit']).nullable().optional() });
+export const syncTurnAsyncOutputSchema = z.union([routeTurnPendingSchema, syncTurnOutputSchema]);
+
 export const executorRpcContract = defineRpcContract({
   routeTurn: { input: routeTurnInputSchema, output: routeTurnAsyncOutputSchema },
   /** Решение по билету `routeTurn` (ждёт до ~20 с): готово — решение, иначе снова pending. */
@@ -313,9 +319,10 @@ export const executorRpcContract = defineRpcContract({
    * prepare — файлы к ходу на машине, finish — вернуть на опору.
    */
   syncTurn: {
-    input: z.object({ threadId: z.string().min(1), stepId: z.string(), hostId: z.string(), phase: z.enum(['prepare', 'finish']) }),
-    output: z.object({ ok: z.boolean(), message: z.string(), cwd: z.string().nullable(), notes: z.array(routeNoteSchema), retryAs: z.enum(['limit']).nullable().optional() }),
+    input: z.object({ threadId: z.string().min(1), stepId: z.string(), hostId: z.string(), phase: z.enum(['prepare', 'finish']), async: z.boolean().optional() }),
+    output: syncTurnAsyncOutputSchema,
   },
+  syncTurnResult: { input: z.object({ ticket: z.string().min(1) }), output: syncTurnAsyncOutputSchema },
   /** Модель недоступна на аккаунте ступени («requires usage credits»): попытка ступень × модель снимается. */
   turnModelUnavailable: {
     input: z.object({ threadId: z.string().min(1), stepId: z.string(), modelId: z.string().nullable(), reason: z.string().max(300) }),
