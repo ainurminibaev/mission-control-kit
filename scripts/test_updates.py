@@ -138,6 +138,47 @@ class UpdatesTests(unittest.TestCase):
             self.assertEqual([(s['step'], s['how']) for s in again['steps']], [('v1.1.0/bundle', 'applied')])
             self.assertTrue(marker.exists())
 
+    def test_check_only_records_current_state_without_applying(self):
+        sha = self.repo.release('v1.0.0', [step('present'), step('missing')])
+        self.call('fetch', 'v1.0.0', '--commit', sha)
+        checkout = updates.release_tree(self.repo.root, sha)
+        self.call('begin', 'v1.0.0', '--commit', sha)
+        (checkout / 'present.done').touch()
+        self.assertEqual(self.call('run', 'v1.0.0/present', '--check-only')[1]['how'], 'existing')
+        code, message = self.call('run', 'v1.0.0/missing', '--check-only')
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(message)['how'], 'verify')
+        self.assertFalse((checkout / 'missing.done').exists())
+        code, message = self.call('finish')
+        self.assertEqual(code, 2)
+        self.assertEqual([row['step'] for row in json.loads(message)['partial']['remaining']],
+                         ['v1.0.0/missing'])
+
+    def test_check_only_accepts_matching_local_plugin_files(self):
+        plugin = self.repo.author / 'plugins/demo'
+        plugin.mkdir(parents=True)
+        (plugin / 'package.json').write_text('{"version": "1.2.0"}')
+        (plugin / 'package-lock.json').write_text('{}')
+        (plugin / 'server.js').write_text('export const matches = true;')
+        sha = self.repo.release('v1.0.0', [step('demo', component='demo', kind='local-plugin',
+                                                plugin='demo', apply=None, verify=None)])
+        self.call('fetch', 'v1.0.0', '--commit', sha)
+        self.call('begin', 'v1.0.0', '--commit', sha)
+        local = Path(self.directory.name) / 'local-demo'
+        local.mkdir()
+        for path in plugin.iterdir():
+            (local / path.name).write_bytes(path.read_bytes())
+        installed = {'demo': {'version': '1.2.0', 'rootDir': str(local), 'source': f'path:{local}',
+                              'enabled': True, 'status': 'running'}}
+        with patch.object(updates, 'installed_plugins', return_value=installed):
+            verified = self.call('run', 'v1.0.0/demo', '--check-only')[1]
+            self.assertEqual(verified['how'], 'existing')
+            self.assertIn('matching the pinned release files', verified['detail'])
+            (local / 'server.js').write_text('export const matches = false;')
+            self.assertEqual(self.call('run', 'v1.0.0/demo', '--check-only')[0], 1)
+            installed['demo']['version'] = '1.3.0'
+            self.assertEqual(self.call('run', 'v1.0.0/demo', '--check-only')[0], 1)
+
     def test_parallel_run_is_refused_and_same_owner_resumes(self):
         sha = self.repo.release('v1.0.0', [step('one')])
         self.call('fetch', 'v1.0.0', '--commit', sha)
