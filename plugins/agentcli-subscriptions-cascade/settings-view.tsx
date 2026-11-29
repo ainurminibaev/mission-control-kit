@@ -436,10 +436,17 @@ function Files({ state, draft, set }: { state: CascadeState; draft: CascadeConfi
       </div>
       {state.projects.length > 0 && (
         <table className="asc-table">
-          <thead><tr><th scope="col">Проект</th><th scope="col">Синхронизация</th></tr></thead>
+          <thead><tr><th scope="col">Проект</th><th scope="col">Синхронизация</th><th scope="col">Исключённые папки</th></tr></thead>
           <tbody>{state.projects.map(p => (
             <tr key={p.id}><td>{p.name}</td><td>
               <SyncSelect label={`Синхронизация ${p.name}`} value={files.projectSyncModes[p.id] ?? files.defaultSyncMode} onChange={v => put({ projectSyncModes: { ...files.projectSyncModes, [p.id]: v } })} />
+            </td><td>
+              <input className="asc-mono" aria-label={`Исключённые папки проекта ${p.name}`} placeholder=".local, папка/вложенная"
+                value={(files.projectSyncIgnores[p.id] ?? []).join(', ')} onChange={e => put({
+                  projectSyncIgnores: { ...files.projectSyncIgnores, [p.id]: e.target.value.split(',').map(x => x.trim()) },
+                })} onBlur={e => put({
+                  projectSyncIgnores: { ...files.projectSyncIgnores, [p.id]: e.target.value.split(',').map(x => x.trim()).filter(Boolean) },
+                })} />
             </td></tr>
           ))}</tbody>
         </table>

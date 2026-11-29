@@ -1,3 +1,7 @@
+import { SYNC_NOTE } from '../sync/note-name.ts';
+import { threadFromWorkspace } from '../sync/workspace.ts';
+import { timingSplit } from '../sync/lines.ts';
+import { RETIRED } from '../sync/rpc-diagnostics.ts';
 // Маршрутизатор хода на сервере плагина: решение движка до запуска CLI,
 // синхронизация файлов до и после хода, состояние треда, паспорт треда.
 // Все обращения к BB и sync/ — через зависимости: тестируется без SDK.
@@ -23,10 +27,13 @@ import type { SyncProgressEvent } from '../sync/orchestrator.ts';
 
 /** Ответ sync/ (SyncService.prepareTurn/finishTurn) в нужном здесь объёме. */
 export type SyncOutcome =
-  | { ok: true; cwd: string; env: Record<string, string>; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; ok: boolean; detail?: string }[]; notices: string[] }
-  | { ok: false; reason: string; message: string; conflicts: string[]; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; ok: boolean; detail?: string }[]; notices: string[] };
+  | { ok: true; cwd: string; env: Record<string, string>; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; hostMs?: number; deliveryMs?: number; ok: boolean; detail?: string }[]; notices: string[] }
+  | { ok: false; reason: string; message: string; conflicts: string[]; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; hostMs?: number; deliveryMs?: number; ok: boolean; detail?: string }[]; notices: string[] };
 
 export interface SyncPort {
+  copyThreadAttachments?(threadId: string, sourceHostId: string, targetHostId: string): Promise<string | null>;
+  refreshProjectNote?(thread: { threadId: string; projectId: string; workspace?: string | null }): Promise<string | null>;
+  worktreeOnAnchor?(workspace: string, anchorHostId: string): Promise<boolean>;
   /** workspace — рабочая папка треда на опоре (worktree): своя единица синхронизации и блокировка. */
   prepareTurn(thread: { threadId: string; projectId: string; workspace?: string | null }, step: { hostId: string }, progress?: (event: SyncProgressEvent) => void): Promise<SyncOutcome>;
   finishTurn(thread: { threadId: string; projectId: string; workspace?: string | null }, step: { hostId: string }): Promise<SyncOutcome>;
@@ -49,6 +56,7 @@ export interface ThreadInfo {
   isolatedWorkspace?: boolean | null;
   /** 0.4.6 (Д8): рабочая папка — git worktree (файл `.git` с путём опоры); null — неизвестно. */
   gitWorktree?: boolean | null;
+  workspacePath?: string | null;
 }
 
 /**
@@ -58,8 +66,12 @@ export interface ThreadInfo {
  * `.git` уедет на опору вместо файла. Пока общий `.git` не синхронизируется, ход такого треда
  * идёт только на ступенях опоры; ступени исполнителей для него недоступны с причиной.
  */
+function worktreeInfo(threadId: string, info: ThreadInfo | null, path?: string | null): Pick<ThreadInfo, 'gitWorktree'> {
+  return { gitWorktree: info?.gitWorktree === true || [info?.workspacePath, path].some(value => value && threadFromWorkspace(value) === threadId) };
+}
+
 export const GIT_WORKTREE_REASON = 'git worktree треда работает только на опоре (на исполнителе нет общего .git)';
-export function worktreeGuard(base: HealthLookup, config: CascadeConfig, info: ThreadInfo | null | undefined): HealthLookup {
+export function worktreeGuard(base: HealthLookup, config: CascadeConfig, info: Pick<ThreadInfo, 'gitWorktree'> | null | undefined): HealthLookup {
   const anchor = config.machines.find(m => m.anchor)?.hostId ?? null;
   if (!info?.gitWorktree || anchor === null) return base;
   return (stepId, modelId) => {
@@ -251,7 +263,7 @@ export function bypassLine(title: string): string {
  */
 export function whereLine(execLabel: string, homeLabel: string): string {
   return [
-    `[Каскад: этот ход выполняется на ${execLabel} — машине ступени каскада, а не машине треда (${homeLabel}). Файлы проекта синхронизированы; локальные команды здесь затрагивают ${execLabel}.`,
+    `[Каскад: этот ход выполняется на ${execLabel} — машине ступени каскада, а не машине треда (${homeLabel}). Опора, режим и исключения — в ${SYNC_NOTE}.`,
     `Задачи про саму машину — деплой, установка и настройка (nginx, https/certbot, docker compose, systemd, cron, пакеты), очистка диска, перезапуск сервисов, порты, firewall, логи — выполняй на машине, о которой речь: «эта машина» значит ${homeLabel}, другую владелец называет сам; например nginx и https для сайта ставь на машине, где сайт работает.`,
     `Команды там: \`bb terminal run --machine <id или имя> -- …\` (имена — в BB_CASCADE_MACHINES).]`,
   ].join('\n');
@@ -288,7 +300,7 @@ export function refusalText(source: string, reason: string): string {
 }
 
 /** Ошибка прежнего экземпляра плагина после переустановки. */
-export const RETIRED = /generation \S+ is retired|stale API handle|was reloaded or disabled/iu;
+export { RETIRED };
 
 /** Сбои подготовки, после которых ступень пропускается и берётся следующая (конфликт файлов — нет). */
 const FALLBACK_REASONS = new Set(['error', 'not-configured', 'unsupported', 'sync-off']);
@@ -341,7 +353,8 @@ function syncNotes(config: CascadeConfig, outcome: SyncOutcome): RouteNote[] {
   const notes: RouteNote[] = [];
   for (const t of outcome.timings) {
     if (t.step !== 'flush' && t.step !== 'align') continue;
-    notes.push({ kind: 'sync', from: machineLabel(config, t.from ?? t.hostId), to: machineLabel(config, t.to ?? t.hostId), ms: Math.round(t.seconds * 1000), ok: t.ok, ...(t.detail ? { detail: t.detail.slice(0, 300) } : {}) });
+    const detail = [timingSplit(t), t.detail].filter(Boolean).join(' · ');
+    notes.push({ kind: 'sync', from: machineLabel(config, t.from ?? t.hostId), to: machineLabel(config, t.to ?? t.hostId), ms: Math.round(t.seconds * 1000), ok: t.ok, ...(detail ? { detail: detail.slice(0, 300) } : {}) });
   }
   // Уведомления синхронизации (карантин, пропущенное при сканировании, режим
   // symlink) — каждое отдельной строкой: ход не блокируют, но в подробностях
@@ -710,7 +723,10 @@ export function createRouteService(deps: RouteDeps): RouteService {
       // Папку уже пишет тред на исполнителе: второй тред предпочитает ту же машину
       // (писатели одной машины не ждут друг друга), если она есть в его профиле и доступна.
       const anchorNow = anchorHostId(config);
-      const unitWorkspace = bridgeHost !== null && bridgeHost === anchorNow ? input.cwd : null;
+      const worktree = worktreeInfo(input.threadId, info, input.cwd);
+      const { gitWorktree } = worktree;
+      const workspacePath = info?.workspacePath && worktreeInfo(input.threadId, info).gitWorktree ? info.workspacePath : input.cwd;
+      const unitWorkspace = bridgeHost !== null && bridgeHost === anchorNow ? workspacePath : null;
       const holder = deps.sync?.writerOf && projectId
         ? await deps.sync.writerOf({ threadId: input.threadId, projectId, workspace: unitWorkspace }).catch(() => null)
         : null;
@@ -723,7 +739,7 @@ export function createRouteService(deps: RouteDeps): RouteService {
       const codexRouted = isSubthreadCodexId(profileId);
       const decide = (at: number): Decision => selectStep({
         preferHostId: prefer, ignoreHome: codexRouted,
-        config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] }, health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, info), now: at,
+        config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] }, health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, worktree), now: at,
         running: stepId => activeTurns.count(stepId, input.threadId, at),
       });
       const pick = (): Decision => {
@@ -837,7 +853,7 @@ export function createRouteService(deps: RouteDeps): RouteService {
       const downgrade = downgradeReason({
         config, requestedModel: profileId, accounts: deps.accounts(), now,
         thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped] },
-        health: withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks), ignoreHome: codexRouted,
+        health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks), config, worktree), ignoreHome: codexRouted,
       }, decision, stepId => { const st = config.steps.find(x => x.id === stepId); return st ? machineLabel(config, st.hostId) : stepId; },
       (rowKey, providerId) => (rowKey ? config.models.find(r => r.key === rowKey)?.displayName.split(/\s+/u)[0] : null) ?? providerLabel(providerId));
       if (downgrade) notes.push({ kind: 'notice', message: downgrade.slice(0, 300) });
@@ -883,12 +899,15 @@ export function createRouteService(deps: RouteDeps): RouteService {
       // Единица синхронизации — рабочая папка треда (cwd моста), а не папка проекта:
       // ход треда никогда не пишет в чужой checkout. Мост на опоре — его cwd и есть
       // папка на опоре. Определить её нельзя — отказ, а не основная папка проекта.
-      const workspace = bridgeHost !== null && bridgeHost === anchor ? input.cwd : null;
+      let workspace = unitWorkspace;
+      if (gitWorktree && needsSync && workspace === null && anchor && decision.hostId === anchor) {
+        if (await deps.sync?.worktreeOnAnchor?.(workspacePath, anchor).catch(() => false)) workspace = workspacePath;
+      }
       if (needsSync) {
-        const unknownWorkspace = bridgeHost === null
+        const unknownWorkspace = workspace !== null ? null : bridgeHost === null
           ? 'машина треда не определена (нет окружения треда)'
-          : bridgeHost !== anchor && info?.isolatedWorkspace !== false
-            ? `рабочая папка треда на ${machineLabel(config, bridgeHost)}, а синхронизация идёт от опоры ${anchor ? machineLabel(config, anchor) : '—'}: отдельный worktree не на опоре пока не синхронизируется`
+          : bridgeHost !== anchor && (gitWorktree || info?.isolatedWorkspace !== false)
+            ? `отдельная папка треда находится на ${machineLabel(config, bridgeHost)}, её рабочая копия на опоре ${anchor ? machineLabel(config, anchor) : '—'} недоступна`
             : null;
         if (unknownWorkspace) {
           const message = refusalText('синхронизация', `рабочая папка треда не определена — ${unknownWorkspace}. Чужую папку ход не трогает.`);
@@ -999,6 +1018,14 @@ export function createRouteService(deps: RouteDeps): RouteService {
         notes.push({ kind: 'problem', message: message.slice(0, 300), stage: to, stepId: decision.stepId, note: REFUSAL_ACTIONS });
         return { action: 'refuse', retryable: false, message, notes };
       }
+      if (!needsSync && local && bridgeHost === anchor && projectId) {
+        const warning = await deps.sync?.refreshProjectNote?.({ threadId: input.threadId, projectId, workspace });
+        if (warning) notes.push({ kind: 'notice', message: warning.slice(0, 300) });
+      }
+      if (bridgeHost && !local) {
+        const warning = await deps.sync?.copyThreadAttachments?.(input.threadId, bridgeHost, decision.hostId);
+        if (warning) notes.push({ kind: 'notice', message: warning.slice(0, 300) });
+      }
       notes.unshift(...busyNotes);
       if (settingsNote) notes.unshift({ kind: 'notice', message: settingsNote.slice(0, 300) });
       // Строки, оставленные этому треду другими (0.3.4: «подтред на Claude» от подтреда).
@@ -1048,6 +1075,17 @@ export function createRouteService(deps: RouteDeps): RouteService {
     return serial(input.threadId, async () => {
       const config = await deps.loadConfig();
       const stored = await deps.load(input.threadId).catch(() => undefined);
+      const info = await deps.threadInfo(input.threadId).catch(() => null);
+      const anchor = anchorHostId(config);
+      const homeHost = info?.hostId ?? stored?.engine.homeHostId;
+      if (anchor && input.hostId !== anchor && worktreeInfo(input.threadId, info, stored?.workspace).gitWorktree) {
+        return { ok: false, retryAs: 'limit', message: GIT_WORKTREE_REASON, cwd: null, notes: [{ kind: 'problem', message: GIT_WORKTREE_REASON }] };
+      }
+      const copyAttachments = async (notes: RouteNote[]) => {
+        if (!homeHost || homeHost === input.hostId) return;
+        const warning = await deps.sync?.copyThreadAttachments?.(input.threadId, homeHost, input.hostId);
+        if (warning) notes.push({ kind: 'notice', message: warning.slice(0, 300) });
+      };
       // 0.4.6 (Д6): ступень app-server выбрана при его старте. Исчерпана (лимит из хода,
       // тестовая квота), выключена или недоступна — ход отказывает как лимит Codex: штатный
       // мост перезапустит app-server, запускатель выберет ступень заново. Неизвестная квота — не повод.
@@ -1066,8 +1104,15 @@ export function createRouteService(deps: RouteDeps): RouteService {
         }
       }
       const projectId = stored?.engine.projectId ?? '';
-      const anchor = anchorHostId(config);
-      if (!deps.sync || !stored || !projectId || (input.hostId === anchor && stored.pendingFlushHostId === null)) return { ok: true, message: '', cwd: null, notes: [] };
+      if (!deps.sync || !stored || !projectId || (input.hostId === anchor && stored.pendingFlushHostId === null)) {
+        const notes: RouteNote[] = [];
+        if (projectId && homeHost === input.hostId && input.hostId === anchor) {
+          const warning = await deps.sync?.refreshProjectNote?.({ threadId: input.threadId, projectId, workspace: stored?.workspace ?? info?.workspacePath });
+          if (warning) notes.push({ kind: 'notice', message: warning.slice(0, 300) });
+        }
+        await copyAttachments(notes);
+        return { ok: true, message: '', cwd: null, notes };
+      }
       const outcome = await deps.sync.prepareTurn({ threadId: input.threadId, projectId, workspace: stored.workspace ?? null }, { hostId: input.hostId }).catch(error => ({
         ok: false as const, reason: 'error', message: error instanceof Error ? error.message : String(error), conflicts: [], timings: [], notices: [],
       }));
@@ -1076,6 +1121,7 @@ export function createRouteService(deps: RouteDeps): RouteService {
         const message = refusalText(`синхронизация ${machineLabel(config, input.hostId)}`, outcome.message);
         return { ok: false, message, cwd: null, notes: [...notes, { kind: 'problem', message: message.slice(0, 300), stepId: input.stepId, note: REFUSAL_ACTIONS }] };
       }
+      await copyAttachments(notes);
       if (input.hostId !== anchor) await deps.save(input.threadId, { ...stored, pendingFlushHostId: input.hostId }).catch(() => {});
       activeTurns.start(input.stepId, input.threadId, deps.now());
       const carried = await takeCarryNotes(input.threadId);
@@ -1352,7 +1398,7 @@ export function createRouteService(deps: RouteDeps): RouteService {
     const carry = state.carryConsent && state.carryConsent.until > now ? config.steps.find(st => st.id === state.carryConsent!.stepId) : undefined;
     if (carry) forever.push(grant('turn', { stepId: carry.id, bindingEpoch: bindingEpoch(carry), threadId: input.threadId, turnId, projectId, now }, null));
     const { decision } = selectWithFallback({
-      config, accounts: deps.accounts(), health: worktreeGuard(withObserved(deps.health(config, input.threadId), state.observed, now, state.modelBlocks), config, info), now,
+      config, accounts: deps.accounts(), health: worktreeGuard(withObserved(deps.health(config, input.threadId), state.observed, now, state.modelBlocks), config, worktreeInfo(input.threadId, info, state.workspace)), now,
       thread: { ...state.engine, projectId, homeHostId: state.engine.homeHostId ?? info?.hostId ?? null, turnId, skippedStepIds: [], consents: [...state.engine.consents, ...forever], lastRunAt: state.lastRun && state.lastRun.stepId === state.engine.currentStepId ? state.lastRun.at : null },
     }, profileId, rule);
     // Только решённый ход: при «нужно подтверждение» мост остаётся на текущем провайдере,

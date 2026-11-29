@@ -31,6 +31,13 @@ export function mutagenCandidates(env: NodeJS.ProcessEnv = process.env): string[
   return [...new Set(dirs.filter(Boolean))].map(dir => join(dir, process.platform === 'win32' ? 'mutagen.exe' : 'mutagen'));
 }
 
+export async function checkWorktree(root: string) {
+  const marker = await lstat(join(root, '.git')).catch(() => null);
+  if (!marker?.isFile()) return { exists: false };
+  const out = await run('git', ['-C', root, 'rev-parse', '--show-toplevel'], { timeoutMs: 5_000 });
+  return { exists: out.exitCode === 0 && out.stdout.trimEnd() === root };
+}
+
 export async function locateMutagen(): Promise<string | null> {
   for (const candidate of mutagenCandidates()) if (await exists(candidate)) return candidate;
   return null;
@@ -54,25 +61,22 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${source}$`);
 }
 
-export type IgnoreMatcher = (relPath: string) => boolean;
+export type IgnoreMatcher = (relPath: string, directory?: boolean) => boolean;
 
 /**
  * Образец без «/» совпадает с именем на любой глубине (`node_modules`, `.env.*`),
  * образец с «/» — путь от корня (`/dist`, `build/out`). `!` не поддерживается и пропускается.
  */
 export function ignoreMatcher(patterns: readonly string[]): IgnoreMatcher {
-  const names: RegExp[] = [];
-  const anchored: RegExp[] = [];
-  for (const raw of patterns) {
-    const pattern = raw.trim().replace(/\/+$/, '');
-    if (!pattern || pattern.startsWith('!') || pattern.startsWith('#')) continue;
-    if (pattern.includes('/')) anchored.push(globToRegExp(pattern.replace(/^\/+/, '')));
-    else names.push(globToRegExp(pattern));
-  }
-  return relPath => {
-    if (anchored.some(re => re.test(relPath))) return true;
+  const rules = patterns.flatMap(raw => {
+    const value = raw.trim();
+    const pattern = value.replace(/\/+$/u, '');
+    if (!pattern || pattern.startsWith('!') || pattern.startsWith('#')) return [];
+    return [{ anchored: pattern.includes('/'), directory: value.endsWith('/'), re: globToRegExp(pattern.replace(/^\/+/u, '')) }];
+  });
+  return (relPath, directory = false) => {
     const name = relPath.slice(relPath.lastIndexOf('/') + 1);
-    return names.some(re => re.test(name));
+    return rules.some(rule => (!rule.directory || directory) && rule.re.test(rule.anchored ? relPath : name));
   };
 }
 
@@ -92,7 +96,7 @@ export async function walk(root: string, ignores: readonly string[], options: { 
       if (ignored(childRel) || options.skip?.(childRel)) continue;
       let info;
       try { info = await lstat(join(root, childRel)); } catch { continue; }
-      if (info.isDirectory()) stack.push(childRel);
+      if (info.isDirectory()) { if (!ignored(childRel, true)) stack.push(childRel); }
       else if (info.isSymbolicLink()) out.set(childRel, { size: 0, mtimeMs: Math.trunc(info.mtimeMs), mode: info.mode & 0o777, link: await readlink(join(root, childRel)).catch(() => '') });
       else if (info.isFile()) out.set(childRel, { size: info.size, mtimeMs: Math.trunc(info.mtimeMs), mode: info.mode & 0o777 });
     }
@@ -327,7 +331,7 @@ export async function inspectProjectFolder(root: string, ignores: readonly strin
       if (ignored(r)) continue;
       const st = await lstat(join(root, r)).catch(() => null);
       if (!st) continue;
-      if (st.isDirectory()) { stack.push(r); continue; }
+      if (st.isDirectory()) { if (!ignored(r, true)) stack.push(r); continue; }
       files += 1;
       bytes += st.size;
       if (files > limits.maxFiles || bytes > limits.maxBytes) {

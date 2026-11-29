@@ -74,10 +74,20 @@ test('первый ход на Mac: mount, создание R и W на пауз
   assert.equal(fake.session(MAC, 'r')!.paused, true);
   assert.equal(fake.session(MAC, 'w')!.mode, 'two-way-safe');
   assert.equal(fake.session(MAC, 'r')!.mode, 'one-way-replica');
-  assert.deepEqual(states.get('proj_1')!.writer, { hostId: MAC, threadId: 'thr_a', since: 1_000_000, env600: ['.env'], threads: { thr_a: 1_000_000 }, root: '/opt/bbfs/app', label: 'Mac' });
+  assert.deepEqual(states.get('proj_1')!.writer, { hostId: MAC, threadId: 'thr_a', since: 1_000_000, env600: ['.env'], threads: { thr_a: 1_000_000 }, root: '/opt/bbfs/app', label: 'Mac', ignoresKey: JSON.stringify(context().ignores) });
   const align = result.timings.find(t => t.step === 'align')!;
   assert.deepEqual([align.from, align.to, align.ok], [TRU, MAC, true]);
   assert.ok(result.timings.every(t => typeof t.seconds === 'number'));
+});
+
+test('после изменения исключений новый ход не присоединяется к прежней сессии записи', async () => {
+  const { sync, setContext } = setup();
+  assert.equal((await sync.prepareTurn(T, { hostId: MAC })).ok, true);
+  setContext({ ignores: ['node_modules', 'dist', '/.local/'] });
+  const next = await sync.prepareTurn(T2, { hostId: MAC });
+  assert.equal(next.ok ? null : next.reason, 'busy');
+  assert.equal((await sync.finishTurn(T, { hostId: MAC })).ok, true);
+  assert.equal((await sync.prepareTurn(T2, { hostId: MAC })).ok, true);
 });
 
 test('конец хода Mac: flush, lock, проверка, 0600 для .env, pause W, снимок; R остаётся на паузе', async () => {

@@ -62,7 +62,7 @@ function upload(path: string, content: string) {
 
 function uploadHandlers() {
   remote(`mkdir -p ${REMOTE_DIR}/code`);
-  for (const file of ['host-ops.ts', 'host-handlers.ts']) upload(`${REMOTE_DIR}/code/${file}`, readFileSync(join(here, file), 'utf8'));
+  for (const file of ['host-ops.ts', 'host-handlers.ts', 'project-note.ts', 'note-name.ts', 'attachments.ts']) upload(`${REMOTE_DIR}/code/${file}`, readFileSync(join(here, file), 'utf8'));
   const cli = `import { syncHostHandlers } from './host-handlers.ts';
 const [method, input] = process.argv.slice(2);
 const ctx = { experimental_paths: { dataDir: '${REMOTE_DIR}/data', tempDir: '/tmp' }, signal: new AbortController().signal };

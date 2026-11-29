@@ -132,7 +132,7 @@ export default function plugin(bb: BbPluginApi) {
     },
     check: filter => checkSteps(filter),
     observeLimit: (_config, step, event) => monitor.observe(stageOf(step), event, Date.now()),
-    sync: { prepareTurn: (t, s, progress) => fileSync.prepareTurn(t, s, progress), finishTurn: (t, s) => fileSync.finishTurn(t, s), writerOf: t => fileSync.writerOf(t), modeOf: (config, projectId) => syncModeOf(config, projectId) },
+    sync: { copyThreadAttachments: fileSync.copyThreadAttachments, worktreeOnAnchor: fileSync.worktreeOnAnchor, refreshProjectNote: fileSync.refreshProjectNote, prepareTurn: (t, s, progress) => fileSync.prepareTurn(t, s, progress), finishTurn: (t, s) => fileSync.finishTurn(t, s), writerOf: t => fileSync.writerOf(t), modeOf: (config, projectId) => syncModeOf(config, projectId) },
   });
   // Схема каскада в метке ступени — тот же движок и состояние треда, что у исполнителя.
   timeline.provideScheme(threadId => executor.scheme(threadId));

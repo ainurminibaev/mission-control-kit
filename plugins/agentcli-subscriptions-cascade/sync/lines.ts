@@ -4,6 +4,10 @@ import type { SyncResult, SyncTiming } from './orchestrator.ts';
 
 const seconds = (n: number) => n.toFixed(n < 10 ? 1 : 0).replace('.', ',');
 
+export function timingSplit({ hostMs, deliveryMs }: { hostMs?: number; deliveryMs?: number }): string {
+  return hostMs === undefined || deliveryMs === undefined ? '' : `на машине ${seconds(hostMs / 1000)} с / доставка ${seconds(deliveryMs / 1000)} с`;
+}
+
 const TITLES: Record<SyncTiming['step'], string> = {
   mount: 'папка проекта в общем пути',
   create: 'сессии Mutagen',
@@ -30,7 +34,8 @@ export function timingLines(timings: readonly SyncTiming[], label: (hostId: stri
     .filter(t => !t.ok || t.step === 'flush' || t.step === 'align' || t.step === 'create' || t.detail || t.seconds >= 0.3)
     .map(t => {
       const where = t.from && t.to ? `${label(t.from)} → ${label(t.to)}` : label(t.hostId);
-      return `${where}: ${TITLES[t.step]} ${seconds(t.seconds)} с ${t.ok ? '✓' : '✗'}${t.detail ? ` — ${t.detail}` : ''}`;
+      const split = timingSplit(t);
+      return `${where}: ${TITLES[t.step]} ${seconds(t.seconds)} с${split ? ` (${split})` : ''} ${t.ok ? '✓' : '✗'}${t.detail ? ` — ${t.detail}` : ''}`;
     });
 }
 

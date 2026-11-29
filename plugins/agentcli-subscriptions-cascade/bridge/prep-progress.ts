@@ -4,6 +4,7 @@
 // и шлёт заметку `prep` в ленту. Строка перехода обновляется на месте:
 //   «Подготовка Mac: синхронизация Tru → Mac · 2 341 / 10 520 файлов · 23 % · 0:47».
 // Чистые функции, кроме трекера (Map в памяти сервера).
+import { timingSplit } from '../sync/lines.ts';
 import { statusLabel } from '../sync/mutagen.ts';
 import type { SyncProgressEvent, SyncStepKind } from '../sync/orchestrator.ts';
 import type { RouteNote, StageLabel } from './route-contract.ts';
@@ -53,7 +54,9 @@ export function applyPrep(state: PrepState, event: SyncProgressEvent, now: numbe
   }
   const steps = state.steps.filter(s => !(s.key === key && s.state === 'running'));
   if (event.state === 'running') return { ...state, steps: [...steps, { key, label: text, ms: 0, state: 'running' as const, startedAt: now }].slice(-20) };
-  return { ...state, transfer: null, steps: [...steps, { key, label: event.detail && event.state === 'failed' ? `${text}: ${event.detail}`.slice(0, 80) : text, ms: event.ms, state: event.state, startedAt: now - event.ms }].slice(-20) };
+  const split = timingSplit(event);
+  const detail = event.state === 'failed' ? event.detail : split;
+  return { ...state, transfer: null, steps: [...steps, { key, label: detail ? `${text}: ${detail}`.slice(0, 80) : text, ms: event.ms, state: event.state, startedAt: now - event.ms }].slice(-20) };
 }
 
 export function withAttempt(state: PrepState, attempt: string | null): PrepState {

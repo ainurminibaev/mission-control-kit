@@ -8,19 +8,24 @@
 import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { ATTACHMENT_MAX_BYTES, copyAttachments } from './attachments.ts';
+import { diagnosedRpc } from './rpc-diagnostics.ts';
 import { z } from 'zod';
 import { syncIgnores } from '../config.ts';
 import type { CascadeConfig, Machine } from '../contract.ts';
 import { syncHostContract } from './contract.ts';
 import { runGc, threadFromWorkspace, type GcOptions, type GcPorts, type GcReport, type ThreadRecord, type UnitRecord } from './gc.ts';
 import { symlinkModeFor, type SyncModeExt } from './mutagen.ts';
-import { projectSlug, SyncOrchestrator, type ProjectSyncState, type SyncHostCall, type SyncMachine, type SyncProgress, type SyncProjectContext, type SyncResult, type SyncStepRef, type SyncThreadRef } from './orchestrator.ts';
+import { projectSlug, syncRpcStep, SyncOrchestrator, type ProjectSyncState, type SyncHostCall, type SyncMachine, type SyncProgress, type SyncProjectContext, type SyncResult, type SyncStepRef, type SyncThreadRef } from './orchestrator.ts';
 
 /** Тред для синхронизации: проект и рабочая папка треда на опоре (worktree), если известна. */
 export interface SyncThreadInput { threadId: string; projectId: string; workspace?: string | null }
 
 export interface SyncService {
   /** Сборка брошенных реплик единиц-worktree (gc). */
+  copyThreadAttachments(threadId: string, sourceHostId: string, targetHostId: string): Promise<string | null>;
+  refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
+  worktreeOnAnchor(root: string, anchorHostId: string): Promise<boolean>;
   gc(options: GcOptions): Promise<GcReport>;
   prepareTurn(thread: SyncThreadInput, step: SyncStepRef, progress?: SyncProgress): Promise<SyncResult>;
   finishTurn(thread: SyncThreadInput, step: SyncStepRef): Promise<SyncResult>;
@@ -122,7 +127,7 @@ export function buildContext(args: { config: CascadeConfig; projectId: string; p
     executors: config.machines.filter(m => m.enabled && !m.anchor).map(toSyncMachine),
     retired: retiredMachines(config, args.seen ?? []).map(m => ({ hostId: m.hostId, label: m.label, sharedPath: m.sharedPath, platform: m.platform, pathTranslation: m.pathTranslation ?? false })),
     mode: syncModeOf(config, projectId),
-    ignores: syncIgnores(config),
+    ignores: syncIgnores(config, projectId),
     symlinkMode: symlinkModeFor([anchor, ...config.machines.filter(m => m.enabled && !m.anchor)]),
     anchorSsh: hostId => args.ssh.get(hostId) ?? null,
     tailMs: config.policies.warmTailMinutes * 60_000,
@@ -178,10 +183,17 @@ export function threadActiveFrom(raw: unknown): boolean | null {
 
 export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ config: CascadeConfig }>): SyncService {
   const client = bb.hosts.experimental_client({ contract: syncHostContract });
-  const call: SyncHostCall = (hostId, method, input) => {
+  const hostCall = (deadline?: AbortSignal): SyncHostCall => (hostId, method, input) => {
     const timeoutMs = method === 'syncMutagen' ? Number((input as { timeoutMs?: number }).timeoutMs ?? 120_000) + 15_000 : 120_000;
-    return client.call(method, input, { hostId, signal: AbortSignal.timeout(timeoutMs) }) as never;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
+    return diagnosedRpc({
+      hostId, method, signal, step: syncRpcStep.getStore()?.step ?? method, log: line => bb.log.warn(line),
+      call: () => { signal.throwIfAborted(); return client.call(method, input, { hostId, signal }) as never; },
+    });
   };
+
+  const call = hostCall();
 
   async function anchorSsh(hostId: string): Promise<string | null> {
     const value = await bb.storage.kv.get<string>(SSH_KEY(hostId)).catch(() => undefined);
@@ -324,6 +336,28 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
   };
 
   return {
+    copyThreadAttachments: async (threadId, source, target) => {
+      if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;
+      try {
+        const machine = await bb.sdk.hosts.get({ hostId: source });
+        if (!machine.threadStorageRootPath) return 'BB не сообщил путь к хранилищу вложений на машине треда';
+        const base = machine.threadStorageRootPath.replace(/[\\/]+$/u, '');
+        const sep = base.includes('\\') ? '\\' : '/';
+        const skipped = await copyAttachments(hostCall(AbortSignal.timeout(30_000)), source, target, [base, threadId, 'Attachments'].join(sep));
+        return skipped ? `Часть вложений не перенеслась (${skipped}). Предел — ${ATTACHMENT_MAX_BYTES / (1024 * 1024)} МиБ на файл, 32 МиБ на ход` : null;
+      } catch (error) {
+        bb.log.warn(`вложения треда ${threadId} ${source} → ${target}: ${String(error)}`);
+        return 'Вложения треда недоступны на исполнителе по исходному пути. Подробности в журнале каскада';
+      }
+    },
+    refreshProjectNote: async thread => {
+      try { return await orchestrator.refreshProjectNote(await unitOf(thread)); }
+      catch (error) {
+        bb.log.warn(`заметка синхронизации ${thread.threadId}: ${String(error)}`);
+        return 'Не удалось обновить .bb-cascade-sync.md. Подробности в журнале каскада';
+      }
+    },
+    worktreeOnAnchor: async (root, anchorHostId) => (await call(anchorHostId, 'syncCheckWorktree', { root })).exists,
     gc: async options => {
       const { config } = await loadConfig();
       return runGc(gcPorts, { ...options, ignores: options.ignores ?? syncIgnores(config) });
@@ -354,7 +388,7 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
 
 const resultSchema = z.object({
   ok: z.boolean(), reason: z.string().nullable(), message: z.string().nullable(), conflicts: z.array(z.string()),
-  timings: z.array(z.object({ step: z.string(), hostId: z.string(), from: z.string().optional(), to: z.string().optional(), seconds: z.number(), ok: z.boolean(), detail: z.string().optional() })),
+  timings: z.array(z.object({ step: z.string(), hostId: z.string(), from: z.string().optional(), to: z.string().optional(), seconds: z.number(), hostMs: z.number().optional(), deliveryMs: z.number().optional(), ok: z.boolean(), detail: z.string().optional() })),
   notices: z.array(z.string()),
 });
 
