@@ -61,6 +61,26 @@ test("only published stable vX.Y.Z releases count; malformed answers are errors"
   assert.equal(parseRepository("https://example.org/acme/bb-config.git"), null);
 });
 
+test("status drops a failed button job once the journal reaches its release", async () => {
+  const s = setup({ installed: "v1.26.0" });
+  const job = { state: "failed", tag: "v1.26.0", startedAt: 1, finishedAt: 2, code: 2,
+    steps: { applied: 1, existing: 0, other: 0 }, installed: [], updated: [], attention: [], remaining: 3, error: null };
+  await s.bb.storage.kv.set("status", { job, installed: "v1.25.0" });
+  await plugin(s.bb);
+  const cli = (command: string) => s.harness.behavior.runCli([command]);
+  assert.match((await cli("status")).stdout!, /v1\.26\.0.*осталось шагов 3/);
+  s.state.local = { partial: { release: "v1.27.0", remaining: [{}] } } as Partial<LocalStatus>;
+  assert.match((await cli("check")).stdout!, /v1\.26\.0.*осталось шагов 3/);
+  s.state.local = {};
+  s.state.installed = "v1.36.0";
+  assert.doesNotMatch((await cli("check")).stdout!, /Последнее обновление кнопкой/);
+  assert.equal((await s.rpc("status")).job, null);
+  const restarted = setup({ installed: "v1.26.0" });
+  await restarted.bb.storage.kv.set("status", { job, installed: "v1.26.0" });
+  await plugin(restarted.bb);
+  assert.doesNotMatch((await restarted.harness.behavior.runCli(["status"])).stdout!, /Последнее обновление кнопкой/);
+});
+
 test("check lists missed releases, pins the target commit and installs nothing", async () => {
   const s = setup({ installed: "v0.9.0" }); await plugin(s.bb);
   const status: UpdateStatus = await s.rpc("check");
