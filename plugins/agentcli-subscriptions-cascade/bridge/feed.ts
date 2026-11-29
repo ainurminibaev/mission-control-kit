@@ -108,6 +108,15 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
       if (feed.openSwitch && feed.prepStepId !== null && note.ok) return;
       tl.emitFlush({ from: note.from, to: note.to, ms: note.ms, verify: note.ok ? 'ok' : 'mismatch', ...(note.ok || !note.detail ? {} : { mismatches: [note.detail] }) });
       return;
+    case 'attachments': {
+      if (feed.openSwitch) feed.openSwitch.step(note.label, note.ms);
+      else {
+        const row = tl.emitSwitch({ reason: 'start', from: null, to: note.stage, stepId: note.stepId });
+        row.step(note.label, note.ms);
+        row.done();
+      }
+      return;
+    }
     case 'run':
       feed.wait?.resolve('ход начался');
       feed.wait = null;

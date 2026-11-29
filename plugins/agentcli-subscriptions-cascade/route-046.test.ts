@@ -105,7 +105,7 @@ test('Д8: тред в git worktree — ход на ступени опоры, �
   assert.equal(threadInfoFrom({ thread: { id: 't', projectId: 'p' }, environment: { workspaceProvisionType: 'git-worktree' } })!.gitWorktree, true);
   assert.equal(threadInfoFrom({ thread: { id: 't', projectId: 'p' }, environment: { workspaceProvisionType: 'copy' } })!.gitWorktree, false);
   const c = cfg();
-  const guard = worktreeGuard(() => ok, c, { projectId: 'p', hostId: TRU, parentThreadId: null, providerId: 'x', gitWorktree: true });
+  const guard = worktreeGuard(() => ok, c, { gitWorktree: true });
   assert.equal(guard(MAC_GW, null).available, false);
   assert.equal(guard(MAC_GW, null).reason, GIT_WORKTREE_REASON);
   assert.equal(guard(TRU_MAX, null).available, true);

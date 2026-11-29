@@ -3,23 +3,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakePluginHost, makeHostResponse } from '@get-bb/plugin-sdk/testing';
-import plugin from './server.ts';
+import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { seedConfig } from './config.ts';
+import { providerModels } from './profiles.ts';
+import plugin, { CATALOG_KEY } from './server.ts';
 
 const NOW_ISO = new Date().toISOString();
 const inHour = new Date(Date.now() + 3_600_000).toISOString();
 
-function setup(pluginsList: () => Promise<unknown> = async () => ({ plugins: [] })) {
+const hostsFound = () => [makeHostResponse({ id: 'host_tru', name: 'Tru', status: 'connected' }), makeHostResponse({ id: 'host_mac', name: 'MacBook', status: 'connected' }), makeHostResponse({ id: 'host_ua', name: 'UA', status: 'connected' })];
+
+function setup(pluginsList: () => Promise<unknown> = async () => ({ plugins: [] }), options: {
+  hostsList?: () => Promise<ReturnType<typeof hostsFound>>;
+  truUsed?: () => number;
+  seed?: (bb: BbPluginApi) => Promise<void>;
+} = {}) {
   const fake = createFakePluginHost({
     pluginId: 'agentcli-subscriptions-cascade',
     experimental_callHostRpc: call => ({ platform: call.hostId === 'host_mac' ? 'macos' : 'linux', isRoot: call.hostId !== 'host_mac', user: 'u', sharedPathExists: false, sharedPathWritable: false, mutagenVersion: null }),
     sdk: {
       hosts: {
-        list: async () => [makeHostResponse({ id: 'host_tru', name: 'Tru', status: 'connected' }), makeHostResponse({ id: 'host_mac', name: 'MacBook', status: 'connected' }), makeHostResponse({ id: 'host_ua', name: 'UA', status: 'connected' })],
+        list: options.hostsList ?? (async () => hostsFound()),
         providerCliStatus: async () => ({ 'claude-code': { installed: true }, codex: { installed: true } }) as never,
       },
       system: {
         usageLimits: (async ({ hostId }: { hostId: string }) => hostId === 'host_tru'
-          ? { 'claude-code': { status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', usedPercent: 20, resetsAt: inHour }] }, codex: { status: 'unauthenticated' } }
+          ? { 'claude-code': { status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', usedPercent: options.truUsed?.() ?? 20, resetsAt: inHour }] }, codex: { status: 'unauthenticated' } }
           : hostId === 'host_ua'
           ? { 'claude-code': { status: 'ok', windows: [{ kind: 'five_hour', label: '5h', usedPercent: 40, resetsAt: inHour }, { kind: 'weekly', label: 'Weekly', usedPercent: 56, resetsAt: inHour }] }, codex: { status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', usedPercent: 99, resetsAt: inHour }] } }
           : { 'claude-code': { status: 'unauthenticated' }, codex: { status: 'ok', windows: [{ kind: 'five_hour', label: '5h', usedPercent: 10, resetsAt: inHour }] } }) as never,
@@ -40,8 +49,17 @@ function setup(pluginsList: () => Promise<unknown> = async () => ({ plugins: [] 
       projects: { list: async () => [] },
     },
   });
-  plugin(fake.bb);
-  return fake;
+  const registrationEvents: string[] = [];
+  let live = false;
+  const bb = { ...fake.bb, providers: { ...fake.bb.providers, register(declaration: Parameters<BbPluginApi['providers']['register']>[0]) {
+    assert.equal(live, false, 'BB 0.50.1 отклоняет повторный живой ID');
+    const registration = fake.bb.providers.register(declaration);
+    registrationEvents.push('register');
+    live = true;
+    return { dispose() { live = false; registrationEvents.push('dispose'); registration.dispose(); } };
+  } } };
+  const started = options.seed ? options.seed(bb).then(() => plugin(bb)) : plugin(bb);
+  return { ...fake, registrationEvents, started };
 }
 
 test('сервер: состояние, провайдер с каталогом, лимиты ступеней', async () => {
@@ -106,6 +124,56 @@ test('нет ни одной машины → каталог всё равно �
   assert.deepEqual(models.map(m => m.id), ['auto', 'auto-no-codex', 'auto-codex-children', 'fable-then-auto', 'fable-no-codex', 'fable-codex-children', 'only-opus-5.5', 'only-fable-5.2', 'only-codex']);
   assert.equal(models[0]!.isDefault, true);
   assert.match(models[0]!.description, /ещё не найдены/u);
+});
+
+test('обновление квоты, тарифа и описаний не пересоздаёт регистрацию', async t => {
+  let used = 20;
+  const fake = setup(undefined, { truUsed: () => used });
+  await fake.started;
+  t.after(() => fake.harness.dispose());
+  const state = async () => fake.harness.callRpc('state', { refresh: true }) as Promise<{
+    stepLimits: Record<string, { state: string }>; cells: Record<string, Record<string, { status: string }>>;
+  }>;
+  assert.equal((await state()).stepLimits['host_tru:claude-code:*']!.state, 'available');
+  const before = fake.registrationEvents.slice();
+  const advertised = fake.harness.registrations.providerRegistrations.find(p => p.id === 'subscriptions-cascade')!;
+  const options = advertised.experimental_bridgeOptions as { catalog: { id: string }[]; selectedOnlyModels: { id: string }[] };
+  assert.ok(!options.catalog.some(m => m.id === 'gpt-6.2-sol'));
+  assert.ok(options.selectedOnlyModels.some(m => m.id === 'gpt-6.2-sol'));
+  await fake.bb.storage.kv.set('exec:thread:thr_catalog', {});
+  await fake.harness.callRpc('turnModelUnavailable', {
+    threadId: 'thr_catalog', stepId: 'host_tru:claude-code:*', modelId: 'claude-opus-5-5', reason: 'requires usage credits',
+  });
+  used = 100;
+  const changed = await state();
+  assert.equal(changed.stepLimits['host_tru:claude-code:*']!.state, 'exhausted');
+  assert.equal(changed.cells['opus-5.5']!['host_tru']!.status, 'blocked');
+  assert.deepEqual(fake.registrationEvents, before);
+  assert.ok(options.catalog.some(m => m.id === 'pin:host_tru:claude-code:*:opus-5.5'));
+});
+
+test('запуск с сохранённым каталогом регистрирует профили до завершения обнаружения', async t => {
+  let unblock!: () => void;
+  const gate = new Promise<void>(resolve => { unblock = resolve; });
+  const config = seedConfig([]);
+  config.profiles[0] = { ...config.profiles[0]!, id: 'saved-profile', name: 'Сохранённый профиль' };
+  const catalog = { models: providerModels(config, []), selectedOnly: [] };
+  const fake = setup(undefined, {
+    hostsList: async () => { await gate; return hostsFound(); },
+    seed: async bb => {
+      await bb.storage.kv.set(CATALOG_KEY, catalog);
+      await bb.storage.kv.set('config:last', JSON.stringify(config));
+    },
+  });
+  t.after(async () => { unblock(); await fake.harness.dispose(); });
+  await fake.started;
+  assert.deepEqual(fake.registrationEvents, ['register']);
+  const provider = fake.harness.registrations.providerRegistrations[0]!;
+  assert.equal(provider.models?.fallback?.[0]?.id, 'saved-profile');
+  assert.equal(provider.models?.fallback?.[0]?.displayName, 'Сохранённый профиль');
+  unblock();
+  await fake.harness.callRpc('state', { refresh: true });
+  assert.ok(fake.harness.registrations.providerRegistrations[0]?.models?.fallback?.some(m => m.id === 'saved-profile'));
 });
 
 test('перезагрузка плагина: таймер прежнего экземпляра снят, устаревший handle не используется', async () => {

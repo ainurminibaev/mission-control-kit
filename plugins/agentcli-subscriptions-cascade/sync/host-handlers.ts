@@ -2,10 +2,18 @@
 //   contract: { ...hostContract, ...syncHostContract },
 //   handlers: { probe, ...syncHostHandlers },
 import type { ExperimentalHostRpcHandlers } from '@get-bb/plugin-sdk/host';
+import { attachmentList, attachmentOffsets, attachmentRead, attachmentWrite } from './attachments.ts';
+import { writeProjectNote } from './project-note.ts';
 import type { SyncHostContract } from './contract.ts';
-import { chmodFiles, ensureBindMount, inspectProjectFolder, envModes, expandHome, gitLocks, listReplicas, mutagen, prepareBeta, quarantine, quarantineFiles, removeBindMount, removeGitFiles, retireReplica, writeSnapshot } from './host-ops.ts';
+import { chmodFiles, ensureBindMount, inspectProjectFolder, envModes, expandHome, gitLocks, listReplicas, mutagen, prepareBeta, quarantine, quarantineFiles, removeBindMount, removeGitFiles, retireReplica, writeSnapshot, checkWorktree } from './host-ops.ts';
 
-export const syncHostHandlers: ExperimentalHostRpcHandlers<SyncHostContract> = {
+const handlers: ExperimentalHostRpcHandlers<SyncHostContract> = {
+  syncAttachmentList: ({ root, after }) => attachmentList(root, after),
+  syncAttachmentOffsets: ({ root, files }) => attachmentOffsets(root, files),
+  syncAttachmentRead: ({ root, file, offset, length }) => attachmentRead(root, file, offset, length),
+  syncAttachmentWrite: ({ root, file, offset, data }) => attachmentWrite(root, file, offset, data),
+  syncCheckWorktree: ({ root }) => checkWorktree(root),
+  syncProjectNote: writeProjectNote,
   syncMutagen: ({ args, timeoutMs }) => mutagen(args, timeoutMs),
   syncPrepareBeta: ({ root, key, quarantineBase }, ctx) => prepareBeta(ctx.experimental_paths.dataDir, root, key, expandHome(quarantineBase)),
   syncSnapshot: ({ root, key, ignores }, ctx) => writeSnapshot(ctx.experimental_paths.dataDir, root, key, ignores),
@@ -21,3 +29,12 @@ export const syncHostHandlers: ExperimentalHostRpcHandlers<SyncHostContract> = {
   syncReplicaList: ({ base }) => listReplicas(base),
   syncRetireReplica: (input, ctx) => retireReplica(ctx.experimental_paths.dataDir, input),
 };
+
+export const syncHostHandlers = Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [
+  name,
+  async (input: never, ctx: Parameters<typeof handler>[1]) => {
+    const started = performance.now();
+    const result = await handler(input, ctx);
+    return { ...result, hostMs: performance.now() - started };
+  },
+])) as ExperimentalHostRpcHandlers<SyncHostContract>;

@@ -123,10 +123,16 @@ export const DEFAULT_SYNC_IGNORES = [
   '.cache', 'target', '__pycache__', '.venv', 'venv', 'coverage',
 ] as const;
 
+const projectIgnore = z.string().trim().min(1).max(200).refine(value =>
+  value.replace(/^\/|\/$/gu, '').split('/').every(part => part !== '.' && part !== '..'
+    && part !== '.git' && !part.startsWith('.env') && /^[\p{L}\p{N}._ -]+$/u.test(part)),
+  'Укажите путь к папке относительно корня проекта, без шаблонов, .git и .env*');
+
 export const filesSchema = z.object({
   defaultSyncMode: syncModeSchema.default('lazy'),
   /** projectId → режим синхронизации (настройка проекта). */
   projectSyncModes: z.record(z.string(), syncModeSchema).default({}),
+  projectSyncIgnores: z.record(z.string(), z.array(projectIgnore).max(64)).default({}),
   syncEnv: z.boolean().default(true),
   ignores: z.array(z.string().min(1)).default([...DEFAULT_SYNC_IGNORES]),
   /**

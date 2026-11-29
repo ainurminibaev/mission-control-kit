@@ -14,6 +14,7 @@
 //
 // В каждый момент проект пишет одна машина: пока W открыт у одного треда,
 // ход другого треда того же проекта на другой машине получает отказ `busy`.
+import { setTimeout as wait } from 'node:timers/promises';
 import { posix } from 'node:path';
 import type { z } from 'zod';
 import type { SyncHostContract } from './contract.ts';
@@ -84,6 +85,7 @@ export interface WriterState {
   label?: string;
   /** Машина писателя выбыла, а правки ещё не вернулись: с какого момента ждём (0.3.1). */
   drainSince?: number;
+  ignoresKey?: string;
 }
 
 /** Писатели машины-писателя: тред → начало хода. */
@@ -108,7 +110,7 @@ export interface ProjectSyncState {
   /** 0.3.6: открытый тёплый хвост; null/нет — W на паузе. */
   tail?: TailState | null;
   /** 0.4.2: проверка папки проекта (предохранитель); перепроверка раз в сутки или при смене папки. */
-  inspected?: { root: string; at: number; ok: boolean; reason: string | null; rules?: number } | null;
+  inspected?: { root: string; at: number; ok: boolean; reason: string | null; rules?: number; ignoresKey?: string } | null;
 }
 
 export interface SyncStore {
@@ -126,13 +128,15 @@ export interface SyncTiming {
   from?: string;
   to?: string;
   seconds: number;
+  hostMs?: number;
+  deliveryMs?: number;
   ok: boolean;
   detail?: string;
 }
 
 /** Событие подготовки для строки ленты: шаг начался/закончился, счётчики передачи. */
 export type SyncProgressEvent =
-  | { kind: 'step'; step: SyncStepKind; hostId: string; from?: string; to?: string; state: 'running' | 'done' | 'failed'; ms: number; detail?: string }
+  | { kind: 'step'; step: SyncStepKind; hostId: string; from?: string; to?: string; state: 'running' | 'done' | 'failed'; ms: number; hostMs?: number; deliveryMs?: number; detail?: string }
   | { kind: 'transfer'; step: SyncStepKind; hostId: string; from?: string; to?: string; progress: TransferProgress };
 
 export type SyncProgress = (event: SyncProgressEvent) => void;
@@ -180,6 +184,8 @@ export interface SyncOrchestratorDeps {
    */
   threadActive?(threadId: string): Promise<boolean | null>;
 }
+
+export const syncRpcStep = new AsyncLocalStorage<{ step: SyncStepKind; calls: { hostId: string; hostMs?: number; elapsedMs: number }[] }>();
 
 class Refused extends Error {
   readonly reason: SyncRefusal;
@@ -245,23 +251,19 @@ export class SyncOrchestrator {
    */
   private async watching<T>(step: SyncStepKind, host: string, unit: string, session: string, route: { from: string; to: string } | undefined, fn: () => Promise<T>): Promise<T> {
     if (!this.progressStore.getStore()) return fn();
-    let stopped = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const poll = async () => {
-      while (!stopped) {
-        await this.sleepReal(this.deps.progressPollMs ?? 2_000);
-        if (stopped) break;
+      while (!signal.aborted) {
+        await wait(this.deps.progressPollMs ?? 2_000, undefined, { signal, ref: false });
         const state = await this.sessions(host, unit).then(m => m.get(session)).catch(() => undefined);
         const progress = transferProgress(state);
-        if (progress && !stopped) this.emit({ kind: 'transfer', step, hostId: host, ...route, progress });
+        if (progress && !signal.aborted) this.emit({ kind: 'transfer', step, hostId: host, ...route, progress });
       }
     };
-    const poller = poll();
-    try { return await fn(); } finally { stopped = true; await poller.catch(() => undefined); }
-  }
-
-  /** Пауза опроса прогресса: настоящий таймер (тестовый sleep сдвигает часы). */
-  private sleepReal(ms: number): Promise<void> {
-    return new Promise(resolve => { const t = setTimeout(resolve, ms); (t as { unref?: () => void }).unref?.(); });
+    // Опрос не входит в замер и не задерживает завершение flush.
+    void syncRpcStep.exit(poll).catch(() => undefined);
+    try { return await fn(); } finally { controller.abort(); }
   }
 
   /** Привести сессии проекта к режиму (после смены настройки). Писателя не трогает. */
@@ -296,7 +298,7 @@ export class SyncOrchestrator {
       for (const machine of ctx.executors) {
         await this.mutagenOk(machine.hostId, ['sync', 'terminate', '--label-selector', projectSelector(projectId)], 60_000).catch(error => errors.push(`${machine.label}: ${error instanceof Error ? error.message : String(error)}`));
       }
-      if (options.removeMount) await this.deps.call(ctx.anchor.hostId, 'syncRemoveBindMount', { target: projectRoot(ctx.anchor, ctx.slug) });
+      if (options.removeMount) await this.hostCall(ctx.anchor.hostId, 'syncRemoveBindMount', { target: projectRoot(ctx.anchor, ctx.slug) });
       await this.deps.store.set(projectId, emptyState());
       if (errors.length) throw new Refused('error', `сессии сняты не везде: ${errors.join('; ')}${options.removeMount ? ' (bind mount снят)' : ''}`);
       return { cwd: projectRoot(ctx.anchor, ctx.slug), env: {} };
@@ -309,6 +311,23 @@ export class SyncOrchestrator {
   }
 
   // ---- Шаги ----
+
+  refreshProjectNote(thread: SyncThreadRef): Promise<string | null> {
+    return this.exclusive(thread.projectId, async () => {
+      const ctx = await this.deps.context(thread.projectId);
+      const state = await this.load(thread.projectId);
+      if (!(await this.guardFolder(ctx, state, [])).ok) return null;
+      const notices: string[] = [];
+      await this.writeNote(ctx, ctx.anchor.hostId, ctx.anchorRealPath, notices);
+      return notices[0] ?? null;
+    });
+  }
+
+  private async writeNote(ctx: SyncProjectContext, hostId: string, root: string, notices: string[]) {
+    await this.hostCall(hostId, 'syncProjectNote', {
+      root, anchor: ctx.anchor.label, mode: ctx.mode, ignores: ctx.ignores, updateGitignore: hostId === ctx.anchor.hostId,
+    }).catch(() => { notices.push(`${this.label(ctx, hostId)}: не удалось обновить .bb-cascade-sync.md. Подробности в журнале каскада`); });
+  }
 
   private async doPrepare(thread: SyncThreadRef, step: SyncStepRef, timings: SyncTiming[], notices: string[]) {
     const ctx = await this.deps.context(thread.projectId);
@@ -336,6 +355,8 @@ export class SyncOrchestrator {
       throw new Refused('unsafe', `${guard.reason}: на другие машины не синхронизируется`);
     }
 
+    await this.writeNote(ctx, anchor, ctx.anchorRealPath, notices);
+
     // 0.3.6: тёплый хвост. Та же машина, срок не вышел, писателя нет — быстрый путь
     // (flush W + проверка). Другая машина-исполнитель или срок вышел — сначала обычное
     // закрытие хвоста (flush до опоры, пауза W, снимок). Ход на опоре хвосту не мешает:
@@ -344,7 +365,7 @@ export class SyncOrchestrator {
       const tail = state.tail;
       if (tail.hostId === host && now < tail.until && ctx.mode === 'lazy') {
         const fast = await this.tailFastPath(ctx, state, thread, tail, timings, notices);
-        if (fast) return fast;
+        if (fast) { await this.writeNote(ctx, host, fast.cwd, notices); return fast; }
       }
       if (state.tail && (host !== anchor || now >= tail.until)) await this.closeTail(ctx, state, timings, notices);
     }
@@ -367,15 +388,22 @@ export class SyncOrchestrator {
       }
       const liveOthers = Object.keys(others);
       liveWriters = others;
-      if (liveOthers.length > 0 && writer.hostId === host) {
+      const sameIgnores = writer.ignoresKey !== undefined
+        ? writer.ignoresKey === JSON.stringify(ctx.ignores)
+        : !ctx.ignores.some(pattern => pattern.startsWith('/') && pattern.endsWith('/'));
+      if (sameIgnores && liveOthers.length > 0 && writer.hostId === host) {
         // Та же машина, та же реплика: ещё один писатель, как два треда одной папки в штатном BB.
-        return this.joinWriter(ctx, state, thread, writer, others, timings, notices);
+        const joined = await this.joinWriter(ctx, state, thread, writer, others, timings, notices);
+        await this.writeNote(ctx, host, joined.cwd, notices);
+        return joined;
       }
       // 0.3.6: свой незакрытый ход на той же машине (finishTurn не дошёл) в ленивом режиме с
       // тёплым хвостом — W ещё работает: тот же быстрый путь (flush W), без полного цикла.
-      if (liveOthers.length === 0 && writer.hostId === host && host !== anchor && ctx.mode === 'lazy' && (ctx.tailMs ?? 0) > 0
+      if (sameIgnores && liveOthers.length === 0 && writer.hostId === host && host !== anchor && ctx.mode === 'lazy' && (ctx.tailMs ?? 0) > 0
         && writer.threadId === thread.threadId && !this.writerMachine(ctx, writer).retired) {
-        return this.joinWriter(ctx, state, thread, writer, {}, timings, notices);
+        const joined = await this.joinWriter(ctx, state, thread, writer, {}, timings, notices);
+        await this.writeNote(ctx, host, joined.cwd, notices);
+        return joined;
       }
       if (liveOthers.length > 0 && host !== anchor) {
         throw new Refused('busy', `Рабочую папку сейчас пишет другой тред (${liveOthers.join(', ')}) на ${this.label(ctx, writer.hostId)}`);
@@ -432,12 +460,12 @@ export class SyncOrchestrator {
 
     // Карантин опоздавших записей M: только «Ленивый» (в «Тёплом» R работает между ходами).
     if (ctx.mode === 'lazy' && !created.beta) {
-      const q = await this.timed(timings, 'quarantine', host, () => this.deps.call(host, 'syncQuarantine', { root, key: this.snapshotKey(ctx, machine), ignores: ctx.ignores, quarantineBase: this.quarantineBase(ctx) }),
+      const q = await this.timed(timings, 'quarantine', host, () => this.hostCall(host, 'syncQuarantine', { root, key: this.snapshotKey(ctx, machine), ignores: ctx.ignores, quarantineBase: this.quarantineBase(ctx) }),
         out => (out.changed || out.deleted ? `отложено ${out.changed} изм., ${out.deleted} удал.` : undefined));
       if (q.dir) notices.push(`Отложено файлов ${machine.label}: ${q.changed} изменённых, ${q.deleted} удалённых — ${q.dir}`);
     }
 
-    const env = await this.timed(timings, 'env-read', anchor, () => this.deps.call(anchor, 'syncEnvModes', { root: anchorRoot, ignores: ctx.ignores }));
+    const env = await this.timed(timings, 'env-read', anchor, () => this.hostCall(anchor, 'syncEnvModes', { root: anchorRoot, ignores: ctx.ignores }));
     const env600 = env.files.filter(f => (f.mode & 0o777) === 0o600).map(f => f.path);
 
     // Выравнивание по опоре через реплику R.
@@ -461,8 +489,9 @@ export class SyncOrchestrator {
     }
     pushWarnings(notices, `${ctx.anchor.label} → ${machine.label}`, health.warnings);
 
-    state.writer = { hostId: host, threadId: thread.threadId, since: now, env600, threads: { [thread.threadId]: now }, root, label: machine.label };
+    state.writer = { hostId: host, threadId: thread.threadId, since: now, env600, threads: { [thread.threadId]: now }, root, label: machine.label, ignoresKey: JSON.stringify(ctx.ignores) };
     await this.deps.store.set(thread.projectId, state);
+    await this.writeNote(ctx, host, root, notices);
     return { cwd: root, env: {} };
   }
 
@@ -517,14 +546,14 @@ export class SyncOrchestrator {
     if (!same || sessions.get(w)?.paused) return null;
     const anchorRoot = projectRoot(ctx.anchor, ctx.slug);
     const [env] = await Promise.all([
-      this.timed(timings, 'env-read', ctx.anchor.hostId, () => this.deps.call(ctx.anchor.hostId, 'syncEnvModes', { root: anchorRoot, ignores: ctx.ignores })),
+      this.timed(timings, 'env-read', ctx.anchor.hostId, () => this.hostCall(ctx.anchor.hostId, 'syncEnvModes', { root: anchorRoot, ignores: ctx.ignores })),
       this.timed(timings, 'flush', host, () => this.mutagenOk(host, sessionArgs('flush', w), 180_000), undefined, { from: ctx.anchor.hostId, to: host }),
     ]);
     const health = await this.timed(timings, 'health', host, () => this.health(host, ctx.projectId, w), h => (h.ok ? undefined : h.reasons.join('; ')));
     if (!health.ok) throw new Refused(health.conflicts.length ? 'conflict' : 'error', `${machine.label}: синхронизация не готова — ${health.reasons.join('; ')}`, health.conflicts);
     pushWarnings(notices, `${ctx.anchor.label} → ${machine.label}`, health.warnings);
     const now = this.now();
-    state.writer = { hostId: host, threadId: thread.threadId, since: now, env600: env.files.filter(f => (f.mode & 0o777) === 0o600).map(f => f.path), threads: { [thread.threadId]: now }, root: tail.root, label: machine.label };
+    state.writer = { hostId: host, threadId: thread.threadId, since: now, env600: env.files.filter(f => (f.mode & 0o777) === 0o600).map(f => f.path), threads: { [thread.threadId]: now }, root: tail.root, label: machine.label, ignoresKey: JSON.stringify(ctx.ignores) };
     state.tail = null;
     await this.deps.store.set(ctx.projectId, state);
     return { cwd: tail.root, env: {} };
@@ -542,7 +571,7 @@ export class SyncOrchestrator {
         pushWarnings(notices, `${machine.label} → ${ctx.anchor.label}`, health.warnings);
         if (!health.ok) throw new Refused(health.conflicts.length ? 'conflict' : 'error', `${machine.label} → ${ctx.anchor.label}: хвост не закрыт — ${health.reasons.join('; ')}`, health.conflicts);
         await this.mutagenOk(tail.hostId, sessionArgs('pause', w), 60_000);
-        await this.deps.call(tail.hostId, 'syncSnapshot', { root: tail.root, key: this.snapshotKey(ctx, machine), ignores: ctx.ignores });
+        await this.hostCall(tail.hostId, 'syncSnapshot', { root: tail.root, key: this.snapshotKey(ctx, machine), ignores: ctx.ignores });
       }, undefined, { from: tail.hostId, to: ctx.anchor.hostId });
     } catch (error) {
       // Конфликт — ход не передаётся (как у обычного конца хода); машина недоступна — хвост
@@ -632,12 +661,13 @@ export class SyncOrchestrator {
   private async guardFolder(ctx: SyncProjectContext, state: ProjectSyncState, timings: SyncTiming[]): Promise<{ ok: boolean; reason: string | null }> {
     const root = ctx.anchorRealPath;
     const cached = state.inspected;
+    const ignoresKey = JSON.stringify(ctx.ignores);
     // 0.4.3: вердикт пересчитывается при смене правил проверки (FOLDER_RULES), а не только раз в сутки.
-    if (cached && cached.root === root && cached.rules === FOLDER_RULES && this.now() - cached.at < 24 * 3_600_000) return cached;
+    if (cached && cached.root === root && cached.rules === FOLDER_RULES && cached.ignoresKey === ignoresKey && this.now() - cached.at < 24 * 3_600_000) return cached;
     const limits = this.deps.syncLimits ?? { maxFiles: 200_000, maxBytes: 2e9 };
-    const out = await this.timed(timings, 'inspect', ctx.anchor.hostId, () => this.deps.call(ctx.anchor.hostId, 'syncInspect', { root, ignores: ctx.ignores, ...limits }),
+    const out = await this.timed(timings, 'inspect', ctx.anchor.hostId, () => this.hostCall(ctx.anchor.hostId, 'syncInspect', { root, ignores: ctx.ignores, ...limits }),
       r => (r.ok ? `${r.files} файлов` : r.reason ?? undefined));
-    state.inspected = { root, at: this.now(), ok: out.ok, reason: out.reason, rules: FOLDER_RULES };
+    state.inspected = { root, at: this.now(), ok: out.ok, reason: out.reason, rules: FOLDER_RULES, ignoresKey };
     await this.deps.store.set(ctx.projectId, state);
     return state.inspected;
   }
@@ -684,16 +714,16 @@ export class SyncOrchestrator {
     await this.timed(timings, 'flush', host, flush, undefined, { from: host, to: anchor });
 
     // Застрявшие lock-файлы git на исполнителе.
-    let locks = await this.deps.call(host, 'syncGitLocks', { root });
+    let locks = await this.hostCall(host, 'syncGitLocks', { root });
     if (locks.locks.length) {
       const started = this.now();
       while (locks.gitRunning && this.now() - started < (this.deps.gitWaitMs ?? 10_000)) {
         await this.sleep(1_000);
-        locks = await this.deps.call(host, 'syncGitLocks', { root });
+        locks = await this.hostCall(host, 'syncGitLocks', { root });
       }
       if (locks.locks.length && locks.gitRunning) throw new Refused('git-busy', `${machine.label}: git ещё работает (${locks.locks.join(', ')}) — ход не передаётся`);
       if (locks.locks.length) {
-        const removed = await this.timed(timings, 'locks', host, () => this.deps.call(host, 'syncRemoveGitFiles', { root, paths: locks.locks }), out => `снято: ${out.removed.join(', ')}`);
+        const removed = await this.timed(timings, 'locks', host, () => this.hostCall(host, 'syncRemoveGitFiles', { root, paths: locks.locks }), out => `снято: ${out.removed.join(', ')}`);
         if (removed.removed.length) notices.push(`${machine.label}: снят застрявший ${removed.removed.join(', ')}`);
         await flush();
       }
@@ -705,7 +735,7 @@ export class SyncOrchestrator {
       if (session && evaluateHealth({ ...session, conflicts: [] }).ok) {
         // Читатель на опоре обновил stat-кэш индекса: побеждает пишущая сторона.
         await this.timed(timings, 'resolve-index', anchor, async () => {
-          await this.deps.call(anchor, 'syncRemoveGitFiles', { root: anchorRoot, paths: ['.git/index'] });
+          await this.hostCall(anchor, 'syncRemoveGitFiles', { root: anchorRoot, paths: ['.git/index'] });
           await flush();
         }, undefined, { from: host, to: anchor });
         health = await this.health(host, ctx.projectId, w);
@@ -720,7 +750,7 @@ export class SyncOrchestrator {
     }
 
     if (writer.env600.length) {
-      await this.timed(timings, 'env-restore', anchor, () => this.deps.call(anchor, 'syncChmod', { root: anchorRoot, paths: writer.env600, mode: 0o600 }),
+      await this.timed(timings, 'env-restore', anchor, () => this.hostCall(anchor, 'syncChmod', { root: anchorRoot, paths: writer.env600, mode: 0o600 }),
         out => (out.changed.length ? `0600: ${out.changed.join(', ')}` : undefined));
     }
     if (tail) {
@@ -733,7 +763,7 @@ export class SyncOrchestrator {
       return;
     }
     await this.timed(timings, 'pause', host, () => this.mutagenOk(host, sessionArgs('pause', w), 60_000));
-    await this.timed(timings, 'snapshot', host, () => this.deps.call(host, 'syncSnapshot', { root, key: this.snapshotKey(ctx, machine), ignores: ctx.ignores }), out => `${out.entries} записей`);
+    await this.timed(timings, 'snapshot', host, () => this.hostCall(host, 'syncSnapshot', { root, key: this.snapshotKey(ctx, machine), ignores: ctx.ignores }), out => `${out.entries} записей`);
     if (ctx.mode === 'warm') await this.timed(timings, 'warm', host, () => this.mutagenOk(host, sessionArgs('resume', sessionName(ctx.projectId, host, 'r')), 120_000));
 
     state.writer = null;
@@ -760,7 +790,7 @@ export class SyncOrchestrator {
     await this.timed(timings, 'create', host, async () => {
       // Обе сессии пересоздаются — корень исполнителя готовится заново (снимка нет — чужое в карантин).
       if (missing.length === 2) {
-        const prepared = await this.deps.call(host, 'syncPrepareBeta', { root, key: this.snapshotKey(ctx, machine), quarantineBase: this.quarantineBase(ctx) });
+        const prepared = await this.hostCall(host, 'syncPrepareBeta', { root, key: this.snapshotKey(ctx, machine), quarantineBase: this.quarantineBase(ctx) });
         beta = prepared.created;
         if (prepared.movedTo) notices.push(`${machine.label}: прежнее содержимое ${root} перенесено в ${prepared.movedTo}`);
       }
@@ -773,7 +803,7 @@ export class SyncOrchestrator {
   private async ensureMount(ctx: SyncProjectContext, timings: SyncTiming[], tolerate: boolean): Promise<string> {
     const target = projectRoot(ctx.anchor, ctx.slug);
     try {
-      await this.timed(timings, 'mount', ctx.anchor.hostId, () => this.deps.call(ctx.anchor.hostId, 'syncEnsureBindMount', { source: ctx.anchorRealPath, target }), out => out.status);
+      await this.timed(timings, 'mount', ctx.anchor.hostId, () => this.hostCall(ctx.anchor.hostId, 'syncEnsureBindMount', { source: ctx.anchorRealPath, target }), out => out.status);
       return target;
     } catch (error) {
       if (tolerate) return ctx.anchorRealPath;
@@ -796,7 +826,7 @@ export class SyncOrchestrator {
     const session = (await this.sessions(machine.hostId, ctx.projectId)).get(w);
     if (!session || !evaluateHealth({ ...session, conflicts: session.conflicts.filter(c => !files.includes(c)) }).ok) return health;
     const out = await this.timed(timings, 'resolve-conflict', machine.hostId,
-      () => this.deps.call(machine.hostId, 'syncQuarantineFiles', { root, paths: files, quarantineBase: this.quarantineBase(ctx) }),
+      () => this.hostCall(machine.hostId, 'syncQuarantineFiles', { root, paths: files, quarantineBase: this.quarantineBase(ctx) }),
       o => (o.moved.length ? `в карантин: ${o.moved.join(', ')}` : undefined), { from: machine.hostId, to: ctx.anchor.hostId });
     await flush();
     const after = await this.health(machine.hostId, ctx.projectId, w);
@@ -822,8 +852,15 @@ export class SyncOrchestrator {
   }
 
   private async mutagenOk(hostId: string, args: string[], timeoutMs: number) {
-    const out = await this.deps.call(hostId, 'syncMutagen', { args, timeoutMs });
+    const out = await this.hostCall(hostId, 'syncMutagen', { args, timeoutMs });
     if (out.exitCode !== 0) throw new Refused('error', `mutagen ${args.slice(0, 2).join(' ')}: ${(out.stderr || out.stdout).trim().split('\n').slice(-2).join(' ').slice(0, 300) || `код ${out.exitCode}`}`);
+    return out;
+  }
+
+  private async hostCall<M extends Method>(hostId: string, method: M, input: SyncInput<M>): Promise<SyncOutput<M>> {
+    const started = performance.now();
+    const out = await this.deps.call(hostId, method, input);
+    syncRpcStep.getStore()?.calls.push({ hostId, hostMs: out.hostMs, elapsedMs: performance.now() - started });
     return out;
   }
 
@@ -831,10 +868,16 @@ export class SyncOrchestrator {
     const t0 = performance.now();
     this.emit({ kind: 'step', step, hostId, ...route, state: 'running', ms: 0 });
     try {
-      const value = await fn();
+      const scope: NonNullable<ReturnType<typeof syncRpcStep.getStore>> = { step, calls: [] };
+      const value = await syncRpcStep.run(scope, fn);
       const ms = performance.now() - t0;
-      timings.push({ step, hostId, ...route, seconds: round(ms / 1000), ok: true, ...(detail?.(value) ? { detail: detail(value) } : {}) });
-      this.emit({ kind: 'step', step, hostId, ...route, state: 'done', ms: Math.round(ms) });
+      const measured = scope.calls.length > 0 && scope.calls.every(c => c.hostId === hostId && c.hostMs !== undefined);
+      const split = measured ? {
+        hostMs: Math.round(scope.calls.reduce((sum, c) => sum + c.hostMs!, 0)),
+        deliveryMs: Math.round(scope.calls.reduce((sum, c) => sum + Math.max(0, c.elapsedMs - c.hostMs!), 0)),
+      } : {};
+      timings.push({ step, hostId, ...route, ...split, seconds: round(ms / 1000), ok: true, ...(detail?.(value) ? { detail: detail(value) } : {}) });
+      this.emit({ kind: 'step', step, hostId, ...route, ...split, state: 'done', ms: Math.round(ms) });
       return value;
     } catch (error) {
       const ms = performance.now() - t0;

@@ -59,6 +59,7 @@ export class FakeMutagen {
       if (this.failCommand && args.includes(this.failCommand)) return out({ exitCode: 1, stdout: '', stderr: `fake ${this.failCommand} failed`, seconds: 0, binary: 'mutagen' });
       return out(await this.mutagen(hostId, args));
     }
+    if (method === 'syncProjectNote') return out({ changed: false });
     if (method === 'syncInspect') { this.inspectCalls += 1; return out(this.inspection); }
     this.log.push(`${hostId}: ${method}${method === 'syncRemoveGitFiles' || method === 'syncChmod' ? ` ${(i.paths as string[]).join(',')}` : ''}`);
     switch (method) {

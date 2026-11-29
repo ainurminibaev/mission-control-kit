@@ -398,13 +398,14 @@ test('обёртка: model/list без каталога от сервера —
   const { bridge, out } = wrapperFixture({ missing: true });
   bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'model/list', params: { cwd: '/' } }));
   bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'model/list', params: { providerOptions: { catalog: [] } } }));
-  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'model/list', params: { providerOptions: { catalog: [{ id: 'mine', displayName: 'Мой' }] } } }));
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'model/list', params: { providerOptions: { catalog: [{ id: 'mine', displayName: 'Мой' }], selectedOnlyModels: [{ model: 'gpt-6.2-sol' }] } } }));
   await bridge.close();
   const models = (id: number) => ((out.find(m => m.id === id)!.result as { models: { id: string; isDefault?: boolean }[] }).models);
   assert.deepEqual(models(7).map(m => m.id), ['auto', 'auto-no-codex', 'auto-codex-children', 'fable-then-auto', 'fable-no-codex', 'fable-codex-children', 'only-opus-5.5', 'only-fable-5.2', 'only-codex']);
   assert.equal(models(7)[0]!.isDefault, true);
-  assert.deepEqual(models(8).map(m => m.id), models(7).map(m => m.id), 'пустой каталог — тоже статический');
+  assert.deepEqual(models(8), [], 'явно пустой каталог не подменяется профилями по умолчанию');
   assert.deepEqual(models(9).map(m => m.id), ['mine'], 'каталог сервера главнее');
+  assert.deepEqual(out.find(m => m.id === 9)!.result, { models: [{ id: 'mine', displayName: 'Мой' }], selectedOnlyModels: [{ model: 'gpt-6.2-sol' }] });
 });
 
 test('маршрут: чужая машина без общего пути — понятный отказ, а не запуск в несуществующей папке', async () => {
@@ -474,10 +475,10 @@ test('маршрут: рабочую папку пишет другой живо
     return { routes, seen };
   };
   const freed = make(3);
-  const ran = await freed.routes.routeTurn({ ...turn, cwd: '/data/worktrees/thr_1-1/proj' });
+  const ran = await freed.routes.routeTurn({ ...turn, cwd: '/data/isolated-copy/proj' });
   assert.equal(ran.action, 'run');
   assert.ok(ran.action === 'run' && ran.notes.some(n => n.kind === 'wait' && /Ждал освобождения рабочей папки 30 с/u.test(n.note ?? '')));
-  assert.deepEqual((freed.seen[0] as { workspace: string }).workspace, '/data/worktrees/thr_1-1/proj', 'мост на опоре — его cwd и есть рабочая папка');
+  assert.deepEqual((freed.seen[0] as { workspace: string }).workspace, '/data/isolated-copy/proj', 'мост на опоре — его cwd и есть рабочая папка');
   const stuck = make(100);
   const refused = await stuck.routes.routeTurn(turn);
   assert.equal(refused.action, 'refuse');
@@ -499,7 +500,7 @@ test('окружение треда: hostId из include=environment (рядом
   assert.equal(none?.hostId, null, 'без окружения hostId не выдумывается');
 });
 
-test('тред в worktree на опоре: единица синхронизации — его cwd; машина треда неизвестна — отказ, основная папка не трогается', async () => {
+test('тред в отдельной копии на опоре: единица синхронизации — его cwd; машина треда неизвестна — отказ, основная папка не трогается', async () => {
   const seen: { workspace?: string | null }[] = [];
   const make = (info: { hostId: string | null; isolatedWorkspace?: boolean | null }) => createRouteService({
     loadConfig: async () => cfg(), accounts: () => ACCOUNTS, health: () => stepId => stepId === TRU_MAX ? exhausted(null) : ok,
@@ -509,7 +510,7 @@ test('тред в worktree на опоре: единица синхрониза�
     sync: { prepareTurn: async t => { seen.push(t); return { ok: true, cwd: '/opt/bbfs/proj-w1a2b3c4d', env: {}, timings: [], notices: [] }; }, finishTurn: async () => ({ ok: true, cwd: '/x', env: {}, timings: [], notices: [] }) },
     now: () => Date.parse('2026-11-27T12:00:00Z'),
   });
-  const worktree = '/data/worktrees/thr_1-1/proj';
+  const worktree = '/data/isolated-copy/proj';
   const out = await make({ hostId: TRU, isolatedWorkspace: true }).routeTurn({ ...turn, cwd: worktree });
   assert.equal(out.action === 'run' && out.cwd, '/opt/bbfs/proj-w1a2b3c4d');
   assert.equal(seen[0]!.workspace, worktree, 'единица — cwd треда');

@@ -1,3 +1,5 @@
+import { threadFromWorkspace } from './workspace.ts';
+export { threadFromWorkspace };
 // Сборка брошенных реплик (gc): единица синхронизации отдельного worktree треда
 // (`<проект>~w<хеш>`, папка `/opt/bbfs/<проект>-w<хеш>` на исполнителях) живёт,
 // пока жив хоть один её тред. Тред архивирован или удалён — сессии Mutagen
@@ -12,11 +14,6 @@ import { machineSchema } from '../contract.ts';
 
 export interface UnitRecord { unitId: string; projectId: string; workspace: string; threads?: string[] }
 export interface ThreadRecord { threadId: string; projectId: string; workspace: string | null }
-
-/** Тред из пути worktree BB: `…/worktrees/<thr_id>-<n>/<repo>`. */
-export function threadFromWorkspace(workspace: string): string | null {
-  return /\/worktrees\/(thr_[a-z0-9]+)-\d+(?:\/|$)/u.exec(workspace)?.[1] ?? null;
-}
 
 /** Владельцы единицы: записанные при ходе, по состоянию тредов и по пути worktree. */
 export function unitOwners(unit: UnitRecord, threads: readonly ThreadRecord[], projectDefault: (projectId: string) => string | null): Set<string> {

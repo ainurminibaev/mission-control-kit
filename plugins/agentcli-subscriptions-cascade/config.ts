@@ -1,3 +1,4 @@
+import { SYNC_NOTE } from './sync/note-name.ts';
 // Умолчания и нормализация конфигурации. Чистые функции, без SDK.
 import type { Stage } from './adapter.ts';
 import { builtinProfile, defaultProfiles, migrateBuiltinProfile, ONLY_CODEX_ID } from './profiles.ts';
@@ -136,8 +137,9 @@ export function syncModeFor(config: CascadeConfig, projectId: string) {
 }
 
 /** Исключения Mutagen: `.env` убирается из синхронизации, только если владелец выключил её. */
-export function syncIgnores(config: CascadeConfig): string[] {
-  const list = [...config.files.ignores];
+export function syncIgnores(config: CascadeConfig, projectId?: string): string[] {
+  const project = projectId === undefined ? [] : (config.files.projectSyncIgnores?.[projectId] ?? []);
+  const list = [...config.files.ignores, `/${SYNC_NOTE}`, ...project.map(path => `/${path.replace(/^\/|\/$/gu, '')}/`)];
   if (!config.files.syncEnv) list.push('.env', '.env.*');
   return [...new Set(list)];
 }

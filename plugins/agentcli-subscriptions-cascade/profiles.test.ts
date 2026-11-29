@@ -29,13 +29,19 @@ test('список моделей провайдера = включённые п
   assert.deepEqual(models.map(m => m.isDefault), [true, false, false, false, false, false, false, false, false]);
   assert.ok(models.every(m => m.description.includes('Старт: ')));
   assert.deepEqual(providerModels(c, ACCOUNTS).slice(0, models.length).map(m => m.id), models.map(m => m.id), 'профили — первыми');
-  // «Авто» выключено — по умолчанию следующий профиль; профиль без ступеней не показывается.
+  // «Авто» выключено — по умолчанию следующий профиль; профиль без ступеней остаётся в меню.
   c.profiles = c.profiles.map(p => p.id === 'auto' ? { ...p, enabled: false } : p);
   c.models = c.models.map(r => r.key === 'fable-5.2' ? { ...r, cells: Object.fromEntries(c.machines.map(m => [m.hostId, { modelId: null, source: 'none' as const }])) } : r);
   const after = providerModels(c, ACCOUNTS);
   assert.equal(after[0]!.id, 'auto-no-codex');
   assert.equal(after[0]!.isDefault, true);
-  assert.ok(!after.some(m => m.id === 'only-fable-5.2'), '«Только Fable» без ассоциаций не показывается');
+  assert.match(after.find(m => m.id === 'only-fable-5.2')!.description, /Нет ступеней/u);
+  const blocked = providerModels(c, ACCOUNTS, () => true);
+  assert.deepEqual(blocked.map(m => m.id), after.map(m => m.id));
+  assert.match(blocked.find(m => m.id === 'only-opus-5.5')!.description, /недоступны/u);
+  c.profiles = c.profiles.map(p => ({ ...p, hidden: true }));
+  c.steps = [];
+  assert.deepEqual(providerModels(c, []), [], 'скрытые профили не появляются при пустом плане');
 });
 
 test('умолчания только для конфигурации без профилей; пустой список владельца сохраняется', () => {

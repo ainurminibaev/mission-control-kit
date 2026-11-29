@@ -28,7 +28,7 @@ export function changedPolicies(config: CascadeConfig): PolicyKey[] {
 export function filesChanged(config: CascadeConfig): boolean {
   const f = config.files;
   return f.defaultSyncMode !== DEFAULT_FILES.defaultSyncMode || f.syncEnv !== DEFAULT_FILES.syncEnv
-    || f.ignores.join(',') !== DEFAULT_FILES.ignores.join(',') || Object.keys(f.projectSyncModes).length > 0;
+    || f.ignores.join(',') !== DEFAULT_FILES.ignores.join(',') || Object.keys(f.projectSyncModes).length > 0 || Object.values(f.projectSyncIgnores).some(paths => paths.length > 0);
 }
 
 /** Машина готова: на связи и все шаги мастера пройдены или пропущены. */

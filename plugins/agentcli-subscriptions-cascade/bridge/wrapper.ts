@@ -28,7 +28,7 @@ import { LAUNCHER_ENV } from '../launcher/main.ts';
 import { historyHint } from './context-brief.ts';
 import { CodexOwners, installChildRecorder } from './codex-owner.ts';
 import type { ConfirmPrompt, NativeSessions, RouteNote } from './route-contract.ts';
-import { catalogFrom } from './static-catalog.ts';
+import { catalogFrom, selectedOnlyFrom } from './static-catalog.ts';
 import { isContinuation, NO_CONTEXT_BLOCK } from './handoff.ts';
 import {
   loadNativeBridge, NativeLoadError, nativeLoadHint, NATIVE_BRIDGES,
@@ -732,7 +732,8 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       return;
     }
     if (method === 'model/list') {
-      reply(id, { models: catalogFrom(rec(message.params).providerOptions), selectedOnlyModels: [] });
+      const options = rec(message.params).providerOptions;
+      reply(id, { models: catalogFrom(options), selectedOnlyModels: selectedOnlyFrom(options) });
       return;
     }
     if (method === 'initialized' && id === undefined) {
