@@ -214,6 +214,8 @@ export const answerConfirmationOutputSchema = z.object({
   next: z.enum(['continue', 'refuse']),
   message: z.string().default(''),
   retryable: z.boolean().default(false),
+  /** 0.4.8: отказ в форме лимита/перегрузки — штатный автоповтор BB, а не ошибка (код 75). */
+  retryAs: z.enum(['limit', 'overload']).optional(),
   notes: z.array(routeNoteSchema).default([]),
 });
 export type AnswerConfirmationOutput = z.infer<typeof answerConfirmationOutputSchema>;

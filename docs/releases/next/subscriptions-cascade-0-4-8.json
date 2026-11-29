@@ -1,6 +1,6 @@
 {
   "id": "subscriptions-cascade-0-4-8",
-  "title": "Каскад подписок 0.4.8 — Codex снова узнаёт свой тред при нескольких одновременных тредах",
+  "title": "Каскад подписок 0.4.8 — Codex узнаёт свой тред, «Ждать прежнюю» без ошибки кода 75",
   "component": "agentcli-subscriptions-cascade",
   "where": "server",
   "kind": "command",

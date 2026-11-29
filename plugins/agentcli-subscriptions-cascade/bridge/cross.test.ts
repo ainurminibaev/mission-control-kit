@@ -134,6 +134,7 @@ test('карточка: «Пропустить» — следующая ступ
   const wait = await fx.routes.answerConfirmation({ threadId: 'thr_1', stepId: MAC_CODEX, turnKey: 'k2', action: 'wait', threadUntil: TRU_RESET });
   assert.equal(wait.next, 'refuse');
   assert.equal(wait.retryable, true);
+  assert.equal(wait.retryAs, 'limit', '0.4.8: «Ждать прежнюю» — штатный автоповтор, а не код 75');
   assert.ok(wait.notes.some(n => n.kind === 'wait' && n.until === TRU_RESET));
   const cancel = await fx.routes.answerConfirmation({ threadId: 'thr_1', stepId: MAC_CODEX, turnKey: 'k2', action: 'cancel' });
   assert.ok(cancel.next === 'refuse' && !cancel.retryable && /отменён/u.test(cancel.message));
@@ -211,7 +212,7 @@ function confirmPorts(script: RouteTurnOutput[], answers: BridgeAnswer[]) {
     ask: async (p, key) => { calls.push(`ask:${p.stepId}:${key}`); return answers.shift()!; },
     answer: async a => {
       calls.push(`answer:${a.action}:${a.scope ?? '-'}:${a.threadUntil}`);
-      return a.action === 'go' || a.action === 'skip' ? { next: 'continue', message: '', retryable: false, notes: [] } : { next: 'refuse', message: a.action, retryable: a.action === 'wait', notes: [] };
+      return a.action === 'go' || a.action === 'skip' ? { next: 'continue', message: '', retryable: false, notes: [] } : { next: 'refuse', message: a.action, retryable: a.action === 'wait', ...(a.action === 'wait' ? { retryAs: 'limit' as const } : {}), notes: [] };
     },
     feed: async () => {},
     log: () => {},
@@ -230,6 +231,7 @@ test('запускатель: карточка ждёт ответа; «Да» �
   const wait = confirmPorts([fx.card], [{ action: 'wait' }]);
   const waited = await resolveRoute(wait.ports, 'turn-b');
   assert.ok(waited.action === 'refuse' && waited.retryable);
+  assert.equal(waited.action === 'refuse' ? waited.retryAs : null, 'limit', '0.4.8: признак автоповтора доходит до запускателя');
   const nobody = confirmPorts([fx.card], [{ action: 'unavailable', reason: 'нет моста' }]);
   const refused = await resolveRoute(nobody.ports, 'turn-c');
   assert.ok(refused.action === 'refuse' && /карточку показать не удалось \(нет моста\)/u.test(refused.message));

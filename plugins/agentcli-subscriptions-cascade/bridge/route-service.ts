@@ -1369,7 +1369,8 @@ export function createRouteService(deps: RouteDeps): RouteService {
           const until = input.threadUntil;
           const note = `Жду сброса лимита прежней ступени${until ? ` (до ${utcTime(until)})` : ''} — ход повторится после него.`;
           return {
-            next: 'refuse', message: note, retryable: true,
+            // 0.4.8: как автоматическое ожидание сброса — отказ-лимит, BB повторит ход сам.
+            next: 'refuse', message: note, retryable: true, retryAs: 'limit',
             notes: [{ kind: 'wait', cause: 'reset', until, note, stepId: input.stepId }, { kind: 'state', phase: 'waiting', stage: label, stepId: input.stepId }],
           };
         }

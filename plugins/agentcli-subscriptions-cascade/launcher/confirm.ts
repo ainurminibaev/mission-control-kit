@@ -45,7 +45,7 @@ export async function resolveRoute(ports: ConfirmPorts, turnKey: string): Promis
       stepId: prompt.stepId, turnKey, action: answer.action,
       scope: answer.action === 'go' ? answer.scope : null, threadUntil: prompt.threadUntil,
     });
-    if (out.next === 'refuse') return { action: 'refuse', retryable: out.retryable, message: out.message, notes: out.notes };
+    if (out.next === 'refuse') return { action: 'refuse', retryable: out.retryable, ...(out.retryAs ? { retryAs: out.retryAs } : {}), message: out.message, notes: out.notes };
     await ports.feed(out.notes);
   }
   const message = 'Слишком много карточек подтверждения в одном ходе — ход не начат.';
