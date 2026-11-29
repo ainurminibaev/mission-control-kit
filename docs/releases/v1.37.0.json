@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.37.0",
+  "title": "Subscriptions Cascade 0.4.8 и Config Updates 0.3.3",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "config-updates-0-3-3",
+      "title": "Убирать устаревшую ошибку кнопки обновления",
+      "component": "config-updates",
+      "where": "server",
+      "kind": "local-plugin",
+      "plugin": "config-updates",
+      "rerun": "Проверяется версия и источник установленного плагина.",
+      "rollback": "Установить Config Updates из тега config-updates/v0.3.2."
+    },
+    {
+      "id": "subscriptions-cascade-0-4-8",
+      "title": "Каскад подписок 0.4.8 — Codex узнаёт свой тред, «Ждать прежнюю» без ошибки кода 75",
+      "component": "agentcli-subscriptions-cascade",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "agentcli-subscriptions-cascade",
+        "0.4.8"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "agentcli-subscriptions-cascade",
+        "0.4.8"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "agentcli-subscriptions-cascade",
+        "0.4.8"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег agentcli-subscriptions-cascade/v0.4.7."
+    }
+  ]
+}
