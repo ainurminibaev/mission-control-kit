@@ -134,6 +134,12 @@ export const routeTurnOutputSchema = z.discriminatedUnion('action', [
      * Не вышло (копии разошлись, машина пропала) — строка `fallbackNote` в ленту.
      */
     pullSession: z.object({ hostId: z.string(), cwd: z.string(), machine: z.string(), fallbackNote: z.string().max(600) }).nullable().optional(),
+    /**
+     * 0.4.16: вложения треда лежат на исполнителе не по исходному пути (там другой
+     * пользователь BB, исходное хранилище недосягаемо) — запускатель переписывает префикс
+     * `from` → `to` во вводе CLI ступени.
+     */
+    attachmentPaths: z.object({ from: z.string().min(1), to: z.string().min(1) }).nullable().optional(),
   }),
   z.object({
     action: z.literal('refuse'),

@@ -8,7 +8,7 @@
 import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { copyAttachments, type AttachmentCopyReport } from './attachments.ts';
+import { copyAttachments, resolveAttachmentRoot, type AttachmentCopyReport } from './attachments.ts';
 import { diagnosedRpc } from './rpc-diagnostics.ts';
 import { z } from 'zod';
 import { syncIgnores } from '../config.ts';
@@ -24,6 +24,8 @@ export interface SyncThreadInput { threadId: string; projectId: string; workspac
 export interface SyncService {
   /** Сборка брошенных реплик единиц-worktree (gc). */
   copyThreadAttachments(threadId: string, sourceHostId: string, targetHostId: string): Promise<AttachmentCopyReport | null>;
+  /** 0.4.16: где на исполнителе лежат вложения треда, если не по исходному пути (для перевода путей Codex). */
+  attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
   worktreeOnAnchor(root: string, anchorHostId: string): Promise<boolean>;
   gc(options: GcOptions): Promise<GcReport>;
@@ -334,17 +336,59 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
 
   /** 0.4.15: треды и машины, о недосягаемом пути вложений которых уже сказано. */
   const unreachableNoted = new Set<string>();
+  /** 0.4.16: куда на исполнителе кладутся вложения треда (`тред:машина` → корень; нет — исходный путь). */
+  const targetRoots = new Map<string, string>();
+  /** 0.4.16: о переносе в новое место уже сказано (строка — только при первом переносе). */
+  const relocatedNoted = new Set<string>();
+  /** Папка Attachments треда в хранилище BB машины; null — BB не сообщил хранилище. */
+  async function attachmentsRoot(hostId: string, threadId: string): Promise<string | null> {
+    const machine = await bb.sdk.hosts.get({ hostId, signal: AbortSignal.timeout(10_000) });
+    if (!machine.threadStorageRootPath) return null;
+    const base = machine.threadStorageRootPath.replace(/[\\/]+$/u, '');
+    const sep = base.includes('\\') ? '\\' : '/';
+    return [base, threadId, 'Attachments'].join(sep);
+  }
+  /** 0.4.16: корень вложений на исполнителе (`resolveAttachmentRoot`); удачный ответ запоминается на тред и машину. */
+  async function targetRootFor(threadId: string, _source: string, target: string, root: string): Promise<{ root: string; unreachable: string | null }> {
+    const key = `${threadId}:${target}`;
+    const known = targetRoots.get(key);
+    if (known) return { root: known, unreachable: null };
+    const resolved = await resolveAttachmentRoot(call, target, root, () => attachmentsRoot(target, threadId));
+    if (!resolved.unreachable) targetRoots.set(key, resolved.root);
+    return resolved;
+  }
   return {
+    attachmentPaths: async (threadId, source, target) => {
+      if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;
+      try {
+        const root = await attachmentsRoot(source, threadId);
+        if (!root) return null;
+        const resolved = await targetRootFor(threadId, source, target, root);
+        return resolved.root !== root ? { from: root, to: resolved.root } : null;
+      } catch (error) {
+        bb.log.warn(`пути вложений треда ${threadId} на ${target}: ${String(error)}`);
+        return null;
+      }
+    },
     copyThreadAttachments: async (threadId, source, target) => {
       if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;
       const started = performance.now();
       const unavailable = (warning: string): AttachmentCopyReport => ({ warning, bytes: 0, files: 0, ms: performance.now() - started });
       try {
-        const machine = await bb.sdk.hosts.get({ hostId: source, signal: AbortSignal.timeout(10_000) });
-        if (!machine.threadStorageRootPath) return unavailable('BB не сообщил путь к хранилищу вложений на машине треда');
-        const base = machine.threadStorageRootPath.replace(/[\\/]+$/u, '');
-        const sep = base.includes('\\') ? '\\' : '/';
-        const { skipped, bytes, files, unreachable } = await copyAttachments(call, source, target, [base, threadId, 'Attachments'].join(sep));
+        const root = await attachmentsRoot(source, threadId);
+        if (!root) return unavailable('BB не сообщил путь к хранилищу вложений на машине треда');
+        const resolved = await targetRootFor(threadId, source, target, root);
+        const copied = resolved.unreachable
+          ? { skipped: 0, bytes: 0, files: 0, unreachable: resolved.unreachable }
+          : await copyAttachments(call, source, target, root, undefined, resolved.root);
+        const { skipped, bytes, files, unreachable } = copied;
+        const relocated = resolved.root !== root ? { from: root, to: resolved.root } : null;
+        const key = `${threadId}:${target}`;
+        const relocatedFirst = relocated !== null && files > 0 && !relocatedNoted.has(key);
+        if (relocatedFirst) {
+          relocatedNoted.add(key);
+          bb.log.info(`вложения треда ${threadId} на ${target}: исходный путь недосягаем — кладу в ${relocated.to}`);
+        }
         if (unreachable) {
           // 0.4.15: путь хранилища машины треда на исполнителе недосягаем (/root у не-root) —
           // перенос пропускается; строка в ленте и журнале — один раз на тред и машину.
@@ -354,7 +398,11 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
           bb.log.warn(`вложения треда ${threadId} ${source} → ${target}: путь недосягаем на исполнителе — ${unreachable}`);
           return unavailable(`Вложения треда не перенесены на машину ступени: путь хранилища там недоступен (${unreachable}). Ход идёт без них; файлы вложений агент не увидит`);
         }
-        return { bytes, files, ms: performance.now() - started, warning: skipped ? `Не удалось прочитать часть вложений (${skipped}). Каскад проверит их при следующем ходе` : null };
+        return {
+          bytes, files, ms: performance.now() - started,
+          warning: skipped ? `Не удалось прочитать часть вложений (${skipped}). Каскад проверит их при следующем ходе` : null,
+          ...(relocated ? { relocated, relocatedFirst } : {}),
+        };
       } catch (error) {
         bb.log.warn(`вложения треда ${threadId} ${source} → ${target}: ${String(error)}`);
         return unavailable('Не удалось завершить перенос вложений. Каскад продолжит его при следующем ходе. Подробности в журнале');

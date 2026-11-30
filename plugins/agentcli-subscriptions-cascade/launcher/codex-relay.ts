@@ -48,6 +48,8 @@ export interface CodexRelayPorts {
   /** Путь проекта у моста и на машине ступени; null или одинаковые — без перевода. */
   bridgeCwd: string;
   stageCwd: string | null;
+  /** 0.4.16: вложения треда на исполнителе не по исходному пути — перевод путей в ввод app-server. */
+  attachmentPaths?: { from: string; to: string } | null;
   /** Подготовка файлов к ходу (не первому); retryAs: 'limit' — отказ как лимит Codex (0.4.6). */
   prepare(): Promise<{ ok: boolean; message: string; retryAs?: 'limit' | null }>;
   /** Возврат файлов на опору после хода. */
@@ -67,8 +69,9 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
   let prepared = true; // первый ход подготовил маршрут при старте app-server
   let finishing: Promise<void> = Promise.resolve();
   // Песочница и сеть — ровно как прислал штатный мост BB (0.3.0); меняются только пути.
-  const toStage = (line: string) => rewriteLine(line, ports.bridgeCwd, ports.stageCwd);
-  const toBridge = (line: string) => rewriteLine(line, ports.stageCwd, ports.bridgeCwd);
+  const files = ports.attachmentPaths ?? null;
+  const toStage = (line: string) => rewriteLine(rewriteLine(line, ports.bridgeCwd, ports.stageCwd), files?.from ?? null, files?.to ?? null);
+  const toBridge = (line: string) => rewriteLine(rewriteLine(line, ports.stageCwd, ports.bridgeCwd), files?.to ?? null, files?.from ?? null);
 
   const pump = (async () => {
     const input = createInterface({ input: ports.stdin, crlfDelay: Infinity });

@@ -19,7 +19,7 @@ import {
   type ConfirmPrompt, type LimitObservation, type NativeProvider, type RouteNote, type RouteTurnOutput, type RoutedTurn,
 } from '../bridge/route-contract.ts';
 import { parseBridgeAnswer, resolveRoute, type BridgeAnswer } from './confirm.ts';
-import { runParkedCodex, startCodexRelay } from './codex-relay.ts';
+import { rewriteLine, runParkedCodex, startCodexRelay } from './codex-relay.ts';
 import { claudeSessionInfo, claudeSessionPath, flagValue, forkSessionLines, hasConversation, probeArgs, remoteArgs, remoteEnv, replaceModel, resumeOrStart } from './cli-args.ts';
 import { spawn } from 'node:child_process';
 import { resolveRealExecutable, runLocal } from './local.ts';
@@ -396,6 +396,8 @@ export async function runLauncher(io: LauncherIo): Promise<number> {
     exitCode = result.code;
   } else {
     const remoteCwd = route.cwd ?? io.cwd;
+    if (route.attachmentPaths) logLine(io, `attachments: ${route.attachmentPaths.from} → ${route.attachmentPaths.to}`);
+    const stageStdin = route.attachmentPaths ? rewriteLines(io.stdin, attachmentRewriter(route.attachmentPaths)) : io.stdin;
     const localSession = session.sessionId ? claudeSessionPath(io.cwd, session.sessionId, io.env) : null;
     const found = session.sessionId ? localSessionFile(io, session.sessionId, route.cwd) : null;
     const put = claudeSessionInfo(turnArgs).resumes && found ? readFileSync(found) : null;
@@ -409,7 +411,7 @@ export async function runLauncher(io: LauncherIo): Promise<number> {
         env: { ...remoteEnv(io.env), ...route.env },
         session: session.sessionId ? { id: session.sessionId, put, get: !session.ephemeral } : null,
         ...(io.signal ? { signal: io.signal } : {}),
-        stdin: io.stdin,
+        stdin: stageStdin,
         stdout: { write(data: Buffer) {
           io.stdout.write(data);
           stdoutSplit.rest += data.toString('utf8');
@@ -502,6 +504,31 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
 }
 
 type RunRoute = Extract<RoutedTurn, { action: 'run' }>;
+
+/**
+ * 0.4.16: вложения треда на исполнителе лежат в его собственном хранилище (исходный путь
+ * там недосягаем) — в строках ввода CLI ступени префикс `from` меняется на `to`. Префикс —
+ * папка Attachments именно этого треда, другие пути не трогаются.
+ */
+export function attachmentRewriter(paths: RunRoute['attachmentPaths']): (line: string) => string {
+  if (!paths) return line => line;
+  return line => rewriteLine(line, paths.from, paths.to);
+}
+
+/** Поток строк (stream-json) с переписанными путями вложений. */
+export function rewriteLines(source: NodeJS.ReadableStream, rewrite: (line: string) => string): PassThrough {
+  const out = new PassThrough();
+  let rest = '';
+  source.on('data', (chunk: Buffer | string) => {
+    rest += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    const lines = rest.split('\n');
+    rest = lines.pop() ?? '';
+    for (const line of lines) out.write(`${rewrite(line)}\n`);
+  });
+  source.on('end', () => { if (rest) out.write(rewrite(rest)); rest = ''; out.end(); });
+  source.on('error', () => out.end());
+  return out;
+}
 
 /** Сроки забора сессии (0.4.16): машина только что вернулась — долго не ждём, ход ждёт нас. */
 export const PULL_READY_TIMEOUT_MS = 20_000;
@@ -644,7 +671,10 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
     io.stderr.write(`Каскад подписок: ход на ${route.stage.machine} прерван — ${message}\n`);
     return { code: error instanceof RemoteRunError && error.kind === 'start' ? 75 : 1, transportError: message, sessionOnStage: error instanceof RemoteRunError && error.kind === 'transport' };
   });
-  return { write: sink.write, end: sink.end, kill: () => controller.abort(), done };
+  // 0.4.16: пути вложений — к хранилищу треда на исполнителе, если исходное там недосягаемо.
+  const rewrite = attachmentRewriter(route.attachmentPaths);
+  if (route.attachmentPaths) logLine(io, `attachments: ${route.attachmentPaths.from} → ${route.attachmentPaths.to}`);
+  return { write: line => sink.write(rewrite(line)), end: sink.end, kill: () => controller.abort(), done };
 }
 
 /** Codex: app-server на всё время runtime. Ступень — на старте процесса. */
@@ -686,6 +716,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     toBridge: line => { io.stdout.write(`${line}\n`); },
     bridgeCwd: io.cwd,
     stageCwd: stageCwd && stageCwd !== io.cwd ? stageCwd : null,
+    attachmentPaths: route.local ? null : route.attachmentPaths ?? null,
     prepare: async () => {
       const r = await byTicket<{ ok: boolean; message: string; notes: RouteNote[]; retryAs?: 'limit' | null }>(
         io, 'syncTurn', { threadId, stepId: runRoute.stepId, hostId: runRoute.hostId, phase: 'prepare' }, syncTurnAsyncOutputSchema, 60_000);

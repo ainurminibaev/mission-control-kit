@@ -33,6 +33,8 @@ export type SyncOutcome =
 
 export interface SyncPort {
   copyThreadAttachments?(threadId: string, sourceHostId: string, targetHostId: string): Promise<AttachmentCopyReport | null>;
+  /** 0.4.16: вложения треда на исполнителе не по исходному пути — откуда и куда переводить пути. */
+  attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   refreshProjectNote?(thread: { threadId: string; projectId: string; workspace?: string | null }): Promise<string | null>;
   worktreeOnAnchor?(workspace: string, anchorHostId: string): Promise<boolean>;
   /** workspace — рабочая папка треда на опоре (worktree): своя единица синхронизации и блокировка. */
@@ -449,6 +451,8 @@ function freshState(threadId: string, info: ThreadInfo | null): StoredThreadStat
 function addAttachmentNotes(notes: RouteNote[], report: AttachmentCopyReport | null | undefined, stage: StageLabel, stepId: string) {
   if (!report) return;
   if (report.warning) notes.push({ kind: 'notice', message: report.warning.slice(0, 300) });
+  // 0.4.16: исходный путь хранилища на исполнителе недосягаем — вложения в его хранилище треда.
+  if (report.relocated && report.relocatedFirst) notes.push({ kind: 'notice', message: `Вложения переложены в ${report.relocated.to} на ${stage.machine}: исходный путь там недоступен, ссылки во вводе агента переписаны`.slice(0, 300) });
   if (report.files === 0 || (report.ms < 1_000 && report.bytes < 1024 * 1024)) return;
   const unit = report.bytes >= 1024 ** 3 ? 'ГиБ' : report.bytes >= 1024 ** 2 ? 'МиБ' : 'КиБ';
   const divisor = unit === 'ГиБ' ? 1024 ** 3 : unit === 'МиБ' ? 1024 ** 2 : 1024;
@@ -1201,9 +1205,14 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         const warning = await deps.sync?.refreshProjectNote?.({ threadId: input.threadId, projectId, workspace });
         if (warning) notes.push({ kind: 'notice', message: warning.slice(0, 300) });
       }
+      let attachmentPaths: { from: string; to: string } | null = null;
       if (bridgeHost && !local && !input.deferAttachments) {
         const transfer = await deps.sync?.copyThreadAttachments?.(input.threadId, bridgeHost, decision.hostId);
         addAttachmentNotes(notes, transfer, to, decision.stepId);
+        attachmentPaths = transfer?.relocated ?? null;
+      } else if (bridgeHost && !local) {
+        // Codex: вложения переносятся на каждом ходе (syncTurn), а пути переводит реле — узнаём место сейчас.
+        attachmentPaths = await deps.sync?.attachmentPaths?.(input.threadId, bridgeHost, decision.hostId).catch(() => null) ?? null;
       }
       notes.unshift(...busyNotes);
       if (settingsNote) notes.unshift({ kind: 'notice', message: settingsNote.slice(0, 300) });
@@ -1248,6 +1257,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         ...(whereNote ? { whereNote } : {}),
         ...(seed && !seed.done ? { seedSession: { sessionId: seed.sessionId } } : {}),
         ...(pullSession && cut ? { pullSession: { ...pullSession, fallbackNote: cut.slice(0, 600) } } : {}),
+        ...(attachmentPaths ? { attachmentPaths } : {}),
       };
     }
   }

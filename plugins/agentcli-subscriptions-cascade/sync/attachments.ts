@@ -13,7 +13,16 @@ const PART_PREFIX = '.bb-cascade-part-';
 export interface AttachmentFile { path: string; size: number; mtimeMs: number }
 /** unreachable (0.4.15): папку вложений на целевой машине создать нельзя (нет прав) — перенос пропущен. */
 export interface AttachmentTransfer { bytes: number; files: number; skipped: number; unreachable?: string }
-export interface AttachmentCopyReport { bytes: number; files: number; ms: number; warning: string | null }
+export interface AttachmentCopyReport {
+  bytes: number; files: number; ms: number; warning: string | null;
+  /**
+   * 0.4.16: исходный путь хранилища на исполнителе недосягаем (другой пользователь BB) —
+   * вложения легли в его собственное хранилище треда. Запускатель переписывает пути во вводе CLI.
+   */
+  relocated?: { from: string; to: string } | null;
+  /** 0.4.16: первый перенос в новое место (строка «вложения переложены…» — один раз). */
+  relocatedFirst?: boolean;
+}
 
 function validateRoot(root: string) {
   if (!isAbsolute(root) || resolve(root) !== root || !/(?:^|[\\/])thread-storage[\\/]thr_[a-z0-9]+[\\/]Attachments$/u.test(root)) {
@@ -199,7 +208,26 @@ export async function attachmentWrite(root: string, source: AttachmentFile, offs
   return { offset: end };
 }
 
-export async function copyAttachments(call: SyncHostCall, source: string, target: string, root: string, chunkSize = ATTACHMENT_CHUNK_BYTES): Promise<AttachmentTransfer> {
+/**
+ * 0.4.16: куда класть вложения на исполнителе. Исходный путь досягаем — он (агент найдёт
+ * файлы по ссылкам как есть). Недосягаем (BB машины треда под root, исполнителя — под
+ * другим пользователем) — собственное хранилище треда исполнителя (`own`), если туда можно.
+ * `unreachable` — ни туда, ни туда: перенос пропускается (0.4.15).
+ */
+export async function resolveAttachmentRoot(call: SyncHostCall, target: string, root: string, own: () => Promise<string | null>): Promise<{ root: string; unreachable: string | null }> {
+  const probe: { unreachable?: string } = await call(target, 'syncAttachmentOffsets', { root, files: [] });
+  if (!probe.unreachable) return { root, unreachable: null };
+  const alternative = await own().catch(() => null);
+  if (!alternative || alternative === root) return { root, unreachable: probe.unreachable };
+  const second: { unreachable?: string } = await call(target, 'syncAttachmentOffsets', { root: alternative, files: [] });
+  return second.unreachable ? { root, unreachable: probe.unreachable } : { root: alternative, unreachable: null };
+}
+
+/**
+ * Перенос вложений: читаются по `root` на источнике, пишутся по `targetRoot` на цели
+ * (0.4.16: на исполнителе под другим пользователем — его собственное хранилище треда).
+ */
+export async function copyAttachments(call: SyncHostCall, source: string, target: string, root: string, chunkSize = ATTACHMENT_CHUNK_BYTES, targetRoot = root): Promise<AttachmentTransfer> {
   if (!Number.isInteger(chunkSize) || chunkSize < 1 || chunkSize > ATTACHMENT_CHUNK_BYTES) throw new Error('Неверный размер части вложения');
   const result: AttachmentTransfer = { bytes: 0, files: 0, skipped: 0 };
   let after: string | null = null;
@@ -207,7 +235,7 @@ export async function copyAttachments(call: SyncHostCall, source: string, target
     const page: Awaited<ReturnType<typeof attachmentList>> = await call(source, 'syncAttachmentList', { root, after });
     result.skipped += page.skipped;
     if (page.files.length) {
-      const answer = await call(target, 'syncAttachmentOffsets', { root, files: page.files });
+      const answer = await call(target, 'syncAttachmentOffsets', { root: targetRoot, files: page.files });
       if (answer.unreachable) return { ...result, unreachable: answer.unreachable };
       const { offsets } = answer;
       for (const [index, file] of page.files.entries()) {
@@ -220,7 +248,7 @@ export async function copyAttachments(call: SyncHostCall, source: string, target
           const { data } = await call(source, 'syncAttachmentRead', { root, file, offset, length });
           if (data === null) { result.skipped++; break; }
           if (Buffer.byteLength(data, 'base64') !== length) throw new Error('Неверная длина полученной части вложения');
-          const written = await call(target, 'syncAttachmentWrite', { root, file, offset, data });
+          const written = await call(target, 'syncAttachmentWrite', { root: targetRoot, file, offset, data });
           if (written.offset !== offset + length) throw new Error('Неверное подтверждение записи вложения');
           result.bytes += length;
           offset = written.offset;
