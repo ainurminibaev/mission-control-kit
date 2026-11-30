@@ -3,6 +3,7 @@
 // с фальшивым сервером каскада.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,7 +71,7 @@ test('событие лимита Claude: rejected со сбросом в мс',
 
 interface FakeTerminal { child: ChildProcess; chunks: Buffer[]; exited: boolean; exitCode: number | null }
 
-function fakeTerminalApi(env: NodeJS.ProcessEnv, faults: { failOutput?: number; truncate?: boolean } = {}): TerminalApi & { terminals: Map<string, FakeTerminal>; created: string[] } {
+function fakeTerminalApi(env: NodeJS.ProcessEnv, faults: { failOutput?: number; truncate?: boolean; scrollbackBytes?: number } = {}): TerminalApi & { terminals: Map<string, FakeTerminal>; created: string[] } {
   const terminals = new Map<string, FakeTerminal>();
   const created: string[] = [];
   let failures = faults.failOutput ?? 0;
@@ -83,6 +84,7 @@ function fakeTerminalApi(env: NodeJS.ProcessEnv, faults: { failOutput?: number; 
       const child = spawn(process.execPath, ['-e', AGENT_SOURCE], { cwd: existsSync(cwd) ? cwd : undefined, env, stdio: ['pipe', 'pipe', 'inherit'] });
       const t: FakeTerminal = { child, chunks: [], exited: false, exitCode: null };
       child.stdout!.on('data', (d: Buffer) => t.chunks.push(d));
+      child.stdin!.on('error', () => {});
       child.on('exit', code => { t.exited = true; t.exitCode = code; });
       terminals.set(id, t);
       return { id };
@@ -91,8 +93,15 @@ function fakeTerminalApi(env: NodeJS.ProcessEnv, faults: { failOutput?: number; 
     async output(id, sinceSeq): Promise<TerminalOutput> {
       if (failures > 0) { failures -= 1; throw new TerminalApiError('HTTP 504', 504, null); }
       const t = terminals.get(id)!;
-      const chunks = t.chunks.slice(sinceSeq).map((d, i) => ({ seq: sinceSeq + i, dataBase64: d.toString('base64') }));
-      return { chunks, nextSeq: t.chunks.length, truncated: Boolean(faults.truncate), status: t.exited ? 'exited' : 'running', exitCode: t.exitCode };
+      // Прокрутка BB ограничена (~4 МБ): старые куски забываются, чтение с них — truncated.
+      let first = 0;
+      if (faults.scrollbackBytes) {
+        let kept = 0;
+        for (first = t.chunks.length; first > 0 && kept + t.chunks[first - 1]!.length <= faults.scrollbackBytes; first -= 1) kept += t.chunks[first - 1]!.length;
+      }
+      const from = Math.max(sinceSeq, first);
+      const chunks = t.chunks.slice(from).map((d, i) => ({ seq: from + i, dataBase64: d.toString('base64') }));
+      return { chunks, nextSeq: t.chunks.length, truncated: Boolean(faults.truncate) || sinceSeq < first, status: t.exited ? 'exited' : 'running', exitCode: t.exitCode };
     },
     async close(id) { const t = terminals.get(id); if (t && !t.exited) t.child.kill(); },
   };
@@ -171,6 +180,29 @@ test('удалённый запуск: нет папки на машине ст�
     api: fakeTerminalApi(fx.env, { truncate: true }), hostId: 'h', cwd: fx.cwd, command: 'claude', args: [], env: {}, session: null,
     stdin: new PassThrough(), stdout: collect(), stderr: collect(), pollMs: 10, idlePollMs: 20,
   }), (error: unknown) => error instanceof RemoteRunError && error.kind === 'transport');
+});
+
+test('0.4.10: файл сессии больше прокрутки терминала возвращается целиком — агент ждёт подтверждений', async () => {
+  const fx = remoteFixture();
+  // Почти несжимаемая сессия (картинки в base64): gzip+base64 больше прокрутки.
+  const put = Buffer.from(Array.from({ length: 40 }, () => JSON.stringify({ image: randomBytes(45_000).toString('base64') })).join('\n') + '\n');
+  const run = (ackWindow?: number, pauseMs = 20, scrollbackBytes = 1_600_000) => {
+    const stdin = new PassThrough();
+    let returned: Buffer | null = null;
+    setTimeout(() => stdin.write('ещё\n'), 50);
+    return runRemote({
+      api: fakeTerminalApi(fx.env, { scrollbackBytes }), hostId: 'host_bi', cwd: fx.cwd, command: 'claude', args: [`--resume=${SID}`],
+      env: {}, session: { id: SID, put, get: true }, stdin, stdout: collect(), stderr: collect(),
+      onSession: data => { returned = data; }, pollMs: 10, idlePollMs: 20, sleep: ms => new Promise(r => setTimeout(r, Math.min(ms, pauseMs))),
+      ...(ackWindow === undefined ? {} : { ackWindow }),
+    }).then(result => ({ result, returned: returned as Buffer | null }));
+  };
+  // Медленный опрос (машина ступени отвечает с задержкой) — окно всё равно держит поток.
+  const { result, returned } = await run(undefined, 150);
+  assert.equal(result.code, 3);
+  assert.ok(returned && returned.length > put.length && returned.subarray(0, put.length).equals(put));
+  // Без окна (как до 0.4.10) тот же файл обрывает ход «прокрутка усечена».
+  await assert.rejects(run(0, 150, 300_000), (error: unknown) => error instanceof RemoteRunError && /прокрутка терминала усечена/u.test(error.message));
 });
 
 test('0.3.0 п.7: агент на машине ступени — свой адрес сервера и bb, тред от запускателя, хранилище треда на этой машине', async () => {

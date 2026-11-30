@@ -13,6 +13,9 @@
 //   X <код> <сигнал|->      CLI завершился; после X кадров нет
 //   F <b64 сообщения>       авария агента
 //   H                       сердцебиение
+// Кадры O, E, S, SE, X при ackWindow в B агент шлёт не дальше окна от
+// подтверждённого (0.4.10): прокрутка терминала BB (~4 МБ) не переполняется,
+// даже когда файл сессии больше неё.
 // Запускатель → агент:
 //   B <b64 json>            начало: аргументы, папка, env, сведения о сессии
 //   P <b64>                 кусок файла сессии для --resume (gzip)
@@ -21,6 +24,7 @@
 //   C                       закрыть stdin CLI
 //   K <сигнал>              послать сигнал CLI
 //   H                       сердцебиение
+//   A <n>                   принято n кадров из окна (O, E, S, SE, X)
 
 export const FRAME_PREFIX = '@@CX ';
 export const AGENT_PROTOCOL_VERSION = 1;
@@ -52,11 +56,18 @@ export interface BeginHeader {
   sessionGet: boolean;
   /** Сторожевой таймер агента: столько мс без сердцебиения — CLI останавливается. */
   watchdogMs: number;
+  /** Окно кадров без подтверждения A (0.4.10); нет — агент шлёт без ограничения. */
+  ackWindow?: number;
 }
+
+/** Окно по умолчанию: 256 кадров по ≤ 4 КиБ строки ≈ 1 МиБ при прокрутке ~4 МБ. */
+export const ACK_WINDOW_FRAMES = 256;
+/** Кадры, которые идут через окно подтверждений. */
+export const WINDOWED_FRAMES: ReadonlySet<AgentFrame['type']> = new Set(['O', 'E', 'S', 'SE', 'X']);
 
 const B64 = /^[A-Za-z0-9+/=]*$/;
 
-export function encodeClientFrame(type: 'B' | 'P' | 'G' | 'I' | 'C' | 'K' | 'H', payload?: Buffer | string): string {
+export function encodeClientFrame(type: 'B' | 'P' | 'G' | 'I' | 'C' | 'K' | 'H' | 'A', payload?: Buffer | string): string {
   if (payload === undefined) return `${FRAME_PREFIX}${type}\n`;
   const text = typeof payload === 'string' ? payload : payload.toString('base64');
   return `${FRAME_PREFIX}${type} ${text}\n`;

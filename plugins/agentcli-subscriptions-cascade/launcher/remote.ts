@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { agentArgv } from './agent-source.ts';
-import { AGENT_PROTOCOL_VERSION, LineSplitter, beginFrame, chunkFrames, encodeClientFrame, parseAgentLine, type BeginHeader } from './protocol.ts';
+import { ACK_WINDOW_FRAMES, AGENT_PROTOCOL_VERSION, LineSplitter, WINDOWED_FRAMES, beginFrame, chunkFrames, encodeClientFrame, parseAgentLine, type BeginHeader } from './protocol.ts';
 import { newTerminalId, TerminalApiError, type TerminalApi } from './terminal-api.ts';
 
 export interface RemoteRunOptions {
@@ -37,6 +37,8 @@ export interface RemoteRunOptions {
   reconnectMs?: number;
   readyTimeoutMs?: number;
   watchdogMs?: number;
+  /** Окно подтверждений кадров агента (0.4.10); 0 — без окна. */
+  ackWindow?: number;
   sleep?(ms: number): Promise<void>;
   now?(): number;
   log?(line: string): void;
@@ -118,6 +120,9 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
   const startedAt = now();
   let lastHeartbeatSent = 0;
   let stdinClosed = false;
+  const ackWindow = options.ackWindow ?? ACK_WINDOW_FRAMES;
+  let received = 0;
+  let ackedSent = 0;
 
   const onStdin = (chunk: Buffer | string) => {
     const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
@@ -134,6 +139,7 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
   async function handleFrameLine(line: string): Promise<void> {
     const frame = parseAgentLine(line);
     if (!frame) return;
+    if (WINDOWED_FRAMES.has(frame.type)) received += 1;
     switch (frame.type) {
       case 'R': {
         if (frame.version !== AGENT_PROTOCOL_VERSION) throw new RemoteRunError('protocol', `версия агента ${frame.version}, ожидалась ${AGENT_PROTOCOL_VERSION}`, terminalId);
@@ -145,6 +151,7 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
           sessionPut: session?.put ? { bytes: session.put.length, sha256: createHash('sha256').update(session.put).digest('hex') } : null,
           sessionGet: session?.get ?? false,
           watchdogMs: options.watchdogMs ?? 120_000,
+          ...(ackWindow > 0 ? { ackWindow } : {}),
         };
         const frames = [beginFrame(header)];
         if (session?.put) frames.push(...chunkFrames('P', gzipSync(session.put)));
@@ -206,6 +213,8 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
       }
       seq = Math.max(seq, batch.nextSeq);
       if (exit) break;
+      // Подтверждаем прочитанное — агент шлёт следующую часть окна (0.4.10).
+      if (ackWindow > 0 && received > ackedSent) { ackedSent = received; void send([encodeClientFrame('A', String(received))]); }
       if (batch.status === 'exited' && batch.chunks.length === 0) {
         throw new RemoteRunError('agent', `агент завершился без кода выхода CLI (код терминала ${batch.exitCode ?? '—'})`, terminalId);
       }

@@ -18,6 +18,26 @@ const CHUNK = 3000;
 const out = line => process.stdout.write(P + line + '\n');
 const b64 = buf => Buffer.from(buf).toString('base64');
 let child = null, header = null, putParts = [], lastSeen = Date.now(), seq = 0, exiting = false;
+// Окно подтверждений (0.4.10): кадры CLI и файла сессии ждут в очереди, пока
+// запускатель не подтвердит прочитанное (A). Без ackWindow в B — как раньше.
+let queue = [], qHead = 0, sent = 0, acked = 0, finishCode = null;
+const windowSize = () => (header && header.ackWindow) || 0;
+function emit(line) {
+  if (!windowSize()) return out(line);
+  queue.push(line);
+  flush();
+}
+function flush() {
+  const w = windowSize();
+  while (qHead < queue.length && (!w || sent - acked < w)) { out(queue[qHead]); queue[qHead++] = null; sent += 1; }
+  if (qHead > 4096 && qHead * 2 > queue.length) { queue = queue.slice(qHead); qHead = 0; }
+  const backlog = queue.length - qHead;
+  if (child && backlog < 256) { child.stdout.resume(); child.stderr.resume(); }
+  if (finishCode !== null && backlog === 0) finish(finishCode);
+}
+function backpressure() {
+  if (child && queue.length - qHead > 2048) { child.stdout.pause(); child.stderr.pause(); }
+}
 const fail = msg => { out('F ' + b64(String(msg).slice(0, 2000))); finish(70); };
 function finish(code) {
   if (exiting) return; exiting = true;
@@ -89,8 +109,8 @@ function start() {
   putParts = [];
   child = spawn(h.command, rootSafeArgs(h.args), { cwd: h.cwd, env: stageEnv(process.env, h.env || {}), stdio: ['pipe', 'pipe', 'pipe'] });
   child.on('error', e => fail('не удалось запустить ' + h.command + ': ' + e.message));
-  child.stdout.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) out('O ' + (seq++) + ' ' + b64(d.subarray(i, i + CHUNK))); });
-  child.stderr.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) out('E ' + b64(d.subarray(i, i + CHUNK))); });
+  child.stdout.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('O ' + (seq++) + ' ' + b64(d.subarray(i, i + CHUNK))); backpressure(); });
+  child.stderr.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('E ' + b64(d.subarray(i, i + CHUNK))); backpressure(); });
   child.stdin.on('error', () => {});
   child.on('close', (code, signal) => {
     if (h.sessionGet && h.sessionId) {
@@ -99,12 +119,12 @@ function start() {
       try { data = fs.readFileSync(file); } catch {}
       if (data) {
         const z = zlib.gzipSync(data);
-        for (let i = 0; i < z.length; i += CHUNK) out('S ' + b64(z.subarray(i, i + CHUNK)));
-        out('SE ' + crypto.createHash('sha256').update(data).digest('hex'));
-      } else out('SE none');
+        for (let i = 0; i < z.length; i += CHUNK) emit('S ' + b64(z.subarray(i, i + CHUNK)));
+        emit('SE ' + crypto.createHash('sha256').update(data).digest('hex'));
+      } else emit('SE none');
     }
-    out('X ' + (code === null ? '-' : code) + ' ' + (signal || '-'));
-    finish(0);
+    emit('X ' + (code === null ? '-' : code) + ' ' + (signal || '-'));
+    if (windowSize()) { finishCode = 0; flush(); } else finish(0);
   });
 }
 let rest = '';
@@ -122,6 +142,7 @@ process.stdin.on('data', chunk => {
     else if (type === 'G') { if (header && !child) start(); }
     else if (type === 'I') { if (child) child.stdin.write(Buffer.from(a, 'base64')); }
     else if (type === 'C') { if (child) child.stdin.end(); }
+    else if (type === 'A') { const n = Number(a); if (Number.isInteger(n) && n > acked) { acked = n; flush(); } }
     else if (type === 'K') { if (child) child.kill(a || 'SIGTERM'); else finish(0); }
   }
 });
