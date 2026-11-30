@@ -3958,6 +3958,20 @@ proxy-manager 0.3.6: свой значок «Прокси».
   каскада из последнего `providerOptions.catalog` (иначе статическим). Опирается
   на SDK 0.6.157: вид `bb/provider-model-catalog`, delta `extension.state`. Тест —
   `bridge/bridge.test.ts` (обёртка: initialize …). Шаг — `subscriptions-cascade-0-4-13`.
+- 0.4.14: обрыв связи с машиной ступени — повторы подготовки 10/30/60 с с проверкой
+  `bb.sdk.hosts.list` (status `connected`), затем ступени машины 5 мин вне выбора и ход
+  заново по правилам профиля (карточка — если нужна); живой таймер повторов в строке
+  перехода и метке ступени (фаза состояния `reconnecting`, поле `reconnect` в payload
+  строки `switch` и в `extension.state` вида `agentcli-subscriptions-cascade/route`);
+  строка «Пропущены: … → …» при уходе не на первую ступень; ошибка хода — причина
+  каскада первой строкой без «⚠ Sandbox disabled…» (переписываются delta
+  `provider.error`/`provider.warning` штатного моста Claude, текст «Claude Code process
+  exited with code N / Claude Code stderr:» BB 0.50.1); снят порог 90 % для недавнего
+  показания, пакет vclaude с остатком > 0 рабочий при любой давности; перед решением —
+  одно чтение квоты выбранной ступени старше `positiveFreshSeconds` (кабинет vclaude не
+  чаще раза в 5 мин). Тесты — `route-0414.test.ts` (11), правки в `limits.test.ts`,
+  `limits-contract.test.ts`, `bridge/bridge.test.ts`, `bridge/prep.test.ts`. Шаг —
+  `subscriptions-cascade-0-4-14`.
 - Вложения по исходному абсолютному пути: `bb.sdk.hosts.get().threadStorageRootPath`
   (SDK 0.6.157) и хост-RPC с частями по 1 МиБ. Лимита на файл, число файлов и
   общий объём хода в каскаде нет. Готовая копия заменяется атомарно.

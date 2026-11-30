@@ -6,7 +6,9 @@
 // ленты тоже рисует хост из presentation; здесь — то, что видно по клику.
 import { useState, type ReactNode } from 'react';
 import type { ConfirmAnswer, ConfirmRequest, DecisionAnswer, DecisionRequest, RoutePayload, RouteState, StageRef, StepTiming } from './contract.ts';
-import { bytes, clock, files, plural, step, until } from './format.ts';
+import { bytes, clock, files, plural, reconnectLine, step, until } from './format.ts';
+
+export { reconnectLine };
 import { stageShort, totalMs } from './presentation.ts';
 
 const full = (s: StageRef) => [s.machine, s.provider, s.account, s.model].filter(Boolean).join(' · ');
@@ -52,6 +54,7 @@ export function RouteDetails({ payload, now, timeZone, renderScheme, schemeOpen:
         <span className="asc-tl-strong">{full(payload.to)}</span>
       </p>
       <p className="asc-tl-line">{cap(reason)}{payload.handoff ? ` · ${payload.handoff}` : ''}</p>
+      {payload.state === 'running' && payload.reconnect && <p className="asc-tl-line asc-tl-bad" role="status">{reconnectLine(payload.reconnect, now)}</p>}
       {payload.sync && (
         <p className="asc-tl-line">
           Передано {files(payload.sync.files)}{payload.sync.bytes !== undefined ? `, ${bytes(payload.sync.bytes)}` : ''}{payload.sync.full ? ' — первая полная синхронизация' : ''}
@@ -107,9 +110,18 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ---------------- Метка ступени (сегмент контекста над полем ввода) ----------------
 
-export function StageSummary({ state, expanded, onToggle }: { state: RouteState; expanded: boolean; onToggle(): void }) {
+export function StageSummary({ state, expanded, onToggle, now = Date.now() }: { state: RouteState; expanded: boolean; onToggle(): void; now?: number }) {
   if (!state.stage) return null;
-  const live = state.phase === 'running' || state.phase === 'preparing';
+  const live = state.phase === 'running' || state.phase === 'preparing' || state.phase === 'reconnecting';
+  // 0.4.14: идут повторы связи — метка показывает живой таймер вместо ступени.
+  if (state.phase === 'reconnecting' && state.reconnect) {
+    return (
+      <button type="button" className="asc-tl-stage asc-tl-stage-live asc-tl-stage-reconnect" aria-expanded={expanded} onClick={onToggle} title="Каскад ждёт связи с машиной ступени">
+        <svg viewBox="0 0 16 16" aria-hidden className="asc-tl-stage-icon"><path d="M2.5 5h10M10 2.5 12.5 5 10 7.5M13.5 11h-10M6 8.5 3.5 11 6 13.5" /></svg>
+        <span role="status">{reconnectLine(state.reconnect, now)}</span>
+      </button>
+    );
+  }
   const hint = state.lastSync ? `Последняя синхронизация ${state.lastSync.from} → ${state.lastSync.to}: ${step(state.lastSync.ms)}${state.lastSync.verify === 'ok' ? ', сверка ✓' : ''}` : 'Ступень каскада';
   return (
     <button type="button" className={`asc-tl-stage${live ? ' asc-tl-stage-live' : ''}`} aria-expanded={expanded} onClick={onToggle} title={hint}>

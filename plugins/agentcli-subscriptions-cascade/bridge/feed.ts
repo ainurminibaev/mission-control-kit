@@ -94,7 +94,7 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
       }
       const steps = note.steps.map(s => ({ label: s.label, ms: s.ms, state: s.state }));
       const sync = note.sync?.files !== undefined ? { files: note.sync.files, ...(note.sync.done !== undefined ? { done: note.sync.done } : {}), ...(note.sync.bytes !== undefined ? { bytes: note.sync.bytes } : {}) } : undefined;
-      feed.openSwitch.report({ steps, ...(sync ? { sync } : {}), message: `⟳ ${prepMessage(note)}` });
+      feed.openSwitch.report({ steps, ...(sync ? { sync } : {}), message: `⟳ ${prepMessage(note)}`, reconnect: note.reconnect ?? null });
       return;
     }
     case 'switch':

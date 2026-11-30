@@ -55,3 +55,13 @@ export function bytes(n: number): string {
 export function stageLabel(stage: { machine: string; provider?: string; account?: string; model?: string }, parts: ('provider' | 'account' | 'model')[] = ['model']): string {
   return [stage.machine, ...parts.map(p => stage[p])].filter(Boolean).join(' · ');
 }
+
+/**
+ * 0.4.14: живая строка повторов связи — «iTAB BI: нет связи · повтор 2/3 через 23 с · ждём 47 с».
+ * Считается от `now` интерфейса (тик 1 с), сервер шлёт только смену попытки.
+ */
+export function reconnectLine(r: { machine: string; attempt: number; of: number; startedAt: number; nextAt: number | null }, now: number): string {
+  const sec = (ms: number) => `${Math.max(0, Math.ceil(ms / 1000))} с`;
+  const next = r.nextAt !== null && r.nextAt > now ? `повтор ${r.attempt}/${r.of} через ${sec(r.nextAt - now)}` : `повтор ${r.attempt}/${r.of}…`;
+  return `${r.machine}: нет связи · ${next} · ждём ${sec(now - r.startedAt)}`;
+}

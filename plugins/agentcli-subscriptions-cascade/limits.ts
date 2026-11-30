@@ -146,9 +146,6 @@ export interface StepHealth {
   packageOkAt?: Instant | null;
 }
 
-/** Недавнее показание с таким запасом считается известным (0.3.5), см. `staleOkMinutes`. */
-export const STALE_OK_MAX_USED_PERCENT = 90;
-
 export function healthFromReading(reading: Reading | undefined, modelId: string | null, args: {
   connected: boolean; now: Instant; policies: Pick<Policies, 'minRemainingPercent' | 'positiveFreshSeconds'> & { staleOkMinutes?: number; packageFreshMinutes?: number };
 }): StepHealth {
@@ -197,12 +194,14 @@ export function healthFromReading(reading: Reading | undefined, modelId: string 
   const packageOkAt = pkg.length > 0 ? Math.max(...pkg.map(w => w.observedAt!)) : null;
   const withPkg = (h: StepHealth): StepHealth => (packageOkAt !== null ? { ...h, packageOkAt } : h);
   if (!fresh) {
-    // 0.3.5: показание старше positiveFreshSeconds, но не старше staleOkMinutes и с
-    // запасом (≤ 90 % использовано) — квота известна. Окна 5 ч/неделя и пакет vclaude
-    // за минуты не кончаются; исчерпание в ходе приходит событием и держится отдельно.
+    // 0.3.5: показание старше positiveFreshSeconds, но не старше staleOkMinutes — квота
+    // известна. 0.4.14: без порога «≤ 90 % использовано» — пока окно не исчерпано, ступень
+    // работает до 100 %; исчерпание в ходе приходит событием и держится отдельно.
+    // Пакет шлюза (vclaude) с остатком > 0 — рабочий при любой давности показания: у пакета
+    // нет сброса, тратится он только ходами, а пустой пакет даст 402 в ходе.
     const graceMs = (args.policies.staleOkMinutes ?? 15) * 60_000;
     const recent = applicable.length > 0 && applicable.every(w => w.timeBasis !== 'unknown-cache' && w.observedAt !== null
-      && now - w.observedAt <= graceMs && w.usedPercent !== null && w.usedPercent <= STALE_OK_MAX_USED_PERCENT);
+      && (isPackage(w) ? (w.remaining?.amount ?? 0) > 0 : now - w.observedAt <= graceMs && w.usedPercent !== null));
     if (recent) return withPkg({ available: true, exhausted: false, unknown: false, resetsAt: null, reason: null });
     return withPkg({ available: true, exhausted: false, unknown: true, resetsAt: null, reason: 'квота неизвестна: данные устарели' });
   }
@@ -226,6 +225,35 @@ export function describeReading(reading: Reading | undefined, health: StepHealth
   });
   const text = parts.join(' · ') || (health.reason ?? '');
   return { state, text: health.unknown && health.reason ? `${text} (${health.reason})` : text };
+}
+
+/**
+ * 0.4.14: показание ступени старше `positiveFreshSeconds` (или его нет) — перед решением
+ * хода его стоит перечитать одним коротким запросом.
+ */
+export function readingStale(reading: Reading | undefined, now: Instant, freshSeconds: number): boolean {
+  if (!reading) return true;
+  const at = reading.kind === 'sample' ? reading.receivedAt : reading.checkedAt;
+  return now - at > freshSeconds * 1000;
+}
+
+/** 0.4.14: кабинет vclaude (пакет шлюза) обновляется раз в 10–15 мин — читаем его не чаще. */
+export const PACKAGE_POLL_MIN_MS = 5 * 60_000;
+
+/**
+ * Ограничитель опросов: пакет шлюза (quotaSource vclaude) — не чаще PACKAGE_POLL_MIN_MS
+ * на ступень; остальные источники (usageLimits BB) — без ограничения.
+ */
+export class PollGate {
+  private readonly last = new Map<string, Instant>();
+  private readonly minMs: number;
+  constructor(minMs = PACKAGE_POLL_MIN_MS) { this.minMs = minMs; }
+  allowed(step: { id: string; quotaSource?: string | null }, now: Instant): boolean {
+    if (step.quotaSource !== 'vclaude') return true;
+    const t = this.last.get(step.id);
+    return t === undefined || now - t >= this.minMs;
+  }
+  mark(step: { id: string }, now: Instant): void { this.last.set(step.id, now); }
 }
 
 /** Ключ общей квоты: подтверждённая группа или своя запись ступени. */

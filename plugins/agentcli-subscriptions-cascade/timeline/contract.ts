@@ -47,6 +47,19 @@ export const stageRefSchema = z.object({
 });
 export type StageRef = z.infer<typeof stageRefSchema>;
 
+/**
+ * 0.4.14: повторы при обрыве связи с машиной ступени. Таймер тикает в интерфейсе от
+ * `startedAt`/`nextAt` — сервер не шлёт событие каждую секунду.
+ */
+export const reconnectSchema = z.object({
+  machine: text(80).min(1),
+  attempt: z.number().int().min(1).max(20),
+  of: z.number().int().min(1).max(20),
+  startedAt: at,
+  nextAt: at.nullable(),
+});
+export type Reconnect = z.infer<typeof reconnectSchema>;
+
 /** Шаг перехода с длительностью — для раскрытой строки. */
 export const stepTimingSchema = z.object({
   label: text(80),
@@ -88,6 +101,8 @@ export const switchPayloadSchema = z.object({
   verify: z.enum(['ok', 'mismatch', 'skipped']).optional(),
   mismatches: z.array(text(300)).max(20).optional(),
   error: text(300).optional(),
+  /** 0.4.14: идут повторы связи с машиной ступени (живой таймер в строке). */
+  reconnect: reconnectSchema.optional(),
   stepId: text(120).optional(),
   at,
 });
@@ -125,8 +140,10 @@ export type SwitchPayload = z.infer<typeof switchPayloadSchema>;
 
 /** Состояние треда (extension.state): где думает CLI. Читается experimental_useThreadExtensionState. */
 export const routeStateSchema = z.object({
-  phase: z.enum(['idle', 'preparing', 'running', 'waiting']),
+  phase: z.enum(['idle', 'preparing', 'reconnecting', 'running', 'waiting']),
   stage: stageRefSchema.nullable(),
+  /** 0.4.14: фаза reconnecting — машина, попытка, начало ожидания, срок следующего повтора. */
+  reconnect: reconnectSchema.optional(),
   stepId: text(120).optional(),
   /** Профиль треда («Авто», «Opus») — для схемы. */
   profileId: text(120).optional(),

@@ -12,7 +12,7 @@ import {
 } from './contract.ts';
 import { toDiscoveredAccount } from './discovery.ts';
 import { registerExecutor } from './bridge/server-register.ts';
-import { describeReading, healthFromReading, LimitMonitor, readingFromUsageLimits } from './limits.ts';
+import { describeReading, healthFromReading, LimitMonitor, PollGate, readingFromUsageLimits, readingStale } from './limits.ts';
 import { RETIRED } from './bridge/route-service.ts';
 import { checkStep, limitsReport, tauStateOf, withReadiness, type StepCheck } from './readiness.ts';
 import { applyAutoMatches, resolveCell, suggestRows } from './models.ts';
@@ -78,6 +78,9 @@ export default async function plugin(bb: BbPluginApi) {
   const registry = defaultRegistry({ usageLimits, vclaudeUsage, codexRateLimits, now: () => Date.now() });
   // Модуль мониторинга лимитов: по LimitsAdapter на провайдер; движок читает его через healthFromReading.
   const monitor = new LimitMonitor(provider => registry.get(provider)?.limits);
+  const pollGate = new PollGate();
+  /** 0.4.14: короткое чтение выбранной ступени перед решением хода. */
+  const FRESHEN_BUDGET_MS = 4_000;
   // Синхронизация файлов (Mutagen): исполнитель вызывает fileSync.prepareTurn / finishTurn вокруг хода.
   const fileSync = registerSyncServer(bb, () => loadConfig());
   // Исполнитель хода (путь B): RPC routeTurn/finishTurn для запускателя, паспорт треда, CLI.
@@ -114,6 +117,17 @@ export default async function plugin(bb: BbPluginApi) {
       const mark = readiness[id];
       return withReadiness(health, mark && !mark.ready ? mark.reason ?? 'проверка не пройдена' : null);
     }),
+    // 0.4.14: перед решением хода — одно короткое чтение выбранной ступени, если её показание
+    // старше positiveFreshSeconds. Пакет vclaude — не чаще раза в 5 мин (PollGate).
+    freshenStep: async (config, id) => {
+      const step = config.steps.find(s => s.id === id);
+      if (!step || !connected.has(step.hostId)) return false;
+      const now = Date.now();
+      if (!readingStale(monitor.current(stageOf(step)), now, config.policies.positiveFreshSeconds) || !pollGate.allowed(step, now)) return false;
+      pollGate.mark(step, now);
+      await monitor.refresh(stageOf(step), Math.min(FRESHEN_BUDGET_MS, config.policies.preTurnBudgetMs)).catch(() => undefined);
+      return true;
+    },
     refreshLimits: async (config, steps) => {
       // Неготовые ступени перепроверяются в фоне не чаще раза в 10 минут: починили — ступень вернётся сама.
       const stale = steps.filter(s => readiness[s.id] && !readiness[s.id]!.ready && Date.now() - readiness[s.id]!.at > 10 * 60_000).map(s => s.id);
@@ -130,7 +144,10 @@ export default async function plugin(bb: BbPluginApi) {
         return r?.kind === 'sample' && (r.admission?.state === 'rejected' || r.windows.some(w => w.remaining !== undefined && w.remaining.amount <= 0));
       };
       const first = steps.filter(s => !monitor.current(stageOf(s)) || (s.quotaSource === 'vclaude' && (quotaBlocked(s) || packageEmpty(s)) && stalePackage(s)));
-      for (const s of steps) if (monitor.current(stageOf(s)) && !first.includes(s)) void monitor.refresh(stageOf(s), 20_000).catch(() => undefined);
+      const now = Date.now();
+      // 0.4.14: фоновый опрос кабинета vclaude на каждом ходе — не чаще раза в 5 мин.
+      for (const s of steps) if (monitor.current(stageOf(s)) && !first.includes(s) && pollGate.allowed(s, now)) { pollGate.mark(s, now); void monitor.refresh(stageOf(s), 20_000).catch(() => undefined); }
+      for (const s of first) pollGate.mark(s, now);
       await Promise.all(first.map(s => monitor.refresh(stageOf(s), config.policies.preTurnBudgetMs).catch(() => undefined)));
     },
     // 0.3.7: по умолчанию — последние показания монитора, без опроса и обнаружения (ответ

@@ -24,7 +24,7 @@ import {
   CONFIRM_KIND, DECISION_KIND, ROUTE_KIND, confirmAnswerSchema, confirmRequestSchema, decisionAnswerSchema,
   decisionRequestSchema, routePayloadSchema, routeStateSchema,
   type ConfirmRequest, type ConfirmRequestInput, type DecisionActionId, type DecisionRequest, type DecisionRequestInput,
-  type RoutePayload, type RoutePayloadInput, type RouteState, type StageRef, type StepTiming, type SwitchPayload,
+  type Reconnect, type RoutePayload, type RoutePayloadInput, type RouteState, type StageRef, type StepTiming, type SwitchPayload,
 } from './contract.ts';
 import { files } from './format.ts';
 import { routePresentation, stageShort, type RoutePresentation } from './presentation.ts';
@@ -94,7 +94,7 @@ export interface SwitchHandle extends RowHandle {
    * Подготовка идёт: шаги и счётчики заменяются целиком, текст обновляет ту же
    * строку (item.progress) — «Подготовка Mac: синхронизация Tru → Mac · 23 % · 0:47».
    */
-  report(input: { steps: StepTiming[]; sync?: { files: number; done?: number; bytes?: number }; message: string }): void;
+  report(input: { steps: StepTiming[]; sync?: { files: number; done?: number; bytes?: number }; message: string; reconnect?: Reconnect | null }): void;
   done(patch?: { handoff?: string }): void;
   fail(error: string, mismatches?: string[]): void;
 }
@@ -175,7 +175,10 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
   }
 
   function setState(next: Partial<RouteState>): void {
-    const parsed = routeStateSchema.safeParse({ ...state, ...next, at: now() });
+    // 0.4.14: таймер повторов связи живёт только в фазе reconnecting.
+    const merged = { ...state, ...next, at: now() };
+    if (merged.phase !== 'reconnecting') delete (merged as Partial<RouteState>).reconnect;
+    const parsed = routeStateSchema.safeParse(merged);
     if (!parsed.success) { warn(`лента: состояние пропущено — ${parsed.error.message}`); return; }
     state = plain(parsed.data);
     send({ kind: 'extension.state', extensionKind: ROUTE_KIND, payload: state });
@@ -200,18 +203,22 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
     return {
       id: row.id,
       step: (label, ms, s) => { if (openSwitch === row) addStep(label, ms, s); },
-      report({ steps, sync, message }) {
+      report({ steps, sync, message, reconnect }) {
         if (openSwitch !== row) return;
-        row.patch(p => ({ ...asSwitch(p), steps: steps.slice(-20), ...(sync ? { sync: { files: sync.files, ...(sync.done !== undefined ? { done: Math.min(sync.done, sync.files) } : {}), ...(sync.bytes !== undefined ? { bytes: sync.bytes } : {}) } } : {}) }));
+        // 0.4.14: повторы связи — в payload строки (живой таймер) и в состояние треда (фаза reconnecting).
+        row.patch(p => ({ ...asSwitch(p), steps: steps.slice(-20), ...(sync ? { sync: { files: sync.files, ...(sync.done !== undefined ? { done: Math.min(sync.done, sync.files) } : {}), ...(sync.bytes !== undefined ? { bytes: sync.bytes } : {}) } } : {}), reconnect: reconnect ?? undefined }));
+        const wasReconnecting = state.phase === 'reconnecting';
+        if (reconnect) setState({ phase: 'reconnecting', reconnect });
+        else if (wasReconnecting) setState({ phase: 'preparing' });
         row.progress(message.slice(0, 300));
       },
       done(patch = {}) {
         // Незакрытые шаги подготовки к моменту хода закончились.
-        row.close(p => ({ ...asSwitch(p), ...patch, state: 'done', steps: asSwitch(p).steps.map(x => (x.state === 'running' ? { ...x, state: 'done' as const } : x)), sync: asSwitch(p).sync ? { ...asSwitch(p).sync!, done: undefined, etaMs: undefined } : undefined }));
+        row.close(p => ({ ...asSwitch(p), ...patch, reconnect: undefined, state: 'done', steps: asSwitch(p).steps.map(x => (x.state === 'running' ? { ...x, state: 'done' as const } : x)), sync: asSwitch(p).sync ? { ...asSwitch(p).sync!, done: undefined, etaMs: undefined } : undefined }));
         if (openSwitch === row) openSwitch = null;
       },
       fail(error, mismatches) {
-        row.close(p => ({ ...asSwitch(p), state: 'failed', error: error.slice(0, 300), ...(mismatches ? { mismatches: mismatches.slice(0, 20) } : {}) }));
+        row.close(p => ({ ...asSwitch(p), reconnect: undefined, state: 'failed', error: error.slice(0, 300), ...(mismatches ? { mismatches: mismatches.slice(0, 20) } : {}) }));
         if (openSwitch === row) openSwitch = null;
         setState({ phase: 'waiting' });
       },

@@ -85,8 +85,8 @@ test('0.3.8: живой ответ кабинета vclaude из кэша (14 м
   assert.ok(reading.kind === 'sample');
   assert.equal(Math.round(reading.windows[0]!.usedPercent!), sample.expected.usedPercent);
   assert.equal(reading.windows[0]!.remaining?.amount, sample.expected.remainingUnits);
-  // Старше 20 минут — честно «неизвестно».
-  assert.equal(stateOf(healthFromReading(reading, null, { connected: true, now: NOW + 7 * 60_000, policies })), 'unknown');
+  // 0.4.14: и старше 20 минут пакет с остатком > 0 — рабочий (у пакета нет сброса, пустой даст 402 в ходе).
+  assert.equal(stateOf(healthFromReading(reading, null, { connected: true, now: NOW + 7 * 60_000, policies })), 'available');
 });
 
 test('образцы у каскада и Thread Account Usage — один и тот же файл', { skip: !existsSync(TAU_SAMPLES_URL) && 'нет соседнего плагина (установленная копия)' }, () => {

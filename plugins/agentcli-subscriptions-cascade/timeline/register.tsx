@@ -21,7 +21,7 @@ import {
 } from './contract.ts';
 import { stageShort } from './presentation.ts';
 import type { ThreadScheme as SchemeData } from './server.ts';
-import { ChainScheme, ConfirmFormView, DecisionFormView, RouteDetails, StageSummary } from './views.tsx';
+import { ChainScheme, ConfirmFormView, DecisionFormView, RouteDetails, StageSummary, reconnectLine } from './views.tsx';
 import './timeline.css';
 
 const ContextCardRow = experimental_ThreadContextCardRow;
@@ -90,7 +90,9 @@ function useRouteState(threadId: string): RouteState | null {
 
 function StageSegment({ threadId, isExpanded, onToggle }: ExperimentalThreadContextSegmentProps) {
   const state = useRouteState(threadId);
-  return state ? <StageSummary state={state} expanded={isExpanded} onToggle={onToggle} /> : null;
+  // 0.4.14: таймер повторов связи тикает раз в секунду только в фазе reconnecting.
+  const now = useNow(state?.phase === 'reconnecting');
+  return state ? <StageSummary state={state} expanded={isExpanded} onToggle={onToggle} now={now} /> : null;
 }
 
 function StageSegmentDetails({ threadId, isExpanded, onToggle }: ExperimentalThreadContextSegmentProps) {
@@ -102,11 +104,13 @@ function StageSegmentDetails({ threadId, isExpanded, onToggle }: ExperimentalThr
 function StageCardRow({ threadId }: ExperimentalThreadContextCardProps) {
   const state = useRouteState(threadId);
   const [open, setOpen] = useState(false);
+  const now = useNow(state?.phase === 'reconnecting');
   if (!state?.stage) return null;
+  const reconnecting = state.phase === 'reconnecting' && state.reconnect ? reconnectLine(state.reconnect, now) : null;
   return (
     <>
-      <ContextCardRow icon="ArrowLeftRight" label={stageShort(state.stage)} title="Ступень каскада · схема по клику"
-        trailing={state.phase === 'running' ? 'ход' : state.phase === 'waiting' ? 'ждёт' : undefined} onClick={() => setOpen(v => !v)} />
+      <ContextCardRow icon="ArrowLeftRight" label={reconnecting ?? stageShort(state.stage)} title="Ступень каскада · схема по клику"
+        trailing={state.phase === 'running' ? 'ход' : state.phase === 'waiting' ? 'ждёт' : state.phase === 'reconnecting' ? 'связь' : undefined} onClick={() => setOpen(v => !v)} />
       {open && <div className="asc-tl-stage-details"><ThreadScheme threadId={threadId} fallback={state.stage} onClose={() => setOpen(false)} /></div>}
     </>
   );

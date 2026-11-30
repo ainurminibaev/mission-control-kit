@@ -1,0 +1,30 @@
+{
+  "id": "subscriptions-cascade-0-4-14",
+  "title": "Каскад подписок 0.4.14 — повторы при обрыве связи с машиной ступени, причина ошибки первой строкой, свежие лимиты",
+  "component": "agentcli-subscriptions-cascade",
+  "where": "server",
+  "kind": "command",
+  "applies": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "applicable",
+    "agentcli-subscriptions-cascade",
+    "0.4.14"
+  ],
+  "apply": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "apply",
+    "agentcli-subscriptions-cascade",
+    "0.4.14"
+  ],
+  "verify": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "check",
+    "agentcli-subscriptions-cascade",
+    "0.4.14"
+  ],
+  "rerun": "Актуальная работающая версия проходит проверку без установки.",
+  "rollback": "Установите предыдущий тег agentcli-subscriptions-cascade/v0.4.13."
+}

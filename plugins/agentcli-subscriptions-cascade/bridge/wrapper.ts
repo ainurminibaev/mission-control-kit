@@ -37,6 +37,24 @@ import {
 
 const MODEL_CATALOG_KIND = 'bb/provider-model-catalog';
 
+/** Предупреждение Claude Code о песочнице без socat/bubblewrap — шум, к причине хода не относится. */
+const SANDBOX_NOISE = /^\s*(?:⚠\s*)?Sandbox disabled:.*$|^\s*Commands will run WITHOUT sandboxing\..*$/u;
+const EXIT_HEADER = /^(Claude Code process exited with code -?\d+)\s*\n+\s*Claude Code stderr:\s*\n/u;
+
+/**
+ * 0.4.14: текст ошибки хода штатного моста Claude — «Claude Code process exited with code 1
+ * / Claude Code stderr: ⚠ Sandbox disabled… / <причина каскада>». Причина каскада (stderr
+ * запускателя) — первой строкой, предупреждение песочницы убирается, код выхода — в конце.
+ * Другой текст не меняется.
+ */
+export function cascadeErrorText(text: string): string {
+  const header = EXIT_HEADER.exec(text);
+  if (!header) return text;
+  const rest = text.slice(header[0].length).split('\n').filter(line => !SANDBOX_NOISE.test(line)).join('\n').trim();
+  if (!rest) return header[1]!;
+  return `${rest}\n\n(${header[1]})`;
+}
+
 export const BRIDGE_PROTOCOL_VERSION = 2;
 
 type Json = Record<string, unknown>;
@@ -256,6 +274,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
           }
         }
         changed = rewriteModelCatalog(d) || changed;
+        changed = rewriteErrorText(d) || changed;
         changed = rewriteProviderId(d) || changed;
       }
     }
@@ -273,6 +292,18 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     if (d.kind !== 'extension.state' || d.extensionKind !== MODEL_CATALOG_KIND) return false;
     d.payload = { models: catalogFrom(lastProviderOptions), selectedOnlyModels: selectedOnlyFrom(lastProviderOptions) };
     return true;
+  }
+
+  /** 0.4.14: ошибка и предупреждение хода — причина каскада первой строкой (cascadeErrorText). */
+  function rewriteErrorText(d: Json): boolean {
+    let changed = false;
+    for (const key of d.kind === 'provider.error' ? ['detail', 'message'] : d.kind === 'provider.warning' ? ['summary', 'details'] : []) {
+      const value = d[key];
+      if (typeof value !== 'string') continue;
+      const next = cascadeErrorText(value);
+      if (next !== value) { d[key] = next; changed = true; }
+    }
+    return changed;
   }
 
   /** `provider.rateLimits.providerId` зашит в штатном мосте — переписываем на наш. */

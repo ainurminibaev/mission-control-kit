@@ -56,6 +56,8 @@ export interface ExecutorDeps {
   /** Лимиты ступени для движка (реальные; тестовый источник подставляется здесь). */
   health(config: CascadeConfig, threadId: string): HealthLookup;
   refreshLimits(config: CascadeConfig, steps: readonly Step[]): Promise<void>;
+  /** 0.4.14: перечитать показание выбранной ступени, если оно устарело; true — перечитано. */
+  freshenStep?(config: CascadeConfig, stepId: string): Promise<boolean>;
   observeLimit(config: CascadeConfig, step: Step, event: unknown): void;
   sync: SyncPort | null;
 }
@@ -325,6 +327,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       await deps.refreshLimits(config, steps);
     },
     trace: line => bb.log.info(line),
+    ...(deps.freshenStep ? { freshenStep: deps.freshenStep } : {}),
     observeLimit: (config, step, observation: LimitObservation) => {
       // 0.3.5: уведомление app-server Codex — адаптеру Codex как есть (codexEventReading).
       const raw = observation.raw as { method?: unknown } | undefined;
@@ -359,6 +362,12 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       return bad ? { ok: false, message: `${bad[0]}: ${bad[1].message ?? bad[1].status}`, consent: null } : { ok: true, message: '', consent: null };
     } : undefined,
     now: Date.now,
+    // 0.4.14: проверка связи перед повтором подготовки — свежий список машин BB.
+    hostConnected: async hostId => {
+      const list = await bb.sdk.hosts.list({ signal: AbortSignal.timeout(5_000) }).catch(() => null);
+      const host = list?.find(h => h.id === hostId);
+      return host ? host.status === 'connected' : null;
+    },
     warn: message => bb.log.warn(message),
     ...consentAndHandoffPorts(bb),
   });

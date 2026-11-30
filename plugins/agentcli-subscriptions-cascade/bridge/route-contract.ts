@@ -48,6 +48,8 @@ export const routeNoteSchema = z.discriminatedUnion('kind', [
     steps: z.array(z.object({ label: text(80), ms: z.number().nonnegative(), state: z.enum(['running', 'done', 'failed']) })).max(20),
     sync: z.object({ files: z.number().nonnegative().optional(), done: z.number().nonnegative().optional(), bytes: z.number().nonnegative().optional() }).optional(),
     attempt: text(160).optional(),
+    /** 0.4.14: повторы связи с машиной ступени — для живого таймера. */
+    reconnect: z.object({ machine: text(80).min(1), attempt: z.number().int().min(1).max(20), of: z.number().int().min(1).max(20), startedAt: z.number().int().nonnegative(), nextAt: z.number().int().nonnegative().nullable() }).optional(),
   }),
   z.object({ kind: z.literal('state'), phase: z.enum(['idle', 'preparing', 'running', 'waiting']), stage: stageLabelSchema.nullable(), stepId: text(120).optional(), profileId: text(120).optional() }),
 ]);

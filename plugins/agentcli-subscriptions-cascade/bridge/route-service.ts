@@ -10,7 +10,7 @@ import { profileName } from '../pins.ts';
 import { bindingEpoch } from '../config.ts';
 import { grant, pruneConsents, type Consent } from '../consent.ts';
 import type { CascadeConfig, DiscoveredAccount, Step } from '../contract.ts';
-import { BUSY_RECHECK_MS, downgradeReason, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
+import { BUSY_RECHECK_MS, downgradeReason, skippedStepsLine, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
 import { previewText, usesTestQuota } from '../profiles.ts';
 import { buildHandoff, type ThreadEventRow } from './handoff.ts';
 import { briefRefusalText, briefTextFromEvents, checkBrief, BRIEF_PART_TITLES } from '../brief.ts';
@@ -138,6 +138,11 @@ export interface RouteDeps {
   health(config: CascadeConfig, threadId: string): HealthLookup;
   /** Освежить лимиты ступеней перед ходом в пределах бюджета. Ошибки не бросает. */
   refreshLimits(config: CascadeConfig, steps: readonly Step[]): Promise<void>;
+  /**
+   * 0.4.14: показание выбранной ступени старше positiveFreshSeconds — одно короткое чтение
+   * (≈4 с) перед решением; true — перечитано (решение принимается заново).
+   */
+  freshenStep?(config: CascadeConfig, stepId: string): Promise<boolean>;
   /** Событие лимита из потока CLI → монитор лимитов. */
   observeLimit(config: CascadeConfig, step: Step, observation: LimitObservation): void;
   threadInfo(threadId: string): Promise<ThreadInfo | null>;
@@ -159,6 +164,13 @@ export interface RouteDeps {
   /** Повторы шага подготовки при сбое (обрыв SSH, ошибка Mutagen). По умолчанию 2, пауза 5 с. */
   prepRetries?: number;
   prepRetryPauseMs?: number;
+  /**
+   * 0.4.14: паузы повторов подготовки при обрыве связи с машиной ступени («Host is not
+   * connected», ошибка вызова машины). По умолчанию UNREACHABLE_RETRY_PAUSES_MS.
+   */
+  unreachableRetryPausesMs?: readonly number[];
+  /** 0.4.14: на связи ли машина сейчас (список машин BB). null — неизвестно (порта нет, сбой). */
+  hostConnected?(hostId: string): Promise<boolean | null>;
   /**
    * Ленивая настройка машины ступени при первом ходе (мастер без шагов, требующих
    * согласия). consent — текст разрешения, если без него не обойтись.
@@ -303,6 +315,38 @@ export function refusalText(source: string, reason: string): string {
 /** Ошибка прежнего экземпляра плагина после переустановки. */
 export { RETIRED };
 
+/** 0.4.14: паузы повторов при обрыве связи с машиной ступени — ≈1,5 мин на возврат машины. */
+export const UNREACHABLE_RETRY_PAUSES_MS: readonly number[] = [10_000, 30_000, 60_000];
+/** 0.4.14: сколько машина, не вернувшаяся за повторы, не участвует в выборе ступени. */
+export const UNREACHABLE_HOLD_MS = 5 * 60_000;
+/** Сбой подготовки — это обрыв связи с машиной (а не ошибка настройки или файлов). */
+const CONNECTIVITY = /host is not connected|not connected|is offline|ошибка вызова машины|не на связи|session is not running|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|socket hang up/iu;
+export function isConnectivityFailure(outcome: SyncOutcome): boolean {
+  return !outcome.ok && outcome.reason === 'error' && CONNECTIVITY.test(outcome.message);
+}
+/** «1 мин 40 с», «45 с». */
+export function waitedText(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s >= 60 ? `${Math.floor(s / 60)} мин${s % 60 ? ` ${s % 60} с` : ''}` : `${s} с`;
+}
+
+/** Машины без связи (0.4.14): hostId → до когда не участвуют в выборе и с какого момента. */
+export type UnreachableHosts = Map<string, { until: number; since: number; waitedMs: number }>;
+
+/** Ступени машины без связи — недоступны (не исчерпаны) до конца отметки. */
+export function withUnreachable(base: HealthLookup, config: CascadeConfig, hosts: UnreachableHosts, now: number): HealthLookup {
+  if (hosts.size === 0) return base;
+  return (stepId, modelId) => {
+    const hostId = config.steps.find(st => st.id === stepId)?.hostId;
+    const mark = hostId ? hosts.get(hostId) : undefined;
+    if (mark && now < mark.until) {
+      const until = new Date(mark.until).toISOString().slice(11, 16);
+      return { available: false, exhausted: false, unknown: false, resetsAt: null, reason: `нет связи с машиной (ждал ${waitedText(mark.waitedMs)}; снова пробую после ${until} UTC)` };
+    }
+    return base(stepId, modelId);
+  };
+}
+
 /** Сбои подготовки, после которых ступень пропускается и берётся следующая (конфликт файлов — нет). */
 const FALLBACK_REASONS = new Set(['error', 'not-configured', 'unsupported', 'sync-off']);
 
@@ -334,6 +378,13 @@ export function stageLabel(config: CascadeConfig, target: { stepId: string; host
     ...(step?.label ? { account: step.label.slice(0, 80) } : {}),
     ...(model ? { model: model.slice(0, 80) } : {}),
   };
+}
+
+/** 0.4.14: «iTAB BI · Claude (vclaude)» — ступень для строки пропусков. */
+function stepTitle(config: CascadeConfig, stepId: string): string {
+  const st = config.steps.find(x => x.id === stepId);
+  if (!st) return stepId;
+  return `${machineLabel(config, st.hostId)} · ${providerLabel(st.providerId)}${st.label ? ` (${st.label})` : ''}`.slice(0, 80);
 }
 
 function anchorHostId(config: CascadeConfig): string | null {
@@ -495,7 +546,10 @@ export class ActiveTurns {
   }
 }
 
-export function createRouteService(deps: RouteDeps): RouteService {
+export function createRouteService(rawDeps: RouteDeps): RouteService {
+  // 0.4.14: машины, не вернувшиеся за повторы подготовки, — общие для всех тредов сервера.
+  const unreachable: UnreachableHosts = new Map();
+  const deps: RouteDeps = { ...rawDeps, health: (config, threadId) => withUnreachable(rawDeps.health(config, threadId), config, unreachable, rawDeps.now()) };
   const warn = deps.warn ?? (() => {});
   // Один ход треда за раз: параллельные запуски CLI одного треда (пробы
   // контекста) не должны одновременно двигать синхронизацию.
@@ -764,6 +818,12 @@ export function createRouteService(deps: RouteDeps): RouteService {
       };
       mark('машина, согласия, писатель');
       let decision: Decision = pick();
+      // 0.4.14: выбранная ступень с устаревшим показанием — одно короткое чтение и решение заново.
+      if ((decision.kind === 'run' || decision.kind === 'confirm') && deps.freshenStep) {
+        const refreshed = await deps.freshenStep(config, decision.stepId).catch(() => false);
+        if (refreshed) decision = pick();
+        mark('свежие лимиты выбранной ступени');
+      }
       // Правило потомков исчерпано, выключено или не приняло ход: режим `fallback` — ход по
       // «Авто» без S11; `wait` (по умолчанию) — ждать сброса или спросить владельца (0.3.5).
       // Неизвестная квота Codex — не повод (профиль пробует ступень, onUnknown: try).
@@ -853,7 +913,13 @@ export function createRouteService(deps: RouteDeps): RouteService {
           threadUntil: decision.triggerResetAt,
           allowForever: true,
         };
-        return { action: 'confirm', prompt, providerId: decision.providerId, notes: [{ kind: 'state', phase: 'waiting', stage: to, stepId: decision.stepId, profileId }] };
+        // 0.4.14: почему карточка ведёт не на первую ступень — строкой в ленте.
+        const skippedLine = skippedStepsLine({
+          config, requestedModel: profileId, accounts: deps.accounts(), now,
+          thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped] },
+          health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks), config, worktree), ignoreHome: codexRouted,
+        }, decision, stepId => stepTitle(config, stepId));
+        return { action: 'confirm', prompt, providerId: decision.providerId, notes: [{ kind: 'state', phase: 'waiting', stage: to, stepId: decision.stepId, profileId }, ...(skippedLine ? [{ kind: 'notice' as const, message: skippedLine.slice(0, 300) }] : [])] };
       }
 
       // decision.kind === 'run'
@@ -868,6 +934,17 @@ export function createRouteService(deps: RouteDeps): RouteService {
       }, decision, stepId => { const st = config.steps.find(x => x.id === stepId); return st ? machineLabel(config, st.hostId) : stepId; },
       (rowKey, providerId) => (rowKey ? config.models.find(r => r.key === rowKey)?.displayName.split(/\s+/u)[0] : null) ?? providerLabel(providerId));
       if (downgrade) notes.push({ kind: 'notice', message: downgrade.slice(0, 300) });
+      else {
+        // 0.4.14: та же модель, но не первая ступень — какие пропущены и почему.
+        const skippedLine = skippedStepsLine({
+          config, requestedModel: profileId, accounts: deps.accounts(), now,
+          thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped] },
+          health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks), config, worktree), ignoreHome: codexRouted,
+        }, decision, stepId => stepTitle(config, stepId));
+        // Только при смене ступени: тред, который стоит на своей ступени, строку каждый ход не получает.
+        const isSwitch = stored.lastRun === null || stored.lastRun.stepId !== decision.stepId;
+        if (skippedLine && isSwitch) notes.push({ kind: 'notice', message: skippedLine.slice(0, 300) });
+      }
       const to = stageLabel(config, decision);
       if (!input.probe && decision.providerId !== input.provider) {
         // Другой провайдер (Claude ↔ Codex): его ход ведёт штатный мост другого
@@ -946,13 +1023,36 @@ export function createRouteService(deps: RouteDeps): RouteService {
         const sleep = deps.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
         // Сбой шага (обрыв SSH, ошибка Mutagen, машина уснула) — повтор с паузой, без молчаливого ожидания.
         const retries = deps.prepRetries ?? 2;
+        // 0.4.14: обрыв связи с машиной — отдельные повторы с нарастающей паузой и проверкой связи.
+        let lostMs = 0;
+        let lostTries = 0;
+        const reconnect = async (failed: SyncOutcome): Promise<SyncOutcome> => {
+          const pauses = deps.unreachableRetryPausesMs ?? UNREACHABLE_RETRY_PAUSES_MS;
+          const lostAt = deps.now();
+          let result = failed;
+          for (let i = 0; i < pauses.length && isConnectivityFailure(result) && deps.now() - prepStarted < deadline; i += 1) {
+            const pause = pauses[i]!;
+            prep.attempt(input.threadId, `${to.machine}: нет связи с машиной — повтор ${i + 1}/${pauses.length} через ${waitedText(pause)}`);
+            prep.reconnect(input.threadId, { machine: to.machine, attempt: i + 1, of: pauses.length, startedAt: lostAt, nextAt: deps.now() + pause });
+            await sleep(pause);
+            lostTries = i + 1;
+            const online = deps.hostConnected ? await deps.hostConnected(decision.hostId).catch(() => null) : null;
+            // Машина всё ещё не на связи по списку BB — подготовку не дёргаем, ждём дальше.
+            if (online === false && !result.ok) { result = { ...result, message: `${to.machine} не на связи (Host is not connected)` }; continue; }
+            result = await prepareOnce();
+          }
+          lostMs += deps.now() - lostAt;
+          prep.reconnect(input.threadId, null);
+          return result;
+        };
         const prepare = async (): Promise<SyncOutcome> => {
           let result: SyncOutcome = await prepareOnce();
-          for (let attempt = 1; attempt <= retries && !result.ok && result.reason === 'error' && deps.now() - prepStarted < deadline; attempt += 1) {
+          for (let attempt = 1; attempt <= retries && !result.ok && result.reason === 'error' && !isConnectivityFailure(result) && deps.now() - prepStarted < deadline; attempt += 1) {
             prep.attempt(input.threadId, `повтор ${attempt + 1}/${retries + 1}: ${result.message.slice(0, 100)}`);
             await sleep(deps.prepRetryPauseMs ?? 5_000);
             result = await prepareOnce();
           }
+          if (isConnectivityFailure(result)) result = await reconnect(result);
           prep.attempt(input.threadId, null);
           return result;
         };
@@ -964,7 +1064,7 @@ export function createRouteService(deps: RouteDeps): RouteService {
           return { action: 'refuse', retryable: true, retryAs: 'overload', message, notes: [{ kind: 'problem', message, stage: to, stepId: decision.stepId }] };
         }
         // Машина не настроена (нет SSH, Mutagen, папки) — недостающие шаги мастера сейчас, затем ещё раз.
-        if (!outcome.ok && (outcome.reason === 'not-configured' || outcome.reason === 'error') && deps.ensureMachine) {
+        if (!outcome.ok && (outcome.reason === 'not-configured' || outcome.reason === 'error') && !isConnectivityFailure(outcome) && deps.ensureMachine) {
           prep.attempt(input.threadId, `настройка ${to.machine}: мастер`);
           const ensured = await deps.ensureMachine(decision.hostId).catch((error: unknown) => ({ ok: false, message: String(error), consent: null as string | null }));
           if (ensured.ok) outcome = await prepare();
@@ -1001,6 +1101,19 @@ export function createRouteService(deps: RouteDeps): RouteService {
           }
           const message = refusalText(`синхронизация ${to.machine}`, `${outcome.message}; на опоре ступеней нет`);
           return { action: 'refuse', retryable: false, message, notes: [...notes, line, { kind: 'problem', message: message.slice(0, 300), stage: to, stepId: decision.stepId, note: REFUSAL_ACTIONS }] };
+        }
+        if (isConnectivityFailure(outcome) && skipped.length < config.steps.length) {
+          // 0.4.14: машина не вернулась за повторы — её ступени вне выбора UNREACHABLE_HOLD_MS
+          // (для всех тредов), ход идёт заново по обычным правилам: run, карточка или ожидание.
+          const at = deps.now();
+          unreachable.set(decision.hostId, { until: at + UNREACHABLE_HOLD_MS, since: at - lostMs, waitedMs: lostMs });
+          const why = `${to.machine}: нет связи с машиной — ждал ${waitedText(lostMs)} (${lostTries} повт.); ступени ${to.machine} пропускаю ${Math.round(UNREACHABLE_HOLD_MS / 60_000)} мин`;
+          const line: RouteNote = { kind: 'problem', message: why.slice(0, 300), stage: to, stepId: decision.stepId };
+          prep.attempt(input.threadId, `${to.machine} без связи → следующая ступень`);
+          const next = await routeOnce(input, [...skipped, decision.stepId]);
+          if (next.action !== 'refuse') return { ...next, notes: [...notes, line, ...next.notes] };
+          const message = refusalText(`связь с ${to.machine}`, `нет связи с машиной (ждал ${waitedText(lostMs)}); другие ступени: ${next.message.replace(/^Ход не запущен: Каскад подписок → /u, '')}`);
+          return { ...next, message, notes: [...notes, line, ...next.notes] };
         }
         if (!outcome.ok) {
           // Подготовка на этой ступени не удалась и не из-за конфликта файлов:

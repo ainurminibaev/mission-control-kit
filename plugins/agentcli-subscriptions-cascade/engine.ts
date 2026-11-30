@@ -435,3 +435,28 @@ export function downgradeReason(input: SelectInput, chosen: Target, label: (step
   });
   return `${modelName(top.rowKey, top.providerId)} недоступен: ${[...new Set(reasons)].join(', ')} → ${modelName(picked.rowKey, picked.providerId)}`;
 }
+
+/**
+ * 0.4.14: ход ушёл не на первую ступень плана — какие ступени пропущены и почему, одной
+ * строкой: «Пропущены: Tru · Claude — исчерпан (Weekly limit); iTAB BI · Claude — нет связи
+ * с машиной (…) → UA · Claude». null — выбрана первая ступень плана.
+ */
+export function skippedStepsLine(input: SelectInput, chosen: Target, label: (stepId: string) => string): string | null {
+  const plan = buildPlan(input);
+  if (!Array.isArray(plan)) return null;
+  const live = plan.filter(a => a.skip === null);
+  const pickedIndex = live.findIndex(a => a.stepId === chosen.stepId && a.modelId === chosen.modelId);
+  if (pickedIndex <= 0) return null;
+  const seen = new Set<string>([chosen.stepId]);
+  const parts: string[] = [];
+  for (const a of live.slice(0, pickedIndex)) {
+    if (seen.has(a.stepId)) continue;
+    seen.add(a.stepId);
+    const h = input.health(a.stepId, a.modelId);
+    const kind = h.exhausted ? 'исчерпан' : !h.available ? 'недоступна' : h.unknown ? 'квота неизвестна' : input.thread.skippedStepIds.includes(a.stepId) ? 'пропущена в этом ходе' : 'занята или возврат позже';
+    const detail = h.reason && !h.reason.startsWith(kind) ? ` (${h.reason.replace(/^квота неизвестна: /u, '').slice(0, 90)})` : '';
+    parts.push(`${label(a.stepId)} — ${kind}${detail}`);
+  }
+  if (parts.length === 0) return null;
+  return `Пропущены: ${parts.join('; ')} → ${label(chosen.stepId)}`;
+}

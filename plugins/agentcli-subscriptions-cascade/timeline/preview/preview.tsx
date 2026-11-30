@@ -14,6 +14,7 @@ import { CascadeDiagram } from '../../profiles-view.tsx';
 import { confirmRequestSchema, decisionRequestSchema, type RoutePayload, type RouteState } from '../contract.ts';
 import { confirmTitle, createRouteTimeline, type RouteDelta } from '../emitter.ts';
 import type { RoutePresentation } from '../presentation.ts';
+import { useEffect } from 'react';
 import { ConfirmFormView, DecisionFormView, RouteDetails, StageSummary } from '../views.tsx';
 import '../../app.css';
 import '../timeline.css';
@@ -136,7 +137,7 @@ const User = ({ children }: { children: ReactNode }) => <div className="bb-user"
 const Assistant = ({ children }: { children: ReactNode }) => <div className="bb-assistant">{children}</div>;
 const Working = ({ label = 'Working...' }: { label?: string }) => <div className="bb-working"><span className="bb-shine">{label}</span></div>;
 
-function Composer({ stage, card, stageExpanded, renderScheme }: { stage?: RouteState | null; card?: ReactNode; stageExpanded?: boolean; renderScheme?: (close: () => void) => ReactNode }) {
+function Composer({ stage, card, stageExpanded, renderScheme, nowLive }: { stage?: RouteState | null; card?: ReactNode; stageExpanded?: boolean; renderScheme?: (close: () => void) => ReactNode; nowLive?: number }) {
   const [expanded, setExpanded] = useState(stageExpanded ?? false);
   return (
     <div className="bb-composer-stack">
@@ -144,7 +145,7 @@ function Composer({ stage, card, stageExpanded, renderScheme }: { stage?: RouteS
       <div className="bb-context">
         <span className="bb-context-seg"><svg viewBox="0 0 16 16" className="bb-ctx-icon" aria-hidden><path d="M5 3v6a3 3 0 0 0 3 3h4M10 10l2 2-2 2" /></svg>bb/ui-thr_t5ikg</span>
         <span className="bb-context-seg">3 файла <span className="bb-add">+42</span> <span className="bb-del">−7</span></span>
-        {stage && <StageSummary state={stage} expanded={expanded} onToggle={() => setExpanded(v => !v)} />}
+        {stage && <StageSummary state={stage} expanded={expanded} onToggle={() => setExpanded(v => !v)} now={nowLive} />}
       </div>
       {expanded && stage && renderScheme && <div className="bb-context-details"><div className="asc-tl-scheme">{renderScheme(() => setExpanded(false))}</div></div>}
       <div className="bb-composer">
@@ -247,6 +248,26 @@ function ConfirmScheme() {
   );
 }
 
+// 0.4.14: повторы связи с машиной ступени — живой таймер в строке и в метке ступени.
+function ReconnectTurn() {
+  const startedAt = Date.now() - 24_000;
+  const reconnect = { machine: 'iTAB BI', attempt: 2, of: 3, startedAt, nextAt: startedAt + 10_000 + 30_000 };
+  const row: Row = { ...switched[0]!, status: 'pending', payload: { ...switched[0]!.payload, state: 'running', reconnect } as RoutePayload };
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  return (
+    <Frame title="Связь с машиной ступени">
+      <User>возьми у конкурентов</User>
+      <div className="bb-row bb-row-open">
+        <div className="bb-row-head bb-row-static"><span className="bb-row-label bb-shine">⟳ iTAB BI: нет связи — повтор 2/3</span></div>
+        <div className="bb-row-body"><RouteDetails payload={row.payload} now={now} timeZone={TZ} /></div>
+      </div>
+      <div className="bb-spacer" />
+      <Composer stage={{ phase: 'reconnecting', stage: MAC, reconnect, at: NOW }} nowLive={now} />
+    </Frame>
+  );
+}
+
 function DecisionTurn() {
   return (
     <Frame title="Лимиты перед ходом">
@@ -274,6 +295,7 @@ function App() {
     case 'confirm': return <ConfirmTurn />;
     case 'confirm-scheme': return <ConfirmScheme />;
     case 'decision': return <DecisionTurn />;
+    case 'reconnect': return <ReconnectTurn />;
     default: return <NormalTurn />;
   }
 }

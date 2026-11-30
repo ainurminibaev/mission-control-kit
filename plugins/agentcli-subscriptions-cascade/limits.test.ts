@@ -52,7 +52,9 @@ test('свежесть: старое и кэшированное показан�
   assert.equal(healthFromReading(fresh, null, { connected: true, now: NOW + 16 * 60_000, policies }).unknown, true);
   assert.equal(healthFromReading(fresh, null, { connected: true, now: NOW + 120_000, policies: { ...policies, staleOkMinutes: 0 } }).unknown, true);
   const tight = readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly', usedPercent: 95, resetsAt: iso(NOW + 86_400_000) }]), stage, NOW - 30_000, true);
-  assert.equal(healthFromReading(tight, null, { connected: true, now: NOW + 120_000, policies }).unknown, true, 'без запаса (95 %) старое показание — неизвестно');
+  // 0.4.14: порога 90 % нет — 95 % не исчерпано, недавнее показание рабочее.
+  assert.equal(healthFromReading(tight, null, { connected: true, now: NOW + 120_000, policies }).unknown, false, '95 % без исчерпания — известна');
+  assert.equal(healthFromReading(tight, null, { connected: true, now: NOW + 16 * 60_000, policies }).unknown, true, 'старше staleOkMinutes — неизвестна');
   const cached = readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly', usedPercent: 10, resetsAt: iso(NOW + 86_400_000) }]), stage, NOW, false);
   assert.equal(healthFromReading(cached, null, { connected: true, now: NOW, policies }).unknown, true);
   assert.equal(healthFromReading(undefined, null, { connected: false, now: NOW, policies }).available, false);
@@ -79,6 +81,14 @@ test('пакет vclaude: остаток в единицах, без проце�
   const expired = readingFromPackageUsage({ usage: { ...raw.usage, endsAt: iso(NOW - 1) } }, gateway, NOW);
   assert.equal(healthFromReading(expired, null, { connected: true, now: NOW, policies }).exhausted, true);
   assert.equal(readingFromPackageUsage({ usage: null, error: 'нет входа' }, gateway, NOW).kind, 'unknown');
+});
+
+test('0.4.14: пакет vclaude с остатком > 0 — рабочий и по старому показанию (92 % израсходовано)', () => {
+  const gateway: Stage = { ...stage, hostId: 'host_bi', authority: 'gateway', quotaSource: 'vclaude' };
+  const old = NOW - 3 * 3_600_000;
+  const r = readingFromPackageUsage({ usage: { fetchedAt: iso(old), limitUnits: 550_000_000, remainingUnits: 44_000_000, endsAt: iso(NOW + 30 * 86_400_000) } }, gateway, old);
+  const h = healthFromReading(r, null, { connected: true, now: NOW, policies });
+  assert.deepEqual([h.available, h.exhausted, h.unknown], [true, false, false]);
 });
 
 test('0.4.9: пакет vclaude, исчерпанный по старому показанию, не держит ступень — квота неизвестна', () => {

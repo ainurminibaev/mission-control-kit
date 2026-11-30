@@ -99,7 +99,7 @@ test('S8: «Отложено файлов» при успешной синхро
   const svc = routes(async hostId => ({ ...okAt(hostId), notices: hostId === MAC ? [`Отложено файлов Mac: 1 изменённых, 0 удалённых — ${qdir}`] : [] }));
   const out = await svc.routeTurn(turn);
   assert.equal(out.action, 'run');
-  const notice = out.notes.find(n => n.kind === 'notice');
+  const notice = out.notes.find(n => n.kind === 'notice' && n.message.includes('Отложено'));
   assert.ok(notice && notice.kind === 'notice' && notice.message.includes(qdir), 'уведомление с путём карантина');
   assert.ok(!out.notes.some(n => n.kind === 'sync' && /Отложено/u.test(n.detail ?? '')), 'не спрятано в подробностях flush');
 

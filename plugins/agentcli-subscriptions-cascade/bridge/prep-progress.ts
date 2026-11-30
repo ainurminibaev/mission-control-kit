@@ -24,7 +24,11 @@ export interface PrepState {
   transfer: { phase: string; files: number | null; done: number | null; bytes: number | null } | null;
   /** Что делает каскад после сбоя: «повтор 2/3: …», «Mac пропущена → UA». */
   attempt: string | null;
+  /** 0.4.14: повторы связи с машиной ступени (живой таймер). */
+  reconnect?: Reconnect | null;
 }
+
+export interface Reconnect { machine: string; attempt: number; of: number; startedAt: number; nextAt: number | null }
 
 const STEP_LABELS: Record<SyncStepKind, string> = {
   mount: 'папка на опоре', create: 'сессии Mutagen', quarantine: 'карантин опоздавших записей', 'env-read': 'права .env',
@@ -63,6 +67,10 @@ export function withAttempt(state: PrepState, attempt: string | null): PrepState
   return { ...state, attempt };
 }
 
+export function withReconnect(state: PrepState, reconnect: Reconnect | null): PrepState {
+  return { ...state, reconnect };
+}
+
 const grouped = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/gu, ' ');
 
 /** 0:47, 1:12, 12:05. */
@@ -83,15 +91,23 @@ export function prepNote(state: PrepState, now: number): PrepNote {
   const t = state.transfer;
   return {
     kind: 'prep', reason: state.reason, from: state.from, to: state.to, stepId: state.stepId,
-    phase: phaseOf(state).slice(0, 120), elapsedMs: Math.max(0, now - state.startedAt),
-    steps: state.steps.slice(-20).map(s => ({ label: s.label.slice(0, 80), ms: s.state === 'running' ? Math.max(0, now - s.startedAt) : s.ms, state: s.state })),
+    // Во время повторов связи заметка не меняется между попытками (таймер считает интерфейс).
+    phase: phaseOf(state).slice(0, 120), elapsedMs: Math.max(0, (state.reconnect ? state.reconnect.startedAt : now) - state.startedAt),
+    steps: state.steps.slice(-20).map(s => ({ label: s.label.slice(0, 80), ms: s.state === 'running' ? Math.max(0, (state.reconnect ? state.reconnect.startedAt : now) - s.startedAt) : s.ms, state: s.state })),
     ...(t && (t.files !== null || t.done !== null) ? { sync: { ...(t.files !== null ? { files: t.files } : {}), ...(t.done !== null ? { done: t.done } : {}), ...(t.bytes !== null ? { bytes: t.bytes } : {}) } } : {}),
     ...(state.attempt ? { attempt: state.attempt.slice(0, 160) } : {}),
+    ...(state.reconnect ? { reconnect: { ...state.reconnect, machine: state.reconnect.machine.slice(0, 80) } } : {}),
   };
 }
 
 /** «Подготовка Mac: синхронизация Tru → Mac · 2 341 / 10 520 файлов · 23 % · 0:47». */
 export function prepMessage(note: PrepNote): string {
+  // 0.4.14: идут повторы связи — строка о них (ключ ленты не меняется каждую секунду: без «сейчас»).
+  if (note.reconnect) {
+    const r = note.reconnect;
+    const when = r.nextAt !== null ? ` в ${new Date(r.nextAt).toISOString().slice(11, 19)} UTC` : '';
+    return `${r.machine}: нет связи — повтор ${r.attempt}/${r.of}${when}`;
+  }
   const parts = [`Подготовка ${note.to.machine}: ${note.phase}`];
   const files = note.sync?.files;
   const done = note.sync?.done;
@@ -117,6 +133,10 @@ export class PrepTracker {
   attempt(threadId: string, text: string | null): void {
     const state = this.states.get(threadId);
     if (state) this.states.set(threadId, withAttempt(state, text));
+  }
+  reconnect(threadId: string, reconnect: Reconnect | null): void {
+    const state = this.states.get(threadId);
+    if (state) this.states.set(threadId, withReconnect(state, reconnect));
   }
   end(threadId: string): void { this.states.delete(threadId); }
   note(threadId: string): PrepNote | null {

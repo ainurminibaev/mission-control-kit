@@ -303,8 +303,10 @@ test('маршрут S1: Tru исчерпан — ход на Mac, строка 
   assert.match(machines ?? '', /Tru=host_tru/u);
   assert.match(r.whereNote ?? '', /^\[Каскад: этот ход выполняется на Mac/u, 'ход не на машине треда — строка «где я выполняюсь»');
   const kinds = r.notes.map(n => n.kind);
-  assert.deepEqual(kinds, ['switch', 'sync', 'run', 'state']);
-  const sw = r.notes[0]!;
+  // 0.4.14: первая строка — какие ступени пропущены и почему (Tru исчерпан).
+  assert.deepEqual(kinds, ['notice', 'switch', 'sync', 'run', 'state']);
+  assert.match(r.notes[0]!.kind === 'notice' ? r.notes[0]!.message : '', /^Пропущены: Tru · Claude \(Max 20\) — исчерпан/u);
+  const sw = r.notes[1]!;
   assert.ok(sw.kind === 'switch' && sw.reason === 'start' && sw.to.machine === cfg().machines.find(m => m.hostId === MAC)!.label);
   assert.deepEqual(fx.syncCalls, [`prepare:${MAC}`]);
   const done = await fx.routes.finishTurn({ threadId: 'thr_1', stepId: MAC_GW, hostId: MAC, exitCode: 0, limits: [{ status: 'rejected', resetsAt: 5, windowType: 'five_hour' }] });
