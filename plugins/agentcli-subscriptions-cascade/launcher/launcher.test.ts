@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -186,13 +186,17 @@ test('0.4.10: файл сессии больше прокрутки термин
   const fx = remoteFixture();
   // Почти несжимаемая сессия (картинки в base64): gzip+base64 больше прокрутки.
   const put = Buffer.from(Array.from({ length: 40 }, () => JSON.stringify({ image: randomBytes(45_000).toString('base64') })).join('\n') + '\n');
+  // Копии у запускателя нет — большой файл со ступени возвращается целиком (S-кадры).
+  const remoteFile = claudeSessionPath(fx.cwd, SID, { CLAUDE_CONFIG_DIR: fx.remoteConfig });
   const run = (ackWindow?: number, pauseMs = 20, scrollbackBytes = 1_600_000) => {
+    mkdirSync(join(remoteFile, '..'), { recursive: true });
+    writeFileSync(remoteFile, put);
     const stdin = new PassThrough();
     let returned: Buffer | null = null;
     setTimeout(() => stdin.write('ещё\n'), 50);
     return runRemote({
       api: fakeTerminalApi(fx.env, { scrollbackBytes }), hostId: 'host_bi', cwd: fx.cwd, command: 'claude', args: [`--resume=${SID}`],
-      env: {}, session: { id: SID, put, get: true }, stdin, stdout: collect(), stderr: collect(),
+      env: {}, session: { id: SID, put: null, get: true }, stdin, stdout: collect(), stderr: collect(),
       onSession: data => { returned = data; }, pollMs: 10, idlePollMs: 20, sleep: ms => new Promise(r => setTimeout(r, Math.min(ms, pauseMs))),
       ...(ackWindow === undefined ? {} : { ackWindow }),
     }).then(result => ({ result, returned: returned as Buffer | null }));
@@ -224,6 +228,84 @@ test('0.4.11: сессии нет у запускателя, но есть на 
   assert.deepEqual((JSON.parse(stdout.text().trim()) as { args: string[] }).args, [`--resume=${SID}`]);
   assert.match(stderr.text(), /продолжение \(--resume\)/u);
   assert.equal(String(returned).trim().split('\n').length, 2);
+});
+
+// 0.4.12: передача только недостающей части файла сессии — все случаи.
+async function deltaRun(fx: ReturnType<typeof remoteFixture>, local: Buffer | null, stage: Buffer | null) {
+  const remoteFile = claudeSessionPath(fx.cwd, SID, { CLAUDE_CONFIG_DIR: fx.remoteConfig });
+  mkdirSync(join(remoteFile, '..'), { recursive: true });
+  if (stage) writeFileSync(remoteFile, stage); else rmSync(remoteFile, { force: true });
+  const stdin = new PassThrough();
+  const logs: string[] = [];
+  let returned: Buffer | null = null;
+  setTimeout(() => stdin.write('новый ход\n'), 50);
+  const result = await runRemote({
+    api: fakeTerminalApi(fx.env), hostId: 'host_bi', cwd: fx.cwd, command: 'claude', args: [local ? `--resume=${SID}` : `--session-id=${SID}`],
+    env: {}, session: { id: SID, put: local, get: true }, stdin, stdout: collect(), stderr: collect(),
+    onSession: data => { returned = data; }, log: line => logs.push(line),
+    pollMs: 10, idlePollMs: 20, sleep: ms => new Promise(r => setTimeout(r, Math.min(ms, 20))),
+  });
+  const stageAfter = readFileSync(remoteFile);
+  const bytes = (re: RegExp) => { const m = logs.map(l => re.exec(l)).find(Boolean); return m ? Number(m[1]) : null; };
+  return { result, returned: returned as Buffer | null, stageAfter, put: bytes(/^session put (\d+)B/u), get: bytes(/^session get (\d+)B/u) };
+}
+const turnLine = '{"turn":"новый ход"}\n';
+
+test('0.4.12: на ступени файла нет — едет целиком, обратно только новый хвост', async () => {
+  const fx = remoteFixture();
+  const local = Buffer.from('{"turn":"1"}\n{"turn":"2"}\n');
+  const r = await deltaRun(fx, local, null);
+  assert.equal(r.result.code, 3);
+  assert.equal(r.put, local.length);
+  assert.equal(r.get, Buffer.byteLength(turnLine));
+  assert.equal(String(r.returned), String(local) + turnLine);
+  assert.ok(r.returned!.equals(r.stageAfter));
+});
+
+test('0.4.12: на ступени старое начало — едет только недостающий хвост', async () => {
+  const fx = remoteFixture();
+  const old = Buffer.from(`{"image":"${'x'.repeat(50_000)}"}\n`);
+  const local = Buffer.concat([old, Buffer.from('{"turn":"на Tru"}\n')]);
+  const r = await deltaRun(fx, local, old);
+  assert.equal(r.put, local.length - old.length);
+  assert.equal(r.get, Buffer.byteLength(turnLine));
+  assert.equal(String(r.returned), String(local) + turnLine);
+});
+
+test('0.4.12: на ступени та же сессия (прошлый ход был там) — туда 0 байт', async () => {
+  const fx = remoteFixture();
+  const local = Buffer.from(`{"image":"${'y'.repeat(50_000)}"}\n`);
+  const r = await deltaRun(fx, local, local);
+  assert.equal(r.put, 0);
+  assert.equal(r.get, Buffer.byteLength(turnLine));
+  assert.equal(String(r.returned), String(local) + turnLine);
+});
+
+test('0.4.12: на ступени копия длиннее нашей (наша не вернулась) — её не затираем', async () => {
+  const fx = remoteFixture();
+  const local = Buffer.from('{"turn":"1"}\n');
+  const stage = Buffer.from('{"turn":"1"}\n{"turn":"2 на BI"}\n');
+  const r = await deltaRun(fx, local, stage);
+  assert.equal(r.put, 0);
+  assert.equal(String(r.returned), String(stage) + turnLine);
+  assert.equal(r.get, stage.length - local.length + Buffer.byteLength(turnLine));
+});
+
+test('0.4.12: копии разошлись — едет целиком, копия ступени заменяется нашей', async () => {
+  const fx = remoteFixture();
+  const local = Buffer.from('{"turn":"A"}\n{"turn":"B"}\n');
+  const r = await deltaRun(fx, local, Buffer.from('{"turn":"чужое"}\n'));
+  assert.equal(r.put, local.length);
+  assert.equal(String(r.returned), String(local) + turnLine);
+});
+
+test('0.4.12: у запускателя копии нет — на ступени сессия продолжается, обратно целиком', async () => {
+  const fx = remoteFixture();
+  const stage = Buffer.from('{"turn":"на BI"}\n');
+  const r = await deltaRun(fx, null, stage);
+  assert.equal(r.put, null);
+  assert.equal(String(r.returned), String(stage) + turnLine);
+  assert.equal(r.get, r.returned!.length);
 });
 
 test('0.3.0 п.7: агент на машине ступени — свой адрес сервера и bb, тред от запускателя, хранилище треда на этой машине', async () => {

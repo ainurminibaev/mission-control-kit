@@ -9,7 +9,10 @@
 //   O <seq> <b64>           кусок stdout CLI (seq — непрерывный счётчик кадров O)
 //   E <b64>                 кусок stderr CLI
 //   S <b64>                 кусок файла сессии (gzip), после выхода CLI
-//   SE <sha256|none>        конец файла сессии
+//   SE <sha256|none> [от]   конец файла сессии; «от» — S несут только хвост с этого
+//                           байта (начало запускатель берёт из своей копии, 0.4.12)
+//   Q <байт> <sha256> <0|1> файл сессии здесь: длина, sha256, продолжает ли он копию
+//                           запускателя (ответ на B с sessionQuery, 0.4.12)
 //   X <код> <сигнал|->      CLI завершился; после X кадров нет
 //   F <b64 сообщения>       авария агента
 //   H                       сердцебиение
@@ -27,7 +30,7 @@
 //   A <n>                   принято n кадров из окна (O, E, S, SE, X)
 
 export const FRAME_PREFIX = '@@CX ';
-export const AGENT_PROTOCOL_VERSION = 1;
+export const AGENT_PROTOCOL_VERSION = 2;
 /** Сырые байты в одном кадре: base64 4 КиБ строки, PTY-буфер не переполняется. */
 export const FRAME_CHUNK_BYTES = 3000;
 
@@ -36,7 +39,8 @@ export type AgentFrame =
   | { type: 'O'; seq: number; data: Buffer }
   | { type: 'E'; data: Buffer }
   | { type: 'S'; data: Buffer }
-  | { type: 'SE'; sha256: string | null }
+  | { type: 'SE'; sha256: string | null; from: number }
+  | { type: 'Q'; bytes: number; sha256: string | null; extendsLocal: boolean }
   | { type: 'X'; code: number | null; signal: string | null }
   | { type: 'F'; message: string }
   | { type: 'H' };
@@ -50,8 +54,12 @@ export interface BeginHeader {
   command: string;
   /** ID сессии для --resume/--session-id; null — сессию не переносим. */
   sessionId: string | null;
-  /** Будет ли кадр P (файл сессии для продолжения). */
-  sessionPut: { bytes: number; sha256: string } | null;
+  /** Будет ли кадр P (файл сессии для продолжения); from — P несут хвост с этого байта (0.4.12). */
+  sessionPut: { bytes: number; sha256: string; from?: number } | null;
+  /** 0.4.12: сначала спросить агента о его копии (кадр Q), потом придёт окончательный B. */
+  sessionQuery?: boolean;
+  /** 0.4.12: копия запускателя — для Q и для возврата только нового хвоста. */
+  sessionBase?: { bytes: number; sha256: string } | null;
   /** Вернуть ли файл сессии после выхода (нет при --no-session-persistence). */
   sessionGet: boolean;
   /** Сторожевой таймер агента: столько мс без сердцебиения — CLI останавливается. */
@@ -104,7 +112,15 @@ export function parseAgentLine(raw: string): AgentFrame | null {
       const data = b64(a);
       return data ? { type, data } : null;
     }
-    case 'SE': return { type: 'SE', sha256: a && /^[0-9a-f]{64}$/u.test(a) ? a : null };
+    case 'SE': {
+      const from = b === undefined ? 0 : Number(b);
+      return { type: 'SE', sha256: a && /^[0-9a-f]{64}$/u.test(a) ? a : null, from: Number.isInteger(from) && from >= 0 ? from : 0 };
+    }
+    case 'Q': {
+      const bytes = Number(a);
+      const sha = b && /^[0-9a-f]{64}$/u.test(b) ? b : null;
+      return Number.isInteger(bytes) && bytes >= 0 ? { type: 'Q', bytes, sha256: sha, extendsLocal: parts[3] === '1' } : null;
+    }
     case 'X': {
       const code = a === undefined || a === '-' ? null : Number(a);
       return { type: 'X', code: code === null || Number.isInteger(code) ? code : null, signal: b && b !== '-' ? b : null };

@@ -136,6 +136,35 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
   const onAbort = () => { void send([encodeClientFrame('K', 'SIGTERM')]); };
   options.signal?.addEventListener('abort', onAbort);
 
+  const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+  // Копия сессии у запускателя: её шлём на ступень (только недостающий хвост) и
+  // от неё принимаем обратно только новый хвост (0.4.12).
+  const put = options.session?.put ?? null;
+  const base = put ? { bytes: put.length, sha256: sha(put) } : null;
+  const header = (putInfo: BeginHeader['sessionPut']): BeginHeader => ({
+    args: options.args, cwd: options.cwd, env: options.env, command: options.command,
+    sessionId: options.session?.id ?? null,
+    sessionPut: putInfo,
+    sessionGet: options.session?.get ?? false,
+    watchdogMs: options.watchdogMs ?? 120_000,
+    ...(ackWindow > 0 ? { ackWindow } : {}),
+    ...(base ? { sessionBase: base } : {}),
+  });
+  /** Окончательный B, хвост сессии (from — с какого байта; null — не слать), старт CLI. */
+  async function begin(from: number | null): Promise<void> {
+    ready = true;
+    const frames: string[] = [];
+    if (put && from !== null) {
+      frames.push(beginFrame(header({ bytes: put.length, sha256: base!.sha256, ...(from > 0 ? { from } : {}) })));
+      frames.push(...chunkFrames('P', gzipSync(put.subarray(from))));
+      log(`session put ${put.length - from}B of ${put.length}B`);
+    } else frames.push(beginFrame(header(null)));
+    frames.push(encodeClientFrame('G'));
+    for (const data of pendingInput.splice(0)) frames.push(...chunkFrames('I', data));
+    if (stdinClosed) frames.push(encodeClientFrame('C'));
+    await send(frames);
+  }
+
   async function handleFrameLine(line: string): Promise<void> {
     const frame = parseAgentLine(line);
     if (!frame) return;
@@ -143,22 +172,16 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
     switch (frame.type) {
       case 'R': {
         if (frame.version !== AGENT_PROTOCOL_VERSION) throw new RemoteRunError('protocol', `версия агента ${frame.version}, ожидалась ${AGENT_PROTOCOL_VERSION}`, terminalId);
-        ready = true;
-        const session = options.session;
-        const header: BeginHeader = {
-          args: options.args, cwd: options.cwd, env: options.env, command: options.command,
-          sessionId: session?.id ?? null,
-          sessionPut: session?.put ? { bytes: session.put.length, sha256: createHash('sha256').update(session.put).digest('hex') } : null,
-          sessionGet: session?.get ?? false,
-          watchdogMs: options.watchdogMs ?? 120_000,
-          ...(ackWindow > 0 ? { ackWindow } : {}),
-        };
-        const frames = [beginFrame(header)];
-        if (session?.put) frames.push(...chunkFrames('P', gzipSync(session.put)));
-        frames.push(encodeClientFrame('G'));
-        for (const data of pendingInput.splice(0)) frames.push(...chunkFrames('I', data));
-        if (stdinClosed) frames.push(encodeClientFrame('C'));
-        await send(frames);
+        // 0.4.12: есть своя копия сессии — сначала спрашиваем, что уже лежит на ступени (Q).
+        if (base) { await send([beginFrame({ ...header(null), sessionQuery: true })]); return; }
+        await begin(null);
+        return;
+      }
+      case 'Q': {
+        if (ready || !base || !put) return;
+        if (frame.extendsLocal) { log(`session put 0B: на ступени ${frame.bytes}B, продолжение нашей копии`); await begin(null); return; }
+        const sameStart = frame.bytes > 0 && frame.bytes <= put.length && frame.sha256 === sha(put.subarray(0, frame.bytes));
+        await begin(sameStart ? frame.bytes : 0);
         return;
       }
       case 'O':
@@ -171,7 +194,13 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
       case 'SE': {
         sessionDone = true;
         if (frame.sha256 && options.onSession) {
-          const data = gunzipSync(Buffer.concat(sessionParts));
+          const tail = gunzipSync(Buffer.concat(sessionParts));
+          if (frame.from > 0 && (!put || put.length < frame.from)) {
+            options.stderr.write('cascade: файл сессии вернулся хвостом без начала, локальная копия не обновлена\n');
+            return;
+          }
+          const data = frame.from > 0 ? Buffer.concat([put!.subarray(0, frame.from), tail]) : tail;
+          log(`session get ${tail.length}B of ${data.length}B`);
           if (createHash('sha256').update(data).digest('hex') !== frame.sha256) {
             options.stderr.write('cascade: файл сессии повреждён при возврате, локальная копия не обновлена\n');
           } else await options.onSession(data);

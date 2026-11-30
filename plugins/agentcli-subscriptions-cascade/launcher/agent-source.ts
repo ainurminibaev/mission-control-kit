@@ -17,6 +17,7 @@ const P = '@@CX ';
 const CHUNK = 3000;
 const out = line => process.stdout.write(P + line + '\n');
 const b64 = buf => Buffer.from(buf).toString('base64');
+const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
 let child = null, header = null, putParts = [], lastSeen = Date.now(), seq = 0, exiting = false;
 // Окно подтверждений (0.4.10): кадры CLI и файла сессии ждут в очереди, пока
 // запускатель не подтвердит прочитанное (A). Без ackWindow в B — как раньше.
@@ -90,7 +91,15 @@ function start() {
   const h = header;
   if (!fs.existsSync(h.cwd)) return fail('нет папки ' + h.cwd + ' на этой машине');
   if (h.sessionPut && h.sessionId) {
-    const data = zlib.gunzipSync(Buffer.concat(putParts));
+    let data = zlib.gunzipSync(Buffer.concat(putParts));
+    // 0.4.12: пришёл только хвост — начало берём из своей копии (его проверил Q).
+    const from = h.sessionPut.from || 0;
+    if (from > 0) {
+      let own = null;
+      try { own = fs.readFileSync(sessionFile(h.cwd, h.sessionId)); } catch {}
+      if (!own || own.length < from) return fail('файл сессии на машине ступени изменился во время передачи');
+      data = Buffer.concat([own.subarray(0, from), data]);
+    }
     const sha = crypto.createHash('sha256').update(data).digest('hex');
     if (sha !== h.sessionPut.sha256) return fail('файл сессии повреждён при передаче');
     const file = sessionFile(h.cwd, h.sessionId);
@@ -132,9 +141,12 @@ function start() {
       let data = null;
       try { data = fs.readFileSync(file); } catch {}
       if (data) {
-        const z = zlib.gzipSync(data);
+        // 0.4.12: у запускателя уже есть начало (sessionBase) — шлём только новый хвост.
+        const base = h.sessionBase;
+        const from = base && data.length >= base.bytes && sha256(data.subarray(0, base.bytes)) === base.sha256 ? base.bytes : 0;
+        const z = zlib.gzipSync(data.subarray(from));
         for (let i = 0; i < z.length; i += CHUNK) emit('S ' + b64(z.subarray(i, i + CHUNK)));
-        emit('SE ' + crypto.createHash('sha256').update(data).digest('hex'));
+        emit('SE ' + sha256(data) + (from > 0 ? ' ' + from : ''));
       } else emit('SE none');
     }
     emit('X ' + (code === null ? '-' : code) + ' ' + (signal || '-'));
@@ -151,7 +163,17 @@ process.stdin.on('data', chunk => {
     const i = raw.indexOf(P);
     if (i === -1) continue;
     const [type, a] = raw.slice(i + P.length).split(' ');
-    if (type === 'B') { header = JSON.parse(Buffer.from(a, 'base64').toString('utf8')); }
+    if (type === 'B') {
+      header = JSON.parse(Buffer.from(a, 'base64').toString('utf8'));
+      // 0.4.12: запускатель спрашивает, что из файла сессии здесь уже есть.
+      if (header.sessionQuery && header.sessionId) {
+        let own = null;
+        try { own = fs.readFileSync(sessionFile(header.cwd, header.sessionId)); } catch {}
+        const base = header.sessionBase;
+        const ext = own && base && own.length >= base.bytes && sha256(own.subarray(0, base.bytes)) === base.sha256 ? 1 : 0;
+        out('Q ' + (own ? own.length : 0) + ' ' + (own ? sha256(own) : '-') + ' ' + ext);
+      }
+    }
     else if (type === 'P') putParts.push(Buffer.from(a, 'base64'));
     else if (type === 'G') { if (header && !child) start(); }
     else if (type === 'I') { if (child) child.stdin.write(Buffer.from(a, 'base64')); }
@@ -169,7 +191,7 @@ setInterval(() => {
     else fail('запускатель пропал');
   }
 }, 5000);
-out('R 1');
+out('R 2');
 `;
 
 /** argv терминала BB для запуска агента в логин-оболочке машины ступени. */
