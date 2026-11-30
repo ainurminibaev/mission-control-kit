@@ -205,6 +205,27 @@ test('0.4.10: файл сессии больше прокрутки термин
   await assert.rejects(run(0, 150, 300_000), (error: unknown) => error instanceof RemoteRunError && /прокрутка терминала усечена/u.test(error.message));
 });
 
+test('0.4.11: сессии нет у запускателя, но есть на машине ступени — агент продолжает её (--resume)', async () => {
+  const fx = remoteFixture();
+  const remoteFile = claudeSessionPath(fx.cwd, SID, { CLAUDE_CONFIG_DIR: fx.remoteConfig });
+  mkdirSync(join(remoteFile, '..'), { recursive: true });
+  writeFileSync(remoteFile, '{"turn":"раньше на BI"}\n');
+  const stdin = new PassThrough();
+  const stdout = collect();
+  const stderr = collect();
+  let returned: Buffer | null = null;
+  setTimeout(() => stdin.write('дальше\n'), 50);
+  const result = await runRemote({
+    api: fakeTerminalApi(fx.env), hostId: 'host_bi', cwd: fx.cwd, command: 'claude', args: [`--session-id=${SID}`],
+    env: {}, session: { id: SID, put: null, get: true }, stdin, stdout, stderr,
+    onSession: data => { returned = data; }, pollMs: 10, idlePollMs: 20, sleep: ms => new Promise(r => setTimeout(r, Math.min(ms, 20))),
+  });
+  assert.equal(result.code, 3);
+  assert.deepEqual((JSON.parse(stdout.text().trim()) as { args: string[] }).args, [`--resume=${SID}`]);
+  assert.match(stderr.text(), /продолжение \(--resume\)/u);
+  assert.equal(String(returned).trim().split('\n').length, 2);
+});
+
 test('0.3.0 п.7: агент на машине ступени — свой адрес сервера и bb, тред от запускателя, хранилище треда на этой машине', async () => {
   const fx = remoteFixture();
   const bin = join(fx.root, 'bin-env');

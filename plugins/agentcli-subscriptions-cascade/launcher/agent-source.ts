@@ -107,7 +107,21 @@ function start() {
     }
   }
   putParts = [];
-  child = spawn(h.command, rootSafeArgs(h.args), { cwd: h.cwd, env: stageEnv(process.env, h.env || {}), stdio: ['pipe', 'pipe', 'pipe'] });
+  // 0.4.11: запускатель не нашёл сессию у себя (её файл не вернулся с прошлого
+  // хода) и прислал --session-id. Если эта сессия есть здесь — продолжаем её:
+  // иначе Claude отвечает «Session ID already in use», и ход падает каждый повтор.
+  let args = h.args;
+  if (h.sessionId && !h.sessionPut && fs.existsSync(sessionFile(h.cwd, h.sessionId))) {
+    const id = h.sessionId;
+    const next = [];
+    for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === '--session-id' && args[i + 1] === id) { next.push('--resume=' + id); i += 1; }
+      else if (args[i] === '--session-id=' + id) next.push('--resume=' + id);
+      else next.push(args[i]);
+    }
+    if (next.join('\0') !== args.join('\0')) { args = next; emit('E ' + b64('cascade: сессия ' + id + ' есть на машине ступени — продолжение (--resume)\n')); }
+  }
+  child = spawn(h.command, rootSafeArgs(args), { cwd: h.cwd, env: stageEnv(process.env, h.env || {}), stdio: ['pipe', 'pipe', 'pipe'] });
   child.on('error', e => fail('не удалось запустить ' + h.command + ': ' + e.message));
   child.stdout.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('O ' + (seq++) + ' ' + b64(d.subarray(i, i + CHUNK))); backpressure(); });
   child.stderr.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('E ' + b64(d.subarray(i, i + CHUNK))); backpressure(); });

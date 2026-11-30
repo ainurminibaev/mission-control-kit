@@ -3926,6 +3926,13 @@ proxy-manager 0.3.6: свой значок «Прокси».
   раньше. Опирается на `GET /api/v1/terminals/<id>/output?sinceSeq` (`truncated`,
   `nextSeq`). Тест — `launcher/launcher.test.ts` («0.4.10: файл сессии больше
   прокрутки…»). Шаг — `subscriptions-cascade-0-4-10`.
+- 0.4.11: агент на машине ступени заменяет `--session-id <id>` на `--resume=<id>`, если
+  файла сессии запускатель не прислал (`sessionPut` нет), а у агента он есть
+  (`~/.claude/projects/<путь>/<id>.jsonl`). Раньше после оборванного возврата файла
+  запускатель (`resumeOrStart`) начинал «новую» сессию, Claude на ступени отвечал
+  отказом, повторы падали. Опирается на флаги Claude `--resume`/`--session-id`.
+  Тест — `launcher/launcher.test.ts` («0.4.11: сессии нет у запускателя…»).
+  Шаг — `subscriptions-cascade-0-4-11`.
 - Вложения по исходному абсолютному пути: `bb.sdk.hosts.get().threadStorageRootPath`
   (SDK 0.6.157) и хост-RPC с частями по 1 МиБ. Лимита на файл, число файлов и
   общий объём хода в каскаде нет. Готовая копия заменяется атомарно.
