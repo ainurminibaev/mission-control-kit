@@ -26,10 +26,14 @@ test('тред каскада: лимиты текущей ступени; бе�
   assert.equal(runtimeOf(row, parsePassport({ cascade: true, step: null }), SUPPORTED), null);
 });
 
-test('тред каскада не уходит в «финиш»: экономный режим с пояснением', () => {
+test('тред каскада не ограничивается: ни «финиша», ни экономного режима, с пояснением', () => {
   const a = forCascade(finish, true);
-  assert.equal(a.mode, 'economy');
+  assert.equal(a.mode, 'normal');
   assert.match(a.reason!, /каскад/);
   const economy: Assessment = { ...finish, mode: 'economy' };
-  assert.equal(forCascade(economy, true), economy);
+  assert.equal(forCascade(economy, true).mode, 'normal');
+  // Обычный тред по-прежнему получает экономный режим.
+  assert.equal(forCascade(economy, false), economy);
+  const unknown: Assessment = { ...finish, mode: 'unknown' };
+  assert.equal(forCascade(unknown, true), unknown);
 });

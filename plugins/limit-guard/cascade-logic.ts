@@ -26,10 +26,14 @@ export function runtimeOf(row: { providerId: string; environmentHostId: string |
   return { providerId: step.providerId, hostId: step.hostId, cascade: true, gateway: step.kind !== 'subscription' };
 }
 
-export const CASCADE_NOTE = 'тред каскада: на исходе ступени каскад сам перейдёт на следующую между ходами, поэтому вместо «финиша» — экономный режим';
+export const CASCADE_NOTE = 'тред каскада: ступень используется до конца остатка, на исходе каскад сам перейдёт на следующую, поэтому режимы экономии и финиша не включаются';
 
-/** Каскад переключает ступень сам: «финиш» для его треда смягчается до экономного режима. */
+/**
+ * 0.10.1: каскад переключает ступень сам (между ходами, а при лимите посреди хода —
+ * повтором на следующей), поэтому треду каскада ни «финиш», ни «экономный» не нужны:
+ * агент работает обычно, пока у подписок есть остаток. Проценты ступени остаются видны.
+ */
 export function forCascade(a: Assessment, cascade: boolean): Assessment {
-  if (!cascade || a.mode !== 'finish') return a;
-  return { ...a, mode: 'economy', reason: a.reason ? `${a.reason}; ${CASCADE_NOTE}` : CASCADE_NOTE };
+  if (!cascade || (a.mode !== 'finish' && a.mode !== 'economy')) return a;
+  return { ...a, mode: 'normal', reason: a.reason ? `${a.reason}; ${CASCADE_NOTE}` : CASCADE_NOTE };
 }
