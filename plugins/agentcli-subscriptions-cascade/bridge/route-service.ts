@@ -94,6 +94,12 @@ export interface StoredThreadState {
    * закрыт, и лента их не показывала — они выходят первыми строками следующего хода.
    */
   carryNotes?: RouteNote[] | null;
+  /**
+   * 0.4.15: прошлый ход прервался обрывом связи посреди работы на чужой машине — его
+   * незаконченная часть (и файл сессии) осталась там. Следующий ход на той же машине
+   * продолжает её (копия ступени длиннее и не затирается, 0.4.12); на другой — строка в ленте.
+   */
+  interrupted?: { hostId: string; stepId: string; at: number } | null;
   /** Рабочая папка треда на опоре (cwd моста, если мост на опоре); null — основная папка проекта. */
   workspace?: string | null;
   /**
@@ -171,6 +177,9 @@ export interface RouteDeps {
   unreachableRetryPausesMs?: readonly number[];
   /** 0.4.14: на связи ли машина сейчас (список машин BB). null — неизвестно (порта нет, сбой). */
   hostConnected?(hostId: string): Promise<boolean | null>;
+  /** 0.4.15: отметки «машина без связи» переживают перезапуск плагина (kv). Нет порта — только память. */
+  loadUnreachable?(): Promise<unknown>;
+  saveUnreachable?(value: Record<string, { until: number; since: number; waitedMs: number }>): Promise<void>;
   /**
    * Ленивая настройка машины ступени при первом ходе (мастер без шагов, требующих
    * согласия). consent — текст разрешения, если без него не обойтись.
@@ -332,6 +341,42 @@ export function waitedText(ms: number): string {
 
 /** Машины без связи (0.4.14): hostId → до когда не участвуют в выборе и с какого момента. */
 export type UnreachableHosts = Map<string, { until: number; since: number; waitedMs: number }>;
+
+/**
+ * 0.4.15: ход идёт не на ту машину, где прервался прошлый, — его незаконченная часть
+ * осталась там. На той же машине строки нет: копия сессии там длиннее и продолжается.
+ */
+export function interruptedNote(config: CascadeConfig, interrupted: StoredThreadState['interrupted'], hostId: string, now: number): string | null {
+  if (!interrupted || interrupted.hostId === hostId || now - interrupted.at > INTERRUPTED_KEEP_MS) return null;
+  const where = machineLabel(config, interrupted.hostId);
+  return `Прошлый ход прервался на ${where} (обрыв связи) — его незаконченная часть осталась на ${where} и сюда не перенесена. Ход продолжается с последнего сохранённого места; если просьба потерялась, повторите её.`;
+}
+
+/**
+ * 0.4.15: отметки из хранилища — терпимо: не объект, битые записи и истёкшие отметки
+ * пропускаются; срок не дольше UNREACHABLE_HOLD_MS от «сейчас» (часы сервера могли уйти).
+ */
+export function parseUnreachable(raw: unknown, now: number): UnreachableHosts {
+  const hosts: UnreachableHosts = new Map();
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return hosts;
+  for (const [hostId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!hostId || value === null || typeof value !== 'object') continue;
+    const v = value as Record<string, unknown>;
+    const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+    const until = num(v.until);
+    if (until === null || until <= now) continue;
+    hosts.set(hostId, { until: Math.min(until, now + UNREACHABLE_HOLD_MS), since: num(v.since) ?? now, waitedMs: Math.max(0, num(v.waitedMs) ?? 0) });
+  }
+  return hosts;
+}
+
+/** Действующие отметки для записи в хранилище. */
+export function unreachableSnapshot(hosts: UnreachableHosts, now: number): Record<string, { until: number; since: number; waitedMs: number }> {
+  return Object.fromEntries([...hosts].filter(([, m]) => m.until > now));
+}
+
+/** 0.4.15: сколько помнить прерванный ход, чтобы сказать о нём при переходе на другую машину. */
+export const INTERRUPTED_KEEP_MS = 60 * 60_000;
 
 /** Ступени машины без связи — недоступны (не исчерпаны) до конца отметки. */
 export function withUnreachable(base: HealthLookup, config: CascadeConfig, hosts: UnreachableHosts, now: number): HealthLookup {
@@ -549,6 +594,14 @@ export class ActiveTurns {
 export function createRouteService(rawDeps: RouteDeps): RouteService {
   // 0.4.14: машины, не вернувшиеся за повторы подготовки, — общие для всех тредов сервера.
   const unreachable: UnreachableHosts = new Map();
+  // 0.4.15: отметки переживают перезапуск плагина; ход ждёт чтения (ошибка — пустой список).
+  const unreachableReady: Promise<void> = (rawDeps.loadUnreachable?.() ?? Promise.resolve(undefined))
+    .then(raw => { for (const [hostId, mark] of parseUnreachable(raw, rawDeps.now())) if (!unreachable.has(hostId)) unreachable.set(hostId, mark); })
+    .catch(error => rawDeps.warn?.(`отметки «нет связи»: ${String(error)}`));
+  const persistUnreachable = () => {
+    if (!rawDeps.saveUnreachable) return;
+    void rawDeps.saveUnreachable(unreachableSnapshot(unreachable, rawDeps.now())).catch(error => rawDeps.warn?.(`отметки «нет связи»: ${String(error)}`));
+  };
   const deps: RouteDeps = { ...rawDeps, health: (config, threadId) => withUnreachable(rawDeps.health(config, threadId), config, unreachable, rawDeps.now()) };
   const warn = deps.warn ?? (() => {});
   // Один ход треда за раз: параллельные запуски CLI одного треда (пробы
@@ -639,6 +692,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     return serial(input.threadId, async () => {
       // 0.4.6 (Д15): длинная подпись или заметка не роняет ответ схемой — обрезается.
       try {
+        await unreachableReady;
         const out = await routeOnce(input, []);
         const carried = input.probe ? [] : await takeCarryNotes(input.threadId);
         return fitRouteOutput(carried.length ? { ...out, notes: [...carried, ...out.notes] } : out);
@@ -1107,6 +1161,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
           // (для всех тредов), ход идёт заново по обычным правилам: run, карточка или ожидание.
           const at = deps.now();
           unreachable.set(decision.hostId, { until: at + UNREACHABLE_HOLD_MS, since: at - lostMs, waitedMs: lostMs });
+          persistUnreachable();
           const why = `${to.machine}: нет связи с машиной — ждал ${waitedText(lostMs)} (${lostTries} повт.); ступени ${to.machine} пропускаю ${Math.round(UNREACHABLE_HOLD_MS / 60_000)} мин`;
           const line: RouteNote = { kind: 'problem', message: why.slice(0, 300), stage: to, stepId: decision.stepId };
           prep.attempt(input.threadId, `${to.machine} без связи → следующая ступень`);
@@ -1160,6 +1215,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         await pushThreadNote(info.parentThreadId, `Подтред ${title ? `«${title.slice(0, 60)}»` : input.threadId}: ${codexFallback}`);
       }
       activeTurns.start(decision.stepId, input.threadId, deps.now());
+      const cut = interruptedNote(config, stored.interrupted ?? null, decision.hostId, now);
+      if (cut) notes.push({ kind: 'problem', message: cut.slice(0, 300), stage: to, stepId: decision.stepId });
       notes.push({ kind: 'run', stage: to, stepId: decision.stepId });
       notes.push({ kind: 'state', phase: 'running', stage: to, stepId: decision.stepId, profileId });
       const seed = decision.providerId === 'claude-code' ? await adoptSeedOf(input.threadId, stored) : null;
@@ -1173,6 +1230,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         ...(seed ? { seed } : {}),
         ...(rule ? { codexFallback: codexFallback !== null } : {}),
         inherited: rule,
+        interrupted: null,
       });
       // Тред знает, что он на каскаде, через окружение CLI ступени (0.3.0), а не через
       // промпт: начало запроса не меняется, кэш промптов не теряется.
@@ -1325,6 +1383,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const rejected = input.limits.find(l => l.status === 'rejected');
       if (rejected) notes.push({ kind: 'problem', message: `Лимит ступени исчерпан${rejected.resetsAt ? ` до ${new Date(rejected.resetsAt).toISOString()}` : ''} — следующий ход пойдёт на следующую ступень.`, stepId: input.stepId });
       if (input.transportError) notes.push({ kind: 'problem', message: `Связь с машиной ступени: ${input.transportError}`.slice(0, 300), stepId: input.stepId });
+      if (input.transportError && input.sessionOnStage && stored) {
+        stored = { ...stored, interrupted: { hostId: input.hostId, stepId: input.stepId, at: deps.now() } };
+        await deps.save(input.threadId, stored).catch(error => warn(`прерванный ход: ${String(error)}`));
+      }
       notes.push({ kind: 'state', phase: 'idle', stage: step ? stageLabel(config, { stepId: step.id, hostId: step.hostId, providerId: step.providerId, modelId: stored?.lastRun?.modelId ?? null }) : null, stepId: input.stepId });
       return { notes };
     });

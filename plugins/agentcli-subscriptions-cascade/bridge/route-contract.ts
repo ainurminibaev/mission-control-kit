@@ -274,6 +274,11 @@ export const finishTurnInputSchema = z.object({
   limits: z.array(limitObservationSchema).max(50).default([]),
   /** Сбой канала до машины ступени: следующий ход выберет ступень заново. */
   transportError: z.string().nullable().default(null),
+  /**
+   * 0.4.15: ход оборвался посреди работы на чужой машине — файл сессии не вернулся и
+   * остался на машине ступени (продолжение там; на другой машине — строка в ленте).
+   */
+  sessionOnStage: z.boolean().default(false),
 });
 export type FinishTurnInput = z.input<typeof finishTurnInputSchema>;
 

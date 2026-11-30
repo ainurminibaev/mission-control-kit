@@ -20,7 +20,8 @@ export interface StageChild {
   end(): void;
   kill(): void;
   /** Завершение процесса CLI (вместе с возвратом файла сессии для удалённой ступени). */
-  done: Promise<{ code: number; transportError: string | null }>;
+  /** sessionOnStage (0.4.15): канал оборвался после старта CLI на чужой машине — файл сессии остался там. */
+  done: Promise<{ code: number; transportError: string | null; sessionOnStage?: boolean }>;
 }
 
 export interface RelayPorts {
@@ -35,7 +36,7 @@ export interface RelayPorts {
   markLimits?(route: Extract<RoutedTurn, { action: 'run' }>, limits: LimitObservation[]): Promise<void>;
   /** Модель недоступна на аккаунте ступени: снять попытку до того, как мост увидит конец хода. */
   markModelUnavailable?(route: Extract<RoutedTurn, { action: 'run' }>, reason: string): Promise<void>;
-  finishTurn(route: Extract<RoutedTurn, { action: 'run' }>, info: { exitCode: number | null; limits: LimitObservation[]; transportError: string | null; durationMs: number }): Promise<void>;
+  finishTurn(route: Extract<RoutedTurn, { action: 'run' }>, info: { exitCode: number | null; limits: LimitObservation[]; transportError: string | null; durationMs: number; sessionOnStage?: boolean }): Promise<void>;
   feed(notes: readonly RouteNote[]): Promise<void>;
   limitFromLine(line: string): LimitObservation | null;
   stdin: NodeJS.ReadableStream;
@@ -190,14 +191,14 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
    * получает ошибку хода в штатной форме (перегрузка → автоповтор provider-retry),
    * сервер — итог с причиной. Следующий ход поднимет CLI заново (`--resume`).
    */
-  function abortTurn(reason: string): void {
+  function abortTurn(reason: string, sessionOnStage = false): void {
     if (!turnActive) return;
     turnActive = false;
     clearIdle();
     const message = `Ход прерван: Каскад подписок → ${route.stage.machine}: ${reason}. Ход повторится автоматически.`;
     const lines = syntheticRefusal('overload', message, sessionId, ports.now());
     out = out.then(() => { for (const l of lines) ports.stdout.write(`${l}\n`); });
-    const done = { exitCode: null, limits, transportError: reason, durationMs: ports.now() - turnStartedAt };
+    const done = { exitCode: null, limits, transportError: reason, durationMs: ports.now() - turnStartedAt, sessionOnStage };
     limits = [];
     const current = route;
     finishing = finishing.then(() => ports.finishTurn(current, done)).catch(error => ports.log(`finishTurn: ${String(error)}`));
@@ -288,7 +289,7 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
     return replaceModel(fixed, r.modelId);
   };
   let child = ports.start(route, argsFor(route, false), onLine);
-  let childExit: { code: number; transportError: string | null } | null = null;
+  let childExit: { code: number; transportError: string | null; sessionOnStage?: boolean } | null = null;
   const watchChild = (c: StageChild) => {
     void c.done.then(result => {
       if (c !== child) return;
@@ -299,7 +300,8 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
       if (released === c) { ports.log('stage CLI released between turns'); return; }
       ports.log(`stage CLI exited code=${result.code}${result.transportError ? ` (${result.transportError})` : ''}`);
       // Посреди хода — ход завершается ошибкой сразу, а не висит.
-      abortTurn(result.transportError ? `связь с машиной ступени: ${result.transportError}` : `CLI ступени завершился (код ${result.code})`);
+      // 0.4.15: обрыв канала на чужой машине — файл сессии остался там (сервер запомнит).
+      abortTurn(result.transportError ? `связь с машиной ступени: ${result.transportError}` : `CLI ступени завершился (код ${result.code})`, result.sessionOnStage === true);
     });
   };
   watchChild(child);

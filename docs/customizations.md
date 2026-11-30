@@ -3983,6 +3983,15 @@ proxy-manager 0.3.6: свой значок «Прокси».
   чаще раза в 5 мин). Тесты — `route-0414.test.ts` (11), правки в `limits.test.ts`,
   `limits-contract.test.ts`, `bridge/bridge.test.ts`, `bridge/prep.test.ts`. Шаг —
   `subscriptions-cascade-0-4-14`.
+- 0.4.15: обрыв канала посреди одиночного хода (`RemoteRunError('transport')`) — отказ
+  с автоповтором (`syntheticRefusal('overload')`, код 0) вместо кода 1, как в сессии-реле;
+  повтор BB приходит вводом «Please continue.» и проходит повторы связи 0.4.14.
+  `finishTurn` получает `sessionOnStage` → `StoredThreadState.interrupted`: на той же машине
+  повтор продолжает копию сессии ступени (0.4.12), на другой — строка «Прошлый ход
+  прервался на …». Отметки «нет связи» хранятся в kv `exec:unreachable`
+  (`{hostId: {until, since, waitedMs}}`), читаются при старте терпимо (`parseUnreachable`).
+  Опирается на автоповтор provider-retry по 529 и ввод «Please continue.» BB 0.50.1.
+  Тесты — `route-0415.test.ts` (6). Шаг — `subscriptions-cascade-0-4-15`.
 - Вложения по исходному абсолютному пути: `bb.sdk.hosts.get().threadStorageRootPath`
   (SDK 0.6.157) и хост-RPC с частями по 1 МиБ. Лимита на файл, число файлов и
   общий объём хода в каскаде нет. Готовая копия заменяется атомарно.

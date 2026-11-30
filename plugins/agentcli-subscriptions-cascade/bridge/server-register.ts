@@ -66,6 +66,8 @@ import { formatCheck, formatLimits, type StepCheck, type StepLimitLine } from '.
 
 const STATE_KEY = (threadId: string) => `exec:thread:${threadId}`;
 const NOTES_KEY = (threadId: string) => `exec:notes:${threadId}`;
+/** 0.4.15: отметки «машина без связи» (hostId → до когда), общие для тредов. */
+const UNREACHABLE_KEY = 'exec:unreachable';
 const CONSENTS_KEY = (projectId: string) => `exec:consents:${projectId}`;
 
 /**
@@ -367,6 +369,11 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       const list = await bb.sdk.hosts.list({ signal: AbortSignal.timeout(5_000) }).catch(() => null);
       const host = list?.find(h => h.id === hostId);
       return host ? host.status === 'connected' : null;
+    },
+    loadUnreachable: () => bb.storage.kv.get<unknown>(UNREACHABLE_KEY),
+    saveUnreachable: async value => {
+      if (Object.keys(value).length === 0) await bb.storage.kv.delete(UNREACHABLE_KEY);
+      else await bb.storage.kv.set(UNREACHABLE_KEY, value);
     },
     warn: message => bb.log.warn(message),
     ...consentAndHandoffPorts(bb),

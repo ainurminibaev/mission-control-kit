@@ -384,6 +384,7 @@ export async function runLauncher(io: LauncherIo): Promise<number> {
   const turnArgs = replaceModel(sessionArgs, route.modelId);
   let exitCode: number | null = null;
   let transportError: string | null = null;
+  let sessionOnStage = false;
 
   if (route.local) {
     const command = realCommand(io, provider);
@@ -429,20 +430,32 @@ export async function runLauncher(io: LauncherIo): Promise<number> {
     } catch (error) {
       transportError = error instanceof Error ? error.message : String(error);
       logLine(io, `remote failed: ${transportError}`);
-      io.stderr.write(`Каскад подписок: ход на ${route.stage.machine} прерван — ${transportError}\n`);
-      exitCode = error instanceof RemoteRunError && error.kind === 'start' ? 75 : 1;
+      if (!probe && error instanceof RemoteRunError && error.kind === 'transport') {
+        // 0.4.15: обрыв посреди одиночного хода — не падение, а отказ с автоповтором BB
+        // (как у сессии-реле): повтор «Please continue.» пройдёт выбор и подготовку с
+        // повторами связи (0.4.14). Тот же ввод заново не шлётся — ход не дублируется.
+        const message = `Ход прерван: Каскад подписок → ${route.stage.machine}: связь с машиной ступени: ${transportError}. Ход повторится автоматически.`;
+        for (const line of syntheticRefusal('overload', message, session.sessionId, io.now())) io.stdout.write(`${line}\n`);
+        sessionOnStage = true;
+        exitCode = null;
+      } else {
+        io.stderr.write(`Каскад подписок: ход на ${route.stage.machine} прерван — ${transportError}\n`);
+        exitCode = error instanceof RemoteRunError && error.kind === 'start' ? 75 : 1;
+      }
     }
   }
 
   try {
     const finish = await callServer<{ notes: RouteNote[] }>(io, 'finishTurn', {
       threadId, projectId: io.env.BB_PROJECT_ID ?? null, stepId: route.stepId, hostId: route.hostId, probe,
-      exitCode, durationMs: io.now() - startedAt, limits: limits.slice(-20), transportError,
+      exitCode, durationMs: io.now() - startedAt, limits: limits.slice(-20), transportError, sessionOnStage,
     }, 120_000);
     await sendFeed(io, threadId, finish.notes);
   } catch (error) {
     logLine(io, `finishTurn failed: ${error instanceof Error ? error.message : String(error)}`);
   }
+  // 0.4.15: отказ с автоповтором уже выведен — процесс завершается штатно.
+  if (sessionOnStage) return 0;
   return exitCode ?? 1;
 }
 
@@ -570,7 +583,7 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
     const message = error instanceof Error ? error.message : String(error);
     logLine(io, `remote failed: ${message}`);
     io.stderr.write(`Каскад подписок: ход на ${route.stage.machine} прерван — ${message}\n`);
-    return { code: error instanceof RemoteRunError && error.kind === 'start' ? 75 : 1, transportError: message };
+    return { code: error instanceof RemoteRunError && error.kind === 'start' ? 75 : 1, transportError: message, sessionOnStage: error instanceof RemoteRunError && error.kind === 'transport' };
   });
   return { write: sink.write, end: sink.end, kill: () => controller.abort(), done };
 }
