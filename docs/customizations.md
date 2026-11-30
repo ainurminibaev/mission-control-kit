@@ -3942,6 +3942,13 @@ proxy-manager 0.3.6: свой значок «Прокси».
   Опирается на то, что файл сессии Claude только дописывается. Тесты —
   `launcher/launcher.test.ts` («0.4.12: …», шесть случаев). Шаг —
   `subscriptions-cascade-0-4-12`.
+- 0.4.13: каталог моделей штатного моста не попадает в тред. Штатный мост Codex
+  шлёт `thread/delta` с `{kind:'extension.state', extensionKind:'bb/provider-model-catalog'}`,
+  и BB подменял им профили каскада в пикере треда (модели Codex вместо «Авто …»).
+  Обёртка (`bridge/wrapper.ts`, `rewriteModelCatalog`) заменяет payload каталогом
+  каскада из последнего `providerOptions.catalog` (иначе статическим). Опирается
+  на SDK 0.6.157: вид `bb/provider-model-catalog`, delta `extension.state`. Тест —
+  `bridge/bridge.test.ts` (обёртка: initialize …). Шаг — `subscriptions-cascade-0-4-13`.
 - Вложения по исходному абсолютному пути: `bb.sdk.hosts.get().threadStorageRootPath`
   (SDK 0.6.157) и хост-RPC с частями по 1 МиБ. Лимита на файл, число файлов и
   общий объём хода в каскаде нет. Готовая копия заменяется атомарно.

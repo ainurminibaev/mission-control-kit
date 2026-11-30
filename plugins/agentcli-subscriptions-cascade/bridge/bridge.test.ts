@@ -123,7 +123,7 @@ test('обёртка: initialize — ответ штатного моста, mod
       const m = JSON.parse(l) as { id?: unknown; method?: string; params?: { threadId?: string } };
       if (m.method === 'initialize') bridge.ingestInnerOutput(`${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { ok: true, capabilities: { sessionRestore: true } } })}\n`);
       if (m.method === 'turn/start') {
-        bridge.ingestInnerOutput(`${JSON.stringify({ jsonrpc: '2.0', method: 'thread/delta', params: { threadId: m.params!.threadId, deltas: [{ kind: 'turn.open', providerTurnId: 'pt-1' }, { kind: 'provider.rateLimits', rateLimits: { providerId: 'claude-code' } }] } })}\n`);
+        bridge.ingestInnerOutput(`${JSON.stringify({ jsonrpc: '2.0', method: 'thread/delta', params: { threadId: m.params!.threadId, deltas: [{ kind: 'turn.open', providerTurnId: 'pt-1' }, { kind: 'provider.rateLimits', rateLimits: { providerId: 'claude-code' } }, { kind: 'extension.state', extensionKind: 'bb/provider-model-catalog', payload: { models: [{ id: 'gpt-6.2-sol' }], selectedOnlyModels: [] } }] } })}\n`);
         bridge.ingestInnerOutput(`${JSON.stringify({ jsonrpc: '2.0', id: 'q1', method: 'interaction/request', params: { threadId: m.params!.threadId } })}\n`);
       }
     } } }) },
@@ -156,6 +156,8 @@ test('обёртка: initialize — ответ штатного моста, mod
     assert.ok(fx.innerLines.some(l => l.includes('"q1"') && l.includes('allow_once')));
     const delta = fx.out.find(m => m.method === 'thread/delta') as { params: { deltas: { rateLimits?: { providerId: string } }[] } };
     assert.equal(delta.params.deltas[1]!.rateLimits!.providerId, 'subscriptions-cascade');
+    // 0.4.13: каталог моделей штатного моста не подменяет профили каскада в пикере треда.
+    assert.deepEqual((delta.params.deltas[2] as { payload?: unknown }).payload, { models: [{ id: 'auto' }], selectedOnlyModels: [] });
   } finally {
     if (before === undefined) delete process.env.BB_CLAUDE_CODE_EXECUTABLE; else process.env.BB_CLAUDE_CODE_EXECUTABLE = before;
     delete process.env.BB_CODEX_BRIDGE_APP_SERVER_COMMAND;

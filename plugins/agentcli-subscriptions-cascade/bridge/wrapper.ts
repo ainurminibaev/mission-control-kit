@@ -35,6 +35,8 @@ import {
   type BridgeContext, type BridgeEntry, type LoadDeps, type LoadedNativeBridge, type NativeProviderId,
 } from './native.ts';
 
+const MODEL_CATALOG_KIND = 'bb/provider-model-catalog';
+
 export const BRIDGE_PROTOCOL_VERSION = 2;
 
 type Json = Record<string, unknown>;
@@ -193,6 +195,9 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
   const reply = (id: unknown, result: unknown) => send({ jsonrpc: '2.0', id, result });
   const fail = (id: unknown, message: string, data?: unknown) => send({ jsonrpc: '2.0', id, error: { code: -32000, message, ...(data === undefined ? {} : { data }) } });
 
+  // Каталог профилей из последнего model/list (BB кладёт его в providerOptions).
+  let lastProviderOptions: unknown = null;
+
   // ---- Перехват вывода штатных мостов ----
   let outBuffer = '';
   function onInnerOutput(text: string): void {
@@ -250,11 +255,24 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
             if (held.length) setImmediate(() => emitNotes(threadId, held));
           }
         }
+        changed = rewriteModelCatalog(d) || changed;
         changed = rewriteProviderId(d) || changed;
       }
     }
     if (nativeToOuter.size > 0) changed = rewriteNativeIds(message) || changed;
     return changed ? JSON.stringify(message) : line;
+  }
+
+  /**
+   * 0.4.13: штатный мост (Codex) шлёт в тред свой каталог моделей
+   * (`extension.state` вида `bb/provider-model-catalog`), и BB подменяет им
+   * список профилей каскада в пикере треда (GPT-6.2-Sol вместо «Авто …»).
+   * Отдаём вместо него каталог каскада — тот же, что в ответе model/list.
+   */
+  function rewriteModelCatalog(d: Json): boolean {
+    if (d.kind !== 'extension.state' || d.extensionKind !== MODEL_CATALOG_KIND) return false;
+    d.payload = { models: catalogFrom(lastProviderOptions), selectedOnlyModels: selectedOnlyFrom(lastProviderOptions) };
+    return true;
   }
 
   /** `provider.rateLimits.providerId` зашит в штатном мосте — переписываем на наш. */
@@ -715,6 +733,10 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     let message: Json;
     try { message = JSON.parse(line) as Json; } catch { inners.get('claude-code')?.loaded.entry.handleLine(line); return; }
     learnServerUrl(rec(message.params));
+    // Каталог профилей приходит в providerOptions model/list (и, если BB его кладёт, в запросах треда).
+    for (const candidate of [rec(message.params).providerOptions, rec(rec(message.params).options).providerOptions]) {
+      if (Array.isArray(rec(candidate).catalog)) { lastProviderOptions = candidate; break; }
+    }
     const method = typeof message.method === 'string' ? message.method : null;
     const id = message.id;
     if (method === null) {
