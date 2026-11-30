@@ -2537,6 +2537,17 @@ Project Logo 0.2.2: навык `project-logo` раньше не попадал �
   (restore ставит его из `config/plugins.json`). Новые навыки добавляй в
   `plugins/shared-guides/skills/<имя>/SKILL.md`, поднимай версию в `package.json`.
 
+Shared Guides 0.2.0 (30.11.2026, по просьбе владельца): `[project memory]` — что
+помнить о проекте, агент пишет в файлы проекта так, как в нём принято
+(AGENTS.md, docs/, ADR, README), а если места нет — предлагает владельцу, куда.
+Авто-память Claude/Codex привязана к машине и не в Git, поэтому хранилищем не
+считается. Custom instructions заполнены (4060 из 4096), поэтому блок добавляет
+сервер плагина через `bb.agents.contributeInstructions` во все треды BB (Claude,
+Codex, каскад); процедура — навык `project-memory`. Действует с нового или
+перезапущенного сеанса треда (так устроено SDK). Опора: SDK ≥ 0.6.132
+`bb.agents.contributeInstructions`. Проверка: импорт `server.ts` с фальшивым
+`bb` возвращает блок `[project memory]`. Шаг — `shared-guides-0-2-0`.
+
 ## CLAUDE.md только как импорт AGENTS.md: хук Claude Code (20 ноября 2026)
 
 Правила проекта пишутся в `AGENTS.md` (их читают все агенты), а `CLAUDE.md`
