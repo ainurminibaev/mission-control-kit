@@ -332,6 +332,8 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
     log: line => bb.log.info(line),
   };
 
+  /** 0.4.15: треды и машины, о недосягаемом пути вложений которых уже сказано. */
+  const unreachableNoted = new Set<string>();
   return {
     copyThreadAttachments: async (threadId, source, target) => {
       if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;
@@ -342,7 +344,16 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
         if (!machine.threadStorageRootPath) return unavailable('BB не сообщил путь к хранилищу вложений на машине треда');
         const base = machine.threadStorageRootPath.replace(/[\\/]+$/u, '');
         const sep = base.includes('\\') ? '\\' : '/';
-        const { skipped, bytes, files } = await copyAttachments(call, source, target, [base, threadId, 'Attachments'].join(sep));
+        const { skipped, bytes, files, unreachable } = await copyAttachments(call, source, target, [base, threadId, 'Attachments'].join(sep));
+        if (unreachable) {
+          // 0.4.15: путь хранилища машины треда на исполнителе недосягаем (/root у не-root) —
+          // перенос пропускается; строка в ленте и журнале — один раз на тред и машину.
+          const key = `${threadId}:${target}`;
+          if (unreachableNoted.has(key)) return null;
+          unreachableNoted.add(key);
+          bb.log.warn(`вложения треда ${threadId} ${source} → ${target}: путь недосягаем на исполнителе — ${unreachable}`);
+          return unavailable(`Вложения треда не перенесены на машину ступени: путь хранилища там недоступен (${unreachable}). Ход идёт без них; файлы вложений агент не увидит`);
+        }
         return { bytes, files, ms: performance.now() - started, warning: skipped ? `Не удалось прочитать часть вложений (${skipped}). Каскад проверит их при следующем ходе` : null };
       } catch (error) {
         bb.log.warn(`вложения треда ${threadId} ${source} → ${target}: ${String(error)}`);

@@ -63,6 +63,21 @@ export function createTimelineFeed(options: { warn?(message: string): void; now?
       for (const note of notes) apply(feed, note);
       return feed.buffer;
     },
+    endTurn(threadId, providerTurnId) {
+      // 0.4.15: строка, открытая в ходе, закрывается в нём же — следующий ход откроет новую.
+      const feed = threads.get(threadId);
+      if (!feed || (!feed.wait && !feed.openSwitch)) return [];
+      if (providerTurnId !== undefined) feed.turnId = providerTurnId;
+      feed.buffer = [];
+      feed.wait?.resolve('ход завершён');
+      feed.wait = null;
+      if (feed.openSwitch) {
+        feed.openSwitch.fail('ход завершён до запуска на ступени');
+        feed.openSwitch = null;
+        feed.prepStepId = null;
+      }
+      return feed.buffer;
+    },
     async confirm(threadId, prompt: ConfirmPrompt, send, providerTurnId, signal) {
       const feed = feedOf(threadId);
       feed.turnId = providerTurnId;

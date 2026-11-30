@@ -22,7 +22,7 @@ export const syncHostContract = defineRpcContract({
   },
   syncAttachmentOffsets: {
     input: z.object({ root: attachmentRoot, files: z.array(attachmentFile).max(ATTACHMENT_PAGE_SIZE) }),
-    output: z.object({ ...hostTiming, offsets: z.array(byteCount.nullable()).max(ATTACHMENT_PAGE_SIZE) }),
+    output: z.object({ ...hostTiming, offsets: z.array(byteCount.nullable()).max(ATTACHMENT_PAGE_SIZE), unreachable: z.string().max(300).optional() }),
   },
   syncAttachmentRead: {
     input: z.object({ root: attachmentRoot, file: attachmentFile, offset: byteCount, length: byteCount.max(ATTACHMENT_CHUNK_BYTES) }),

@@ -66,6 +66,12 @@ export type InteractionSend = (payload: unknown, signal: AbortSignal) => Promise
 /** Перевод событий ленты в thread/delta и карточка подтверждения (реализация — timeline/, здесь только порт). */
 export interface FeedRenderer {
   render(threadId: string, notes: readonly RouteNote[], providerTurnId: string | undefined): unknown[];
+  /**
+   * 0.4.15: ход треда кончается — закрыть открытые строки (ожидание, переход с повторами
+   * связи) в этом же ходе. Иначе их завершение попадёт в следующий ход (автоповтор), и BB
+   * 0.50.1 не соберёт ленту: «Cannot merge extension messages with different scopes».
+   */
+  endTurn?(threadId: string, providerTurnId: string | undefined): unknown[];
   confirm?(threadId: string, prompt: ConfirmPrompt, send: InteractionSend, providerTurnId: string | undefined, signal: AbortSignal): Promise<BridgeAnswer>;
 }
 
@@ -257,6 +263,17 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     if (message.method === 'thread/delta') {
       const params = rec(message.params);
       const threadId = typeof params.threadId === 'string' ? params.threadId : null;
+      // 0.4.15: перед концом хода (turn.boundary) — закрытие открытых строк каскада в том же ходе.
+      if (threadId && options.feed?.endTurn && Array.isArray(params.deltas) && (params.deltas as unknown[]).some(x => rec(x).kind === 'turn.boundary')) {
+        const merged: unknown[] = [];
+        for (const delta of params.deltas as unknown[]) {
+          if (rec(delta).kind === 'turn.boundary') {
+            try { merged.push(...options.feed.endTurn(threadId, threadTurn.get(threadId))); } catch (error) { log(`feed endTurn: ${String(error)}`); }
+          }
+          merged.push(delta);
+        }
+        if (merged.length !== (params.deltas as unknown[]).length) { params.deltas = merged; changed = true; }
+      }
       for (const delta of Array.isArray(params.deltas) ? params.deltas as unknown[] : []) {
         const d = rec(delta);
         // Штатный мост Claude открывает ход без providerTurnId (`{kind:'turn.open'}`,

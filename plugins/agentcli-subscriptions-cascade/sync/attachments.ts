@@ -2,7 +2,7 @@
 // absolute location, independent of the executor's own BB storage directory.
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { access, lstat, mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { SyncHostCall } from './orchestrator.ts';
 
@@ -11,7 +11,8 @@ export const ATTACHMENT_PAGE_SIZE = 128;
 const PART_PREFIX = '.bb-cascade-part-';
 
 export interface AttachmentFile { path: string; size: number; mtimeMs: number }
-export interface AttachmentTransfer { bytes: number; files: number; skipped: number }
+/** unreachable (0.4.15): папку вложений на целевой машине создать нельзя (нет прав) — перенос пропущен. */
+export interface AttachmentTransfer { bytes: number; files: number; skipped: number; unreachable?: string }
 export interface AttachmentCopyReport { bytes: number; files: number; ms: number; warning: string | null }
 
 function validateRoot(root: string) {
@@ -27,10 +28,13 @@ function attachmentPath(root: string, relativePath: string): string {
   return join(root, ...relativePath.split('/'));
 }
 
+/** 0.4.15: нет пути, нет доступа (/root у не-root), часть пути не папка — «пути нет». */
+const ABSENT = new Set(['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR']);
+
 async function directory(path: string, create: boolean): Promise<boolean> {
   if (dirname(path) === path) return true;
   if (!await directory(dirname(path), create)) return false;
-  let info = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+  let info = await lstat(path).catch(error => { if (error.code === 'ENOENT' || (!create && ABSENT.has(error.code))) return null; throw error; });
   if (!info && create) {
     await mkdir(path, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
     info = await lstat(path);
@@ -41,9 +45,49 @@ async function directory(path: string, create: boolean): Promise<boolean> {
 }
 
 const missing = (error: NodeJS.ErrnoException) => {
-  if (error.code !== 'ENOENT') throw error;
+  if (!ABSENT.has(error.code ?? '')) throw error;
   return null;
 };
+
+/** Самая глубокая доступная папка пути — та, дальше которой не пускают права. */
+async function lastReachable(path: string): Promise<string> {
+  let at = path;
+  while (dirname(at) !== at) {
+    const up = dirname(at);
+    if (await stat(up).then(() => true, () => false)) return up;
+    at = up;
+  }
+  return at;
+}
+
+/**
+ * 0.4.15: можно ли создать папку вложений на этой машине. Ближайший существующий
+ * предок пути должен быть папкой с правом записи: путь хранилища машины треда
+ * (`/root/.bb-machines/…` на Tru под root) у демона под другим пользователем недосягаем.
+ * null — можно; иначе причина.
+ */
+export async function attachmentRootProblem(root: string): Promise<string | null> {
+  let path = root;
+  for (;;) {
+    try {
+      const info = await stat(path);
+      if (!info.isDirectory()) return `${path} — не папка`;
+      await access(path, constants.W_OK | constants.X_OK);
+      return null;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (code === 'ENOENT') {
+        const up = dirname(path);
+        if (up === path) return 'нет корня пути';
+        path = up;
+        continue;
+      }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return `нет прав на ${await lastReachable(path)} (${code})`;
+      if (code === 'ENOTDIR') return `${path} — не папка`;
+      throw error;
+    }
+  }
+}
 const mtime = (info: { mtimeMs: number }) => Math.round(info.mtimeMs);
 const matches = (info: { isFile(): boolean; size: number; mtimeMs: number }, source: AttachmentFile) =>
   info.isFile() && info.size === source.size && mtime(info) === source.mtimeMs;
@@ -86,8 +130,11 @@ function partPath(path: string, file: AttachmentFile) {
   return join(dirname(path), `${partStem(file.path)}${file.size}-${file.mtimeMs}`);
 }
 
-export async function attachmentOffsets(root: string, files: AttachmentFile[]) {
+export async function attachmentOffsets(root: string, files: AttachmentFile[]): Promise<{ offsets: (number | null)[]; unreachable?: string }> {
   validateRoot(root);
+  // 0.4.15: путь хранилища недосягаем на этой машине — сказать один раз, а не падать EACCES.
+  const problem = await attachmentRootProblem(root);
+  if (problem) return { offsets: files.map(() => null), unreachable: problem.slice(0, 300) };
   const offsets: (number | null)[] = [];
   for (const file of files) {
     const path = attachmentPath(root, file.path);
@@ -160,7 +207,9 @@ export async function copyAttachments(call: SyncHostCall, source: string, target
     const page: Awaited<ReturnType<typeof attachmentList>> = await call(source, 'syncAttachmentList', { root, after });
     result.skipped += page.skipped;
     if (page.files.length) {
-      const { offsets } = await call(target, 'syncAttachmentOffsets', { root, files: page.files });
+      const answer = await call(target, 'syncAttachmentOffsets', { root, files: page.files });
+      if (answer.unreachable) return { ...result, unreachable: answer.unreachable };
+      const { offsets } = answer;
       for (const [index, file] of page.files.entries()) {
         const start = offsets[index];
         if (start === null) continue;

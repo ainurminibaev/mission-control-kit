@@ -157,19 +157,21 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
     const key = { providerItemId: `cascade:${newId()}` };
     let current: RoutePayload = first;
     let closed = false;
-    send({ kind: 'item.open', key, item: item(current), presentation: routePresentation(current, ctx()), ...turn() });
+    // 0.4.15: обновления и закрытие строки — с тем же ходом, что открытие (одна область BB).
+    const opened = turn();
+    send({ kind: 'item.open', key, item: item(current), presentation: routePresentation(current, ctx()), ...opened });
     return {
       id: key.providerItemId,
       get closed() { return closed; },
       get payload() { return current; },
       /** Изменить payload открытой строки (без события) — попадёт в close. */
       patch(update: (p: RoutePayload) => RoutePayloadInput) { if (!closed) current = parse(update(current)) ?? current; },
-      progress(message: string) { if (!closed) send({ kind: 'item.progress', key, message, ...turn() }); },
+      progress(message: string) { if (!closed) send({ kind: 'item.progress', key, message, ...opened }); },
       close(update?: (p: RoutePayload) => RoutePayloadInput) {
         if (closed) return;
         closed = true;
         if (update) current = parse(update(current)) ?? current;
-        send({ kind: 'item.close', key, item: item(current), presentation: routePresentation(current, ctx()), status: 'completed', ...turn() });
+        send({ kind: 'item.close', key, item: item(current), presentation: routePresentation(current, ctx()), status: 'completed', ...opened });
       },
     };
   }
