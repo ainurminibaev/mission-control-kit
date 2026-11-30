@@ -81,6 +81,24 @@ test('пакет vclaude: остаток в единицах, без проце�
   assert.equal(readingFromPackageUsage({ usage: null, error: 'нет входа' }, gateway, NOW).kind, 'unknown');
 });
 
+test('0.4.9: пакет vclaude, исчерпанный по старому показанию, не держит ступень — квота неизвестна', () => {
+  const gateway: Stage = { ...stage, hostId: 'host_bi', authority: 'gateway', quotaSource: 'vclaude' };
+  const old = NOW - 21 * 3_600_000;  // ходов не было почти сутки, пакет за это время пополнили
+  const empty = readingFromPackageUsage({ usage: { fetchedAt: iso(old), limitUnits: 75_000_000, remainingUnits: 0, endsAt: iso(NOW + 30 * 86_400_000) } }, gateway, old);
+  const fresh = healthFromReading(empty, null, { connected: true, now: old + 60_000, policies });
+  assert.deepEqual([fresh.exhausted, fresh.unknown], [true, false]);
+  const stale = healthFromReading(empty, null, { connected: true, now: NOW, policies });
+  assert.deepEqual([stale.available, stale.exhausted, stale.unknown], [true, false, true]);
+  assert.match(stale.reason ?? '', /пакет был исчерпан/);
+  // Отказ кабинета (limitUnits 0) — так же: старый отказ не бессрочный.
+  const rejected = readingFromPackageUsage({ usage: { fetchedAt: iso(old), limitUnits: 0, remainingUnits: 0 } }, gateway, old);
+  assert.equal(healthFromReading(rejected, null, { connected: true, now: old + 60_000, policies }).exhausted, true);
+  assert.deepEqual([healthFromReading(rejected, null, { connected: true, now: NOW, policies }).exhausted, healthFromReading(rejected, null, { connected: true, now: NOW, policies }).unknown], [false, true]);
+  // Окно подписки без сброса в будущем по-прежнему держит исчерпание.
+  const sub = readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly', usedPercent: 100, resetsAt: iso(NOW + 86_400_000) }]), stage, old, true);
+  assert.equal(healthFromReading(sub, null, { connected: true, now: NOW, policies }).exhausted, true);
+});
+
 test('merge: исчерпание держится до сброса, отказ источника его не стирает, новое поколение сбрасывает', () => {
   const ex = readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly', usedPercent: 100, resetsAt: iso(NOW + 86_400_000) }]), stage, NOW, true);
   const partial = readingFromUsageLimits(usage([{ kind: 'five_hour', label: '5h', usedPercent: 5, resetsAt: iso(NOW + 3_600_000) }]), stage, NOW + 1000, true);

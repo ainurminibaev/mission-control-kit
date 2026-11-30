@@ -124,7 +124,12 @@ export default async function plugin(bb: BbPluginApi) {
       // показание ждём в пределах бюджета: пополненный пакет снимет блок уже в этом ходе.
       const quotaBlocked = (s: Step) => Object.entries(modelBlocks).some(([k, b]) => k.startsWith(`${s.hostId}|`) && b.kind === 'quota' && b.until > Date.now());
       const stalePackage = (s: Step) => { const r = monitor.current(stageOf(s)); return r?.kind !== 'sample' || r.receivedAt < Date.now() - 120_000; };
-      const first = steps.filter(s => !monitor.current(stageOf(s)) || (s.quotaSource === 'vclaude' && quotaBlocked(s) && stalePackage(s)));
+      // 0.4.9: и пакет, исчерпанный по старому показанию (его могли пополнить, пока ходов не было).
+      const packageEmpty = (s: Step) => {
+        const r = monitor.current(stageOf(s));
+        return r?.kind === 'sample' && (r.admission?.state === 'rejected' || r.windows.some(w => w.remaining !== undefined && w.remaining.amount <= 0));
+      };
+      const first = steps.filter(s => !monitor.current(stageOf(s)) || (s.quotaSource === 'vclaude' && (quotaBlocked(s) || packageEmpty(s)) && stalePackage(s)));
       for (const s of steps) if (monitor.current(stageOf(s)) && !first.includes(s)) void monitor.refresh(stageOf(s), 20_000).catch(() => undefined);
       await Promise.all(first.map(s => monitor.refresh(stageOf(s), config.policies.preTurnBudgetMs).catch(() => undefined)));
     },

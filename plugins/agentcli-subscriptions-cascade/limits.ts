@@ -78,7 +78,7 @@ export function readingFromPackageUsage(raw: unknown, stage: Stage, receivedAt: 
   const limit = finite(data.limitUnits);
   const left = finite(data.remainingUnits);
   if (limit === null || left === null) return { kind: 'unknown', reason: error ? 'unsupported' : 'empty', checkedAt: receivedAt };
-  if (limit === 0) return { kind: 'sample', windows: [], coverage: 'snapshot', bindingEpoch: stage.bindingEpoch, receivedAt, admission: { state: 'rejected', observedAt: toInstant(data.fetchedAt) } };
+  if (limit === 0) return { kind: 'sample', windows: [], coverage: 'snapshot', bindingEpoch: stage.bindingEpoch, subjectRef: 'vclaude', receivedAt, admission: { state: 'rejected', observedAt: toInstant(data.fetchedAt) } };
   const observedAt = toInstant(data.fetchedAt);
   const window: WindowSample = {
     meter: 'gateway-package', windowId: 'package:vclaude', period: 'other', scope: { kind: 'package', id: 'vclaude' },
@@ -164,16 +164,6 @@ export function healthFromReading(reading: Reading | undefined, modelId: string 
     return { available: reading.reason !== 'offline', exhausted: false, unknown: true, resetsAt: reading.retryAt ?? null, reason: `квота неизвестна: ${why[reading.reason]}${reading.detail ? ` (${reading.detail})` : ''}` };
   }
   const threshold = 100 - args.policies.minRemainingPercent;
-  if (reading.admission?.state === 'rejected' && (reading.admission.retryAt === undefined || reading.admission.retryAt > now)) {
-    return { available: true, exhausted: true, unknown: false, resetsAt: reading.admission.retryAt ?? null, reason: 'провайдер отклонил ход по лимиту' };
-  }
-  const applicable = reading.windows.filter(w => windowAppliesTo(w, modelId));
-  const blocking = applicable.filter(w => exhaustedAt(w, threshold, now) && (w.resetsAt === null || w.resetsAt > now));
-  if (blocking.length > 0) {
-    const resets = blocking.map(w => w.resetsAt);
-    const resetsAt = resets.some(r => r === null) ? null : Math.max(...(resets as number[]));
-    return { available: true, exhausted: true, unknown: false, resetsAt, reason: blocking.map(w => w.windowId.split(':').slice(1).join(':') || w.windowId).join(', ') };
-  }
   const freshMs = args.policies.positiveFreshSeconds * 1000;
   // 0.3.8: пакет шлюза (остаток в единицах, без периодического сброса) — кабинет обновляется
   // раз в 10–15 мин, это норма источника: показание свежее до packageFreshMinutes (20) при
@@ -181,6 +171,26 @@ export function healthFromReading(reading: Reading | undefined, modelId: string 
   // исчерпание видно по остатку ≤ 0, а в ходе — событием.
   const packageMs = (args.policies.packageFreshMinutes ?? 20) * 60_000;
   const isPackage = (w: WindowSample) => w.remaining !== undefined && w.scope.kind === 'package';
+  // 0.4.9: у пакета нет сброса — его пополняют покупкой. Старое «исчерпан» (остаток 0, срок
+  // вышел, отказ кабинета) не держит ступень бессрочно: после packageFreshMinutes без нового
+  // показания квота «неизвестна», и лучшая модель шлюза пробуется раньше худшей ступени
+  // (Codex). Пакет правда пуст — ход получит 402, блок «лимит» уведёт его дальше.
+  const stalePackage = (w: WindowSample) => isPackage(w) && (w.observedAt === null || now - w.observedAt > packageMs);
+  const staleExhausted: StepHealth = { available: true, exhausted: false, unknown: true, resetsAt: null, reason: 'квота неизвестна: пакет был исчерпан, показание устарело (пакет могли пополнить)' };
+  if (reading.admission?.state === 'rejected' && (reading.admission.retryAt === undefined || reading.admission.retryAt > now)) {
+    const observed = reading.admission.observedAt ?? reading.receivedAt;
+    if (reading.subjectRef === 'vclaude' && reading.admission.retryAt === undefined && now - observed > packageMs) return staleExhausted;
+    return { available: true, exhausted: true, unknown: false, resetsAt: reading.admission.retryAt ?? null, reason: 'провайдер отклонил ход по лимиту' };
+  }
+  const applicable = reading.windows.filter(w => windowAppliesTo(w, modelId));
+  const exhaustedNow = applicable.filter(w => exhaustedAt(w, threshold, now) && (w.resetsAt === null || w.resetsAt > now));
+  const blocking = exhaustedNow.filter(w => !stalePackage(w));
+  if (blocking.length > 0) {
+    const resets = blocking.map(w => w.resetsAt);
+    const resetsAt = resets.some(r => r === null) ? null : Math.max(...(resets as number[]));
+    return { available: true, exhausted: true, unknown: false, resetsAt, reason: blocking.map(w => w.windowId.split(':').slice(1).join(':') || w.windowId).join(', ') };
+  }
+  if (exhaustedNow.length > 0) return staleExhausted;
   const fresh = applicable.length > 0 && reading.coverage === 'snapshot'
     && applicable.every(w => w.timeBasis !== 'unknown-cache' && w.observedAt !== null && now - w.observedAt <= (isPackage(w) ? Math.max(freshMs, packageMs) : freshMs));
   const pkg = applicable.filter(w => isPackage(w) && (w.remaining?.amount ?? 0) > 0 && w.observedAt !== null);

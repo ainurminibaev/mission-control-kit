@@ -3907,6 +3907,15 @@ proxy-manager 0.3.6: свой значок «Прокси».
   запускатель отдаёт отказ-лимит (штатный автоповтор BB) вместо выхода с кодом 75
   (тест — `bridge/cross.test.ts`).
   Шаг — `subscriptions-cascade-0-4-8`.
+- 0.4.9: исчерпание пакета шлюза (vclaude: остаток ≤ 0, срок вышел, отказ кабинета
+  `limitUnits: 0`) по показанию старше `packageFreshMinutes` (20 мин) — «квота
+  неизвестна», а не «исчерпано» (`healthFromReading`). У пакета нет `resetsAt`, и без
+  ходов показание в памяти не обновлялось: пополненный пакет считался пустым, ход
+  уходил на Codex. Перед ходом такая ступень опрашивается в пределах `preTurnBudgetMs`
+  (`refreshLimits`, условие `packageEmpty`). Опирается на поля RPC
+  `thread-account-usage.vclaude`: `usage.limitUnits`, `remainingUnits`, `fetchedAt`,
+  `endsAt`. Тест — `limits.test.ts` («0.4.9: пакет vclaude…»).
+  Шаг — `subscriptions-cascade-0-4-9`.
 - Вложения по исходному абсолютному пути: `bb.sdk.hosts.get().threadStorageRootPath`
   (SDK 0.6.157) и хост-RPC с частями по 1 МиБ. Лимита на файл, число файлов и
   общий объём хода в каскаде нет. Готовая копия заменяется атомарно.
