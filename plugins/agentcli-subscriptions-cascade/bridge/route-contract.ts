@@ -128,6 +128,12 @@ export const routeTurnOutputSchema = z.discriminatedUnion('action', [
      * этого треда (если там ещё нет разговора) и стартует с `--resume`.
      */
     seedSession: z.object({ sessionId: z.string().regex(/^[0-9a-zA-Z-]{8,80}$/u) }).nullable().optional(),
+    /**
+     * 0.4.16: прошлый ход оборвался на другой машине, и она снова на связи — до хода
+     * запускатель забирает оттуда продолжение файла сессии Claude (`runRemote` pullOnly).
+     * Не вышло (копии разошлись, машина пропала) — строка `fallbackNote` в ленту.
+     */
+    pullSession: z.object({ hostId: z.string(), cwd: z.string(), machine: z.string(), fallbackNote: z.string().max(600) }).nullable().optional(),
   }),
   z.object({
     action: z.literal('refuse'),
@@ -279,6 +285,8 @@ export const finishTurnInputSchema = z.object({
    * остался на машине ступени (продолжение там; на другой машине — строка в ленте).
    */
   sessionOnStage: z.boolean().default(false),
+  /** 0.4.16: папка хода на машине ступени — по ней агент находит файл сессии при заборе. */
+  stageCwd: z.string().nullable().default(null),
 });
 export type FinishTurnInput = z.input<typeof finishTurnInputSchema>;
 

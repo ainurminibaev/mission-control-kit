@@ -43,9 +43,18 @@ export interface RemoteRunOptions {
   now?(): number;
   log?(line: string): void;
   terminalId?: string;
+  /**
+   * 0.4.16: только забрать продолжение файла сессии с машины ступени (после обрыва хода
+   * там остался хвост). Копия ступени не меняется: P не шлём, при расхождении — выходим.
+   * `command` — безобидная команда (`true`), которую агент запускает ради выдачи файла.
+   */
+  pullOnly?: boolean;
 }
 
-export interface RemoteRunResult { code: number; signal: string | null; terminalId: string }
+/** 0.4.16: исход забора сессии (`pullOnly`). */
+export type SessionPull = 'tail' | 'same' | 'diverged' | 'missing' | 'error';
+
+export interface RemoteRunResult { code: number; signal: string | null; terminalId: string; pulled?: SessionPull }
 
 export class RemoteRunError extends Error {
   readonly terminalId: string | null;
@@ -121,6 +130,8 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
   let lastHeartbeatSent = 0;
   let stdinClosed = false;
   const ackWindow = options.ackWindow ?? ACK_WINDOW_FRAMES;
+  const pullOnly = options.pullOnly === true;
+  let pulled: SessionPull = 'error';
   let received = 0;
   let ackedSent = 0;
 
@@ -179,6 +190,17 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
       }
       case 'Q': {
         if (ready || !base || !put) return;
+        if (pullOnly) {
+          // 0.4.16: забираем только продолжение нашей копии; ничего не шлём на ступень.
+          const prefix = frame.bytes > 0 && frame.bytes <= put.length && frame.sha256 === sha(put.subarray(0, frame.bytes));
+          const outcome: SessionPull | null = frame.bytes === 0 ? 'missing'
+            : frame.extendsLocal ? (frame.bytes > base.bytes ? null : 'same')
+            : prefix ? 'same' : 'diverged';
+          log(`session pull: на ступени ${frame.bytes}B, у нас ${put.length}B → ${outcome ?? 'хвост'}`);
+          if (outcome) { pulled = outcome; exit = { code: 0, signal: null, terminalId }; return; }
+          await begin(null);
+          return;
+        }
         if (frame.extendsLocal) { log(`session put 0B: на ступени ${frame.bytes}B, продолжение нашей копии`); await begin(null); return; }
         const sameStart = frame.bytes > 0 && frame.bytes <= put.length && frame.sha256 === sha(put.subarray(0, frame.bytes));
         await begin(sameStart ? frame.bytes : 0);
@@ -203,8 +225,8 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
           log(`session get ${tail.length}B of ${data.length}B`);
           if (createHash('sha256').update(data).digest('hex') !== frame.sha256) {
             options.stderr.write('cascade: файл сессии повреждён при возврате, локальная копия не обновлена\n');
-          } else await options.onSession(data);
-        }
+          } else { await options.onSession(data); pulled = 'tail'; }
+        } else if (!frame.sha256) pulled = 'missing';
         return;
       }
       case 'X': exit = { code: frame.code ?? (frame.signal ? 1 : 0), signal: frame.signal, terminalId }; return;
@@ -250,8 +272,9 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
       await sleep(batch.chunks.length > 0 ? pollMs : idlePollMs);
     }
     // Кадры S/SE идут до X, поэтому файл сессии уже принят.
-    if (options.session?.get && !sessionDone) options.stderr.write('cascade: файл сессии не вернулся с машины ступени\n');
-    return exit as unknown as RemoteRunResult;
+    if (options.session?.get && !sessionDone && !pullOnly) options.stderr.write('cascade: файл сессии не вернулся с машины ступени\n');
+    const done = exit as unknown as RemoteRunResult;
+    return pullOnly ? { ...done, pulled } : done;
   } catch (error) {
     // Авария: просим агента остановить CLI, терминал закрываем.
     await send([encodeClientFrame('K', 'SIGTERM')]).catch(() => {});

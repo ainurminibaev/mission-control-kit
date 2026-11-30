@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { dirname } from 'node:path';
 import {
   answerConfirmationOutputSchema, routeNoteSchema, routeTurnAsyncOutputSchema, routeTurnOutputSchema, syncTurnAsyncOutputSchema,
@@ -374,6 +375,7 @@ export async function runLauncher(io: LauncherIo): Promise<number> {
   // запуска CLI, оставляет штатному мосту `--resume` на несуществующую сессию.
   // Файлы сессий возвращаются на машину моста после каждого хода на чужой машине.
   if (!probe && route.action === 'run') materializeSeed({ ...io, log: line => logLine(io, line) }, route, session.sessionId);
+  if (!probe && route.action === 'run') await pullInterruptedSession(io, threadId, session.sessionId, route);
   const sessionArgs = probe ? probeArgs(args, id => localSessionFile(io, id, null) !== null) : resumeOrStart(args, id => localSessionFile(io, id, route.action === 'run' ? route.cwd : null) !== null);
   if (sessionArgs.join('\0') !== args.join('\0')) logLine(io, `сессии ${session.sessionId} ещё нет — старт с --session-id вместо --resume`);
 
@@ -449,6 +451,7 @@ export async function runLauncher(io: LauncherIo): Promise<number> {
     const finish = await callServer<{ notes: RouteNote[] }>(io, 'finishTurn', {
       threadId, projectId: io.env.BB_PROJECT_ID ?? null, stepId: route.stepId, hostId: route.hostId, probe,
       exitCode, durationMs: io.now() - startedAt, limits: limits.slice(-20), transportError, sessionOnStage,
+      stageCwd: route.local ? null : (route.cwd ?? io.cwd),
     }, 120_000);
     await sendFeed(io, threadId, finish.notes);
   } catch (error) {
@@ -474,7 +477,10 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
   return runSessionRelay(idle, sessionArgs, sessionId, {
     start: (r, childArgs, onLine) => stopWith(io, startStageChild(io, provider, r, childArgs, onLine)),
     sessionExists: r => localSessionFile(io, sessionId, r.cwd) !== null,
-    prepareSession: r => { materializeSeed({ ...io, log: line => logLine(io, line) }, r, sessionId); },
+    prepareSession: async r => {
+      materializeSeed({ ...io, log: line => logLine(io, line) }, r, sessionId);
+      await pullInterruptedSession(io, threadId, sessionId, r);
+    },
     // Каждое новое сообщение пользователя — новый ход со своим turnKey.
     routeTurn: () => routeWithConfirm(io, threadId, { provider, requestedModel, probe: false }),
     // Лимит в ходе — отметка до ответа мосту: provider-retry сразу увидит свободную ступень.
@@ -482,7 +488,7 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
     markModelUnavailable: async (r, reason) => { await callServer(io, 'turnModelUnavailable', { threadId, stepId: r.stepId, modelId: r.modelId, reason }, 10_000); },
     finishTurn: async (r, info) => {
       if (!r.stepId) return; // CLI начала сессии: хода не было
-      const finish = await callServer<{ notes: RouteNote[] }>(io, 'finishTurn', { ...finishInfo(r), ...info, limits: info.limits.slice(-20) }, 120_000);
+      const finish = await callServer<{ notes: RouteNote[] }>(io, 'finishTurn', { ...finishInfo(r), stageCwd: r.local ? null : (r.cwd ?? io.cwd), ...info, limits: info.limits.slice(-20) }, 120_000);
       await sendFeed(io, threadId, finish.notes);
     },
     feed: notes => sendFeed(io, threadId, notes),
@@ -496,6 +502,59 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
 }
 
 type RunRoute = Extract<RoutedTurn, { action: 'run' }>;
+
+/** Сроки забора сессии (0.4.16): машина только что вернулась — долго не ждём, ход ждёт нас. */
+export const PULL_READY_TIMEOUT_MS = 20_000;
+export const PULL_RECONNECT_MS = 15_000;
+
+/**
+ * 0.4.16: прошлый ход оборвался на другой машине, она снова на связи — до хода забираем
+ * оттуда продолжение файла сессии Claude (тот же обмен, что в 0.4.12: Q с длиной и sha256,
+ * хвост, проверка sha256 всего файла). Копия той машины не меняется. Наша копия ушла
+ * вперёд (копии разошлись) или машина пропала — строка `fallbackNote`, как в 0.4.15.
+ * Файлы проекта сюда не относятся: их переносит синхронизация.
+ */
+export async function pullInterruptedSession(io: LauncherIo, threadId: string, sessionId: string | null, route: RunRoute): Promise<RouteNote | null> {
+  const pull = route.pullSession;
+  if (!pull || !sessionId) return null;
+  const found = localSessionFile(io, sessionId, null);
+  const target = found ?? claudeSessionPath(io.cwd, sessionId, io.env);
+  let put: Buffer | null = null;
+  try { put = found ? readFileSync(found) : null; } catch { put = null; }
+  let note: RouteNote | null = null;
+  let gained = 0;
+  try {
+    const stdin = new PassThrough();
+    stdin.end();
+    const result = await runRemote({
+      api: httpTerminalApi(io.env.BB_SERVER_URL ?? '', io.fetch), hostId: pull.hostId, cwd: pull.cwd,
+      command: 'true', args: [], env: {}, session: { id: sessionId, put, get: true }, pullOnly: true,
+      stdin, stdout: { write() {} }, stderr: { write: d => { logLine(io, `pull: ${String(d).trim()}`); } },
+      onSession: data => {
+        if (put && !(data.length > put.length && data.subarray(0, put.length).equals(put))) return;
+        mkdirSync(dirname(target), { recursive: true });
+        const tmp = `${target}.cascade-${process.pid}`;
+        writeFileSync(tmp, data, { mode: 0o600 });
+        renameSync(tmp, target);
+        gained = data.length - (put?.length ?? 0);
+      },
+      readyTimeoutMs: PULL_READY_TIMEOUT_MS, reconnectMs: PULL_RECONNECT_MS, watchdogMs: 60_000,
+      ...(io.signal ? { signal: io.signal } : {}),
+      log: line => logLine(io, line),
+    });
+    logLine(io, `session pull from ${pull.hostId}: ${result.pulled ?? '-'} (+${gained}B)`);
+    if (result.pulled === 'tail' && gained > 0) note = { kind: 'notice', message: `Забрал с ${pull.machine} незаконченную часть прошлого хода (${Math.max(1, Math.round(gained / 1024))} КБ)`.slice(0, 300) };
+    else if (result.pulled === 'diverged' || result.pulled === 'error' || (result.pulled === 'tail' && gained === 0)) {
+      logLine(io, `session pull: копии на ${pull.machine} и здесь разошлись или не сошлись — не затираю`);
+      note = { kind: 'problem', message: pull.fallbackNote.slice(0, 300) };
+    }
+  } catch (error) {
+    logLine(io, `session pull from ${pull.hostId} failed: ${error instanceof Error ? error.message : String(error)}`);
+    note = { kind: 'problem', message: pull.fallbackNote.slice(0, 300) };
+  }
+  if (note) await sendFeed(io, threadId, [note]);
+  return note;
+}
 
 /** CLI ступени останавливается вместе с запускателем (S17): kill доходит до машины ступени. */
 export function stopWith(io: Pick<LauncherIo, 'signal'>, child: StageChild): StageChild {

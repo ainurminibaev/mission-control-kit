@@ -99,7 +99,7 @@ export interface StoredThreadState {
    * незаконченная часть (и файл сессии) осталась там. Следующий ход на той же машине
    * продолжает её (копия ступени длиннее и не затирается, 0.4.12); на другой — строка в ленте.
    */
-  interrupted?: { hostId: string; stepId: string; at: number } | null;
+  interrupted?: { hostId: string; stepId: string; at: number; /** 0.4.16: папка хода там — для забора сессии. */ cwd?: string | null } | null;
   /** Рабочая папка треда на опоре (cwd моста, если мост на опоре); null — основная папка проекта. */
   workspace?: string | null;
   /**
@@ -1216,7 +1216,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       }
       activeTurns.start(decision.stepId, input.threadId, deps.now());
       const cut = interruptedNote(config, stored.interrupted ?? null, decision.hostId, now);
-      if (cut) notes.push({ kind: 'problem', message: cut.slice(0, 300), stage: to, stepId: decision.stepId });
+      // 0.4.16: машина прерванного хода снова на связи — запускатель заберёт оттуда хвост
+      // сессии до хода; строка о потере — только если забрать не выйдет.
+      const pullSession = cut ? await sessionPullFor(config, stored.interrupted ?? null, decision.providerId, now) : null;
+      if (cut && !pullSession) notes.push({ kind: 'problem', message: cut.slice(0, 300), stage: to, stepId: decision.stepId });
       notes.push({ kind: 'run', stage: to, stepId: decision.stepId });
       notes.push({ kind: 'state', phase: 'running', stage: to, stepId: decision.stepId, profileId });
       const seed = decision.providerId === 'claude-code' ? await adoptSeedOf(input.threadId, stored) : null;
@@ -1244,6 +1247,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         action: 'run', stepId: decision.stepId, hostId: decision.hostId, providerId: decision.providerId, modelId: decision.modelId, local, cwd, env: stageEnv, stage: to, notes,
         ...(whereNote ? { whereNote } : {}),
         ...(seed && !seed.done ? { seedSession: { sessionId: seed.sessionId } } : {}),
+        ...(pullSession && cut ? { pullSession: { ...pullSession, fallbackNote: cut.slice(0, 600) } } : {}),
       };
     }
   }
@@ -1384,12 +1388,26 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       if (rejected) notes.push({ kind: 'problem', message: `Лимит ступени исчерпан${rejected.resetsAt ? ` до ${new Date(rejected.resetsAt).toISOString()}` : ''} — следующий ход пойдёт на следующую ступень.`, stepId: input.stepId });
       if (input.transportError) notes.push({ kind: 'problem', message: `Связь с машиной ступени: ${input.transportError}`.slice(0, 300), stepId: input.stepId });
       if (input.transportError && input.sessionOnStage && stored) {
-        stored = { ...stored, interrupted: { hostId: input.hostId, stepId: input.stepId, at: deps.now() } };
+        stored = { ...stored, interrupted: { hostId: input.hostId, stepId: input.stepId, at: deps.now(), cwd: input.stageCwd ?? null } };
         await deps.save(input.threadId, stored).catch(error => warn(`прерванный ход: ${String(error)}`));
       }
       notes.push({ kind: 'state', phase: 'idle', stage: step ? stageLabel(config, { stepId: step.id, hostId: step.hostId, providerId: step.providerId, modelId: stored?.lastRun?.modelId ?? null }) : null, stepId: input.stepId });
       return { notes };
     });
+  }
+
+  /**
+   * 0.4.16: забирать ли хвост сессии с машины прерванного хода перед этим ходом. Только
+   * Claude (у Codex сессия app-server, переход — сводкой), известна папка хода и машина
+   * на связи: нет отметки «нет связи» и BB не говорит «не на связи».
+   */
+  async function sessionPullFor(config: CascadeConfig, interrupted: StoredThreadState['interrupted'], providerId: string, now: number): Promise<{ hostId: string; cwd: string; machine: string } | null> {
+    if (!interrupted?.cwd || providerId !== 'claude-code') return null;
+    const mark = unreachable.get(interrupted.hostId);
+    if (mark && now < mark.until) return null;
+    const online = deps.hostConnected ? await deps.hostConnected(interrupted.hostId).catch(() => null) : null;
+    if (online === false) return null;
+    return { hostId: interrupted.hostId, cwd: interrupted.cwd, machine: machineLabel(config, interrupted.hostId) };
   }
 
   async function threadStatus(threadId: string): Promise<ThreadStatus> {

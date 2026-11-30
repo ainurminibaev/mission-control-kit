@@ -29,7 +29,7 @@ export interface RelayPorts {
   start(route: Extract<RoutedTurn, { action: 'run' }>, args: string[], onLine: (line: string) => void): StageChild;
   routeTurn(): Promise<RoutedTurn>;
   /** Перед запуском CLI на ступени хода: посев сессии `adopt --native`. */
-  prepareSession?(route: Extract<RoutedTurn, { action: 'run' }>): void;
+  prepareSession?(route: Extract<RoutedTurn, { action: 'run' }>): void | Promise<void>;
   /** Записал ли CLI файл сессии (для `--resume` на новой ступени). Нет порта — считается записанным. */
   sessionExists?(route: Extract<RoutedTurn, { action: 'run' }>): boolean;
   /** Лимит исчерпан в ходе: отметить ступень до того, как мост увидит конец хода. */
@@ -317,7 +317,8 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
     await finishing;
     route = next;
     childExit = null;
-    ports.prepareSession?.(route);
+    // 0.4.16: здесь же забирается хвост сессии с машины прерванного хода.
+    await ports.prepareSession?.(route);
     child = ports.start(route, argsFor(route, true), onLine);
     watchChild(child);
     // Начало сессии для нового процесса: те же служебные запросы, ответы — не мосту.
