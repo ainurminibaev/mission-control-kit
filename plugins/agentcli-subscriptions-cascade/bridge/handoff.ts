@@ -8,7 +8,7 @@
 // Внутренние рассуждения (reasoning) и служебные события не переносятся.
 import { crossProviderBrief, historyHint } from './context-brief.ts';
 
-export interface ThreadEventRow { seq: number; type: string; data: unknown }
+export interface ThreadEventRow { seq: number; type: string; data: unknown; createdAt?: number }
 
 export interface HandoffInput {
   threadId: string;
@@ -21,6 +21,8 @@ export interface HandoffInput {
   currentText?: string | null;
   /** Этот запрос передан отдельно в полном виде: в сводке его не повторяем. */
   replayedRequestId?: string | null;
+  replayedRequestIds?: string[];
+  inputCursorKnown?: boolean;
   /** Предел текста; ранние события сверх него — ссылкой на `bb thread messages`. */
   maxChars?: number;
 }
@@ -141,18 +143,22 @@ export function buildHandoff(events: readonly ThreadEventRow[], input: HandoffIn
   const sorted = [...events].filter(e => e.seq > input.afterSeq).sort((a, b) => a.seq - b.seq);
   let throughSeq = input.afterSeq;
   const lines: { seq: number; line: string }[] = [];
+  const replayed = new Set([input.replayedRequestId, ...input.replayedRequestIds ?? []]);
   for (const row of sorted) {
     if (row.type === 'client/turn/requested' && input.currentRequestId && str(rec(row.data).requestId) === input.currentRequestId) break;
     throughSeq = row.seq;
-    if (row.type === 'client/turn/requested' && input.replayedRequestId === str(rec(row.data).requestId)) continue;
+    if (row.type === 'client/turn/requested' && (
+      replayed.has(str(rec(row.data).requestId)) || (input.inputCursorKnown && rec(row.data).initiator === 'system' &&
+        isContinuation(inputText(rec(row.data))))
+    )) continue;
     const line = eventLine(row);
     if (line) lines.push({ seq: row.seq, line });
   }
-  const pending = input.replayedRequestId ? null : pendingRequest(events, input);
+  const pending = input.replayedRequestId || input.inputCursorKnown ? null : pendingRequest(events, input);
   const retry = isContinuation(input.currentText) || events.some(e => e.type === 'client/turn/requested' && str(rec(e.data).requestId) === input.currentRequestId && !!str(rec(e.data).retryOfRequestId));
   // Ввод хода — сама просьба: блок не нужен. Иначе — просьба или «контекста нет, спроси»;
   // пустой сводки без просьбы не бывает.
-  const ownInput = input.replayedRequestId || (!!input.currentText && !isContinuation(input.currentText));
+  const ownInput = input.replayedRequestId || input.inputCursorKnown || (!!input.currentText && !isContinuation(input.currentText));
   const taskText = pending ? currentTaskBlock(pending, retry) : ownInput ? '' : NO_CONTEXT_BLOCK;
   if (lines.length === 0) return { text: taskText, throughSeq };
 

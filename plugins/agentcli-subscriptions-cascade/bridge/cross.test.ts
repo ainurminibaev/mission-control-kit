@@ -55,7 +55,7 @@ function fixture(options: { health?: Record<string, ReturnType<typeof exhausted>
     saveProjectConsents: async (id, list) => { project.set(id, list); },
     threadEvents: async (_t, after) => (options.events ?? []).filter(e => e.seq > after),
   };
-  return { routes: createRouteService(deps), store, project, setNow: (t: number) => { now = t; } };
+  return { routes: createRouteService(deps), restart: () => createRouteService(deps), store, project, setNow: (t: number) => { now = t; } };
 }
 
 /** Тред прошлым ходом был на Tru (Max), теперь всё Claude исчерпано. */
@@ -279,6 +279,10 @@ function switchFixture(server: Partial<Record<string, (input: Record<string, unk
           if (provider === 'claude' && behave.claudeResume === 'fail') emit({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'session file missing' } });
           else emit({ jsonrpc: '2.0', id: m.id, result: { providerThreadId: params.providerThreadId, sessionRestorable: true } });
         }
+        if (m.method === 'turn/steer') {
+          behave.turnInput?.(params.input);
+          emit({ jsonrpc: '2.0', id: m.id, result: { threadId: params.threadId } });
+        }
         if (m.method === 'turn/start') {
           behave.turnInput?.(params.input);
           emit({ jsonrpc: '2.0', id: m.id, result: { providerTurnId: `${provider}-t` } });
@@ -299,6 +303,7 @@ function switchFixture(server: Partial<Record<string, (input: Record<string, unk
     async call<T>(method: string, input: unknown): Promise<T> {
       calls.push([method, input as Record<string, unknown>]);
       const handler = server[method];
+      if (!handler && method === 'stageTurnInput') return null as T;
       if (!handler) throw new Error(`нет ${method}`);
       return handler(input as Record<string, unknown>) as T;
     },
@@ -638,6 +643,173 @@ test('0.4.17: ввод, уже отправленный CLI, и просроче
   await routes.rememberRefusedInput(threadId);
   setNow(NOW + 60 * 60_000);
   assert.equal(await routes.stageTurnInput({ threadId, requestId: 'late', retryOfRequestId: 'refused', input }), null);
+});
+
+const userText = (text: string) => [{ type: 'text', text }];
+const retryInput = [{ type: 'text', text: 'Please continue.', visibility: 'agent-only' }];
+
+async function deliveryFixture(t: import('node:test').TestContext) {
+  const threadId = 'thr_1';
+  const events: ThreadEventRow[] = [];
+  const { routes, store } = fixture({ events });
+  const stdin = new PassThrough();
+  const delivered: string[] = [];
+  let refuse = false;
+  let failedAfterWrite = false;
+  let finish!: () => void;
+  const route = { action: 'run' as const, stepId: 'claude', hostId: TRU, providerId: 'claude-code', modelId: null,
+    stage: { machine: 'Tru' }, local: true, cwd: null, env: {}, notes: [] };
+  const running = runSessionRelay(route, [], 'session', {
+    start(_route, _args, onLine) {
+      let close!: () => void;
+      const done = new Promise<{ code: number; transportError: null }>(resolve => { close = () => resolve({ code: 0, transportError: null }); });
+      return { done, end: close, kill: close, write(line, receipt) {
+        delivered.push(JSON.parse(line).message.content);
+        assert.ok(receipt);
+        void routes.confirmTurnInput(threadId, receipt).then(result => {
+          assert.equal(result.ok, true);
+          onLine(JSON.stringify({ type: 'result', is_error: failedAfterWrite }));
+        });
+      } };
+    },
+    routeTurn: async () => refuse ? { action: 'refuse', retryable: true, retryAs: 'limit', message: 'Ждать', notes: [] } : route,
+    rememberRefusedInput: async () => { await routes.rememberRefusedInput(threadId); },
+    finishTurn: async () => {}, feed: async () => {}, limitFromLine: () => null, stdin,
+    stdout: { write(line) { if (JSON.parse(line).type === 'result') finish(); } },
+    stderr: { write() {} }, now: () => NOW, log: () => {},
+  }, { routeFirst: true });
+  const fx = switchFixture({
+    nativeSessions: () => ({ sessions: null }),
+    peekProvider: () => ({ providerId: 'claude-code' }),
+    stageTurnInput: input => routes.stageTurnInput(input as never),
+  }, { turnInput: input => {
+    const content = (input as { text?: string; path?: string }[]).map(item => item.text ?? `[Attached ${item.path}]`).join(' ');
+    stdin.write(`${JSON.stringify({ type: 'user', message: { content } })}\n`);
+  } });
+  t.after(async () => { fx.bridge.close(); stdin.end(); await running; });
+  fx.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'thread/start', params: { threadId, cwd: '/p', options: fx.options } }));
+  await fx.flush();
+  const providerThreadId = (fx.out.find(m => m.id === 1)?.result as { providerThreadId: string }).providerThreadId;
+  let id = 1;
+  function record(requestId: string, input: unknown[], retryOfRequestId?: string) {
+    events.push({ seq: events.length + 1, createdAt: NOW + events.length * 1_000, type: 'client/turn/requested',
+      data: { requestId, initiator: retryOfRequestId ? 'system' : 'user', retryOfRequestId, input } });
+  }
+  function dispatch(requestId: string, input: unknown[]) {
+    fx.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'turn/start',
+      params: { threadId, providerThreadId, clientRequestId: requestId, input, options: fx.options } }));
+  }
+  async function send(requestId: string, input: unknown[], options: { refuse?: boolean; fail?: boolean; retryOf?: string } = {}) {
+    refuse = options.refuse ?? false;
+    failedAfterWrite = options.fail ?? false;
+    record(requestId, input, options.retryOf);
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    dispatch(requestId, input);
+    await finished;
+  }
+  return { send, record, dispatch, delivered, routes, threadId, store, fx };
+}
+
+test('0.4.18: три отказа → CLI получает все сообщения с временем и текущий ввод один раз; очередь не дублирует', async t => {
+  const { send, record, dispatch, delivered, fx } = await deliveryFixture(t);
+  await send('one', userText('ПЕРВОЕ'), { refuse: true });
+  await send('two', userText('ВТОРОЕ'), { refuse: true });
+  await send('three', userText('ТРЕТЬЕ'), { refuse: true });
+  assert.deepEqual(delivered, []);
+  record('queued', userText('ОЧЕРЕДЬ'));
+  await send('four', userText('ТЕКУЩЕЕ'));
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0]!, /2026-11-27T12:00:00.000Z.*ПЕРВОЕ.*ВТОРОЕ.*ТРЕТЬЕ.*ОЧЕРЕДЬ.*ТЕКУЩЕЕ/u);
+  assert.doesNotMatch(delivered[0]!, /bb-cascade-input/u);
+  dispatch('queued', userText('ОЧЕРЕДЬ'));
+  await fx.flush();
+  assert.equal(delivered.length, 1);
+  assert.ok(fx.out.some(message => message.method === 'thread/delta' && JSON.stringify(message).includes('"clientRequestId":"queued"')));
+  await send('five', userText('СЛЕДУЮЩЕЕ'));
+  assert.deepEqual(delivered.slice(1), ['СЛЕДУЮЩЕЕ']);
+});
+
+test('0.4.18: ошибка после записи в CLI не возвращает исходный ввод при автоповторе', async t => {
+  const { send, delivered, store, threadId } = await deliveryFixture(t);
+  await send('sent', userText('УЖЕ ДОСТАВЛЕНО'), { fail: true });
+  await send('retry', retryInput, { retryOf: 'sent' });
+  assert.deepEqual(delivered, ['УЖЕ ДОСТАВЛЕНО', 'Please continue.']);
+  assert.equal(store.get(threadId)?.inputCursor?.throughSeq, 2);
+});
+
+test('0.4.18: автоповтор получает только два недоставленных сообщения и их вложения', async t => {
+  const { send, delivered } = await deliveryFixture(t);
+  const image = { type: 'localImage', path: '/test/Attachments/image.png' };
+  const file = { type: 'localFile', path: '/test/Attachments/report.pdf', name: 'report.pdf', mimeType: 'application/pdf' };
+  await send('sent', userText('ДОСТАВЛЕНО'));
+  await send('refused', [...userText('НЕДОСТАВЛЕНО'), image], { refuse: true });
+  await send('attachment', [file], { refuse: true });
+  await send('retry', retryInput, { retryOf: 'refused' });
+  assert.equal(delivered.length, 2);
+  assert.match(delivered[1]!, /НЕДОСТАВЛЕНО.*image\.png.*report\.pdf/u);
+  assert.doesNotMatch(delivered[1]!, /Please continue|bb-cascade-input/u);
+  assert.equal(delivered[1]!.match(/ДОСТАВЛЕНО/gu)?.length, 1);
+});
+
+test('0.4.18: доставленный steer не перекрывает более ранний отказ и сам не повторяется', async () => {
+  const threadId = 'thr_1';
+  const events: ThreadEventRow[] = ['sent', 'refused', 'steered', 'next'].map((requestId, index) => ({
+    seq: index + 1, type: 'client/turn/requested', data: { requestId, initiator: 'user', input: userText(requestId) },
+  }));
+  const { routes, restart, store } = fixture({ events });
+  const start = await routes.stageTurnInput({ threadId, requestId: 'sent', input: userText('sent') });
+  await routes.confirmTurnInput(threadId, start!.receipt!);
+  await routes.stageTurnInput({ threadId, requestId: 'refused', input: userText('refused') });
+  const steering = await routes.stageTurnInput({ threadId, requestId: 'steered', input: userText('steered'), steer: true });
+  assert.deepEqual(steering?.input, userText('steered'));
+  await restart().confirmTurnInput(threadId, steering!.receipt!);
+  assert.deepEqual(store.get(threadId)?.inputCursor, { baselineSeq: 0, throughSeq: 1, steeredSeqs: [3] });
+  const next = await routes.stageTurnInput({ threadId, requestId: 'next', input: userText('next') });
+  assert.deepEqual(next?.replayedRequestIds, ['refused']);
+  await routes.confirmTurnInput(threadId, next!.receipt!);
+  assert.deepEqual(store.get(threadId)?.inputCursor, { baselineSeq: 0, throughSeq: 4, steeredSeqs: [] });
+});
+
+test('0.4.18: сохранённый отказ 0.4.17 мигрирует по журналу, старый ввод не возвращается', async () => {
+  const threadId = 'thr_1';
+  const events: ThreadEventRow[] = [];
+  const { routes, store } = fixture({ events });
+  await routes.stageTurnInput({ threadId, requestId: 'refused', input: userText('refused') });
+  await routes.rememberRefusedInput(threadId);
+  for (const [index, requestId] of ['before', 'refused', 'also-missed', 'retry'].entries()) {
+    events.push({ seq: index + 1, type: 'client/turn/requested', data: {
+      requestId, initiator: requestId === 'retry' ? 'system' : 'user', input: userText(requestId),
+    } });
+  }
+  const retry = await routes.stageTurnInput({ threadId, requestId: 'retry', input: retryInput, retryOfRequestId: 'refused' });
+  assert.deepEqual(retry?.replayedRequestIds, ['refused', 'also-missed']);
+  await routes.confirmTurnInput(threadId, retry!.receipt!);
+  assert.equal(store.get(threadId)?.refusedInput, null);
+  assert.equal(await routes.stageTurnInput({ threadId, requestId: 'before', input: userText('before') }), null);
+});
+
+test('0.4.18: служебная метка сохраняет штатную команду Codex и ввод подтверждается ответом моста', async t => {
+  const threadId = 'thr_1';
+  const input = userText('/goal pause');
+  const receipt = '1c5218aa-2071-46ac-af33-e034b140ddd1';
+  const confirmations: unknown[] = [];
+  const fx = switchFixture({
+    nativeSessions: () => ({ sessions: null }),
+    peekProvider: () => ({ providerId: 'codex' }),
+    stageTurnInput: () => ({ requestId: 'command', receipt, input }),
+    confirmTurnInput: params => { confirmations.push(params); return { ok: true }; },
+  });
+  t.after(() => fx.bridge.close());
+  const options = { providerOptions: { cascade: { ...fx.options.providerOptions.cascade, provider: 'codex' } } };
+  fx.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'thread/start', params: { threadId, cwd: '/p', options } }));
+  await fx.flush();
+  const providerThreadId = (fx.out.find(message => message.id === 1)?.result as { providerThreadId: string }).providerThreadId;
+  fx.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'turn/start',
+    params: { threadId, providerThreadId, clientRequestId: 'command', input, options } }));
+  await fx.flush();
+  assert.deepEqual((fx.codex.lines.find(message => message.id === 2)?.params as { input: unknown[] }).input, input);
+  assert.deepEqual(confirmations, [{ threadId, receipt }]);
+  assert.ok(fx.out.some(message => message.id === 2 && message.result));
 });
 
 test('события треда для сводки: страницами по 100 (предел BB), только нужные типы', async () => {

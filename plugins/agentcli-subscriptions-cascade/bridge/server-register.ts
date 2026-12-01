@@ -105,10 +105,51 @@ export async function readThreadEvents(list: (args: Record<string, unknown>) => 
   return rows;
 }
 
-function consentAndHandoffPorts(bb: BbPluginApi): Pick<RouteDeps, 'projectConsents' | 'saveProjectConsents' | 'threadEvents'> {
+/** Только запросы пользователя. У старого треда ищем границу с конца журнала. */
+async function readInputEvents(list: (args: Record<string, unknown>) => Promise<unknown>, threadId: string, afterSeq: number | null,
+  throughRequestId: string, legacyRequestId?: string): Promise<ThreadEventRow[]> {
+  const rows: ThreadEventRow[] = [];
+  const order = afterSeq === null ? 'desc' : 'asc';
+  let boundary = afterSeq ?? undefined;
+  let foundCurrent = false;
+  let foundLegacy = !legacyRequestId || afterSeq !== null;
+  let filtered = true;
+  for (;;) {
+    const base = { threadId, limit: String(THREAD_EVENTS_PAGE), order, ...(boundary === undefined ? {}
+      : order === 'asc' ? { afterSeq: String(boundary) } : { beforeSeq: String(boundary) }) };
+    let batch: unknown;
+    try {
+      batch = await list(filtered ? { ...base, types: ['client/turn/requested'] } : base);
+    } catch (error) {
+      if (!filtered) throw error;
+      filtered = false;
+      batch = await list(base);
+    }
+    if (!Array.isArray(batch)) throw new Error('недоступен журнал ввода BB');
+    for (const item of batch) {
+      const row = rec(item);
+      const seq = Number(row.seq);
+      if (!Number.isSafeInteger(seq) || typeof row.type !== 'string') continue;
+      if (boundary !== undefined && (order === 'asc' ? seq <= boundary : seq >= boundary)) continue;
+      boundary = seq;
+      if (row.type !== 'client/turn/requested') continue;
+      rows.push({ seq, type: row.type, data: row.data, ...(typeof row.createdAt === 'number' ? { createdAt: row.createdAt } : {}) });
+      const { requestId } = rec(row.data);
+      if (requestId === throughRequestId) foundCurrent = true;
+      if (requestId === legacyRequestId) foundLegacy = true;
+      if (foundCurrent && foundLegacy) return rows;
+    }
+    if (batch.length < THREAD_EVENTS_PAGE) return rows;
+    const tail = Number(rec(batch.at(-1)).seq);
+    if (!Number.isSafeInteger(tail) || tail !== boundary) throw new Error('не удалось прочитать страницу журнала ввода BB');
+  }
+}
+
+function consentAndHandoffPorts(bb: BbPluginApi): Pick<RouteDeps, 'projectConsents' | 'saveProjectConsents' | 'threadEvents' | 'inputEvents'> {
   return {
     projectConsents: async projectId => (await bb.storage.kv.get<Consent[]>(CONSENTS_KEY(projectId))) ?? [],
     saveProjectConsents: async (projectId, consents) => { await bb.storage.kv.set(CONSENTS_KEY(projectId), consents); },
+    inputEvents: (...args) => readInputEvents(list => bb.sdk.threads.events.list(list as never) as Promise<unknown>, ...args),
     threadEvents: (threadId, afterSeq) => readThreadEvents(list => bb.sdk.threads.events.list(list as never) as Promise<unknown>, threadId, afterSeq),
   };
 }
@@ -418,6 +459,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     peekProvider: input => routes.peekProvider(input),
     handoffBrief: input => routes.handoffBrief(input),
     stageTurnInput: input => routes.stageTurnInput(input),
+    confirmTurnInput: ({ threadId, receipt }) => routes.confirmTurnInput(threadId, receipt),
     rememberRefusedInput: ({ threadId }) => routes.rememberRefusedInput(threadId),
     nativeSessions: async ({ threadId, sessions }) => {
       const result = await routes.nativeSessions(threadId, sessions);

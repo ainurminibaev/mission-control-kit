@@ -13,6 +13,7 @@
 //                           байта (начало запускатель берёт из своей копии, 0.4.12)
 //   Q <байт> <sha256> <0|1> файл сессии здесь: длина, sha256, продолжает ли он копию
 //                           запускателя (ответ на B с sessionQuery, 0.4.12)
+//   D <id>                 подтверждение записи сообщения в stdin CLI
 //   X <код> <сигнал|->      CLI завершился; после X кадров нет
 //   F <b64 сообщения>       авария агента
 //   H                       сердцебиение
@@ -24,6 +25,7 @@
 //   P <b64>                 кусок файла сессии для --resume (gzip)
 //   G                       старт CLI
 //   I <b64>                 stdin CLI
+//   J <id> <номер> <всего> <b64>  stdin CLI с подтверждением и защитой от повторных кадров
 //   C                       закрыть stdin CLI
 //   K <сигнал>              послать сигнал CLI
 //   H                       сердцебиение
@@ -41,6 +43,7 @@ export type AgentFrame =
   | { type: 'S'; data: Buffer }
   | { type: 'SE'; sha256: string | null; from: number }
   | { type: 'Q'; bytes: number; sha256: string | null; extendsLocal: boolean }
+  | { type: 'D'; receipt: string }
   | { type: 'X'; code: number | null; signal: string | null }
   | { type: 'F'; message: string }
   | { type: 'H' };
@@ -71,11 +74,11 @@ export interface BeginHeader {
 /** Окно по умолчанию: 256 кадров по ≤ 4 КиБ строки ≈ 1 МиБ при прокрутке ~4 МБ. */
 export const ACK_WINDOW_FRAMES = 256;
 /** Кадры, которые идут через окно подтверждений. */
-export const WINDOWED_FRAMES: ReadonlySet<AgentFrame['type']> = new Set(['O', 'E', 'S', 'SE', 'X']);
+export const WINDOWED_FRAMES: ReadonlySet<AgentFrame['type']> = new Set(['O', 'E', 'S', 'SE', 'D', 'X']);
 
 const B64 = /^[A-Za-z0-9+/=]*$/;
 
-export function encodeClientFrame(type: 'B' | 'P' | 'G' | 'I' | 'C' | 'K' | 'H' | 'A', payload?: Buffer | string): string {
+export function encodeClientFrame(type: 'B' | 'P' | 'G' | 'I' | 'J' | 'C' | 'K' | 'H' | 'A', payload?: Buffer | string): string {
   if (payload === undefined) return `${FRAME_PREFIX}${type}\n`;
   const text = typeof payload === 'string' ? payload : payload.toString('base64');
   return `${FRAME_PREFIX}${type} ${text}\n`;
@@ -92,6 +95,14 @@ export function chunkFrames(type: 'I' | 'P', data: Buffer, size = FRAME_CHUNK_BY
   return frames;
 }
 
+export function trackedInputFrames(receipt: string, data: Buffer): string[] {
+  const count = Math.ceil(data.length / FRAME_CHUNK_BYTES);
+  return Array.from({ length: count }, (_, index) => {
+    const chunk = data.subarray(index * FRAME_CHUNK_BYTES, (index + 1) * FRAME_CHUNK_BYTES);
+    return encodeClientFrame('J', `${receipt} ${index} ${count} ${chunk.toString('base64')}`);
+  });
+}
+
 /** Разбор одной строки агента. Чужие и битые строки → null. */
 export function parseAgentLine(raw: string): AgentFrame | null {
   const line = raw.replace(/\r+$/u, '');
@@ -103,6 +114,7 @@ export function parseAgentLine(raw: string): AgentFrame | null {
   switch (type) {
     case 'R': return { type: 'R', version: Number(a) || 0 };
     case 'H': return { type: 'H' };
+    case 'D': return a && /^[a-f0-9-]{36}$/u.test(a) ? { type: 'D', receipt: a } : null;
     case 'O': {
       const seq = Number(a);
       const data = b64(b);

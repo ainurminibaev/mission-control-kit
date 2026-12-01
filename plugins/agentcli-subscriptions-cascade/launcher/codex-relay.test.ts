@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
+import { inputReceiptItem } from './input-receipt.ts';
 import { rewriteLine, startCodexRelay } from './codex-relay.ts';
 
 const BRIDGE = '/root/.bb-machines/x/worktrees/thr_s3-1/bb-config';
@@ -73,4 +74,32 @@ test('песочница как у штатного Codex (0.3.0): sandbox/sandb
   assert.equal(toChild[1]!.params.sandboxPolicy.networkAccess, true, 'сеть — как прислал мост');
   assert.deepEqual(toChild[1]!.params.sandboxPolicy.writableRoots, [STAGE, `${STAGE}/.git`, '/root/.bb-machines/x/thread-storage/thr_s3'], 'корни записи — мостовые, пути проекта переведены на ступень');
   assert.deepEqual(toChild[2]!.params.sandboxPolicy, { type: 'dangerFullAccess' });
+});
+
+
+test('0.4.18: Codex получает вложения и steer без служебной метки, запись узнаёт её ID', async () => {
+  const stdin = new PassThrough();
+  let preparations = 0;
+  const skill = { type: 'skill', name: 'example', path: '/test/skill' };
+  const written: { message: { params: { input: unknown[] } }; receipt?: string }[] = [];
+  const relay = startCodexRelay({
+    stdin, toChild: (line, receipt) => { written.push({ message: JSON.parse(line), receipt }); },
+    endChild() {}, toBridge() {}, bridgeCwd: BRIDGE, stageCwd: STAGE,
+    attachmentPaths: { from: '/bridge/Attachments', to: '/stage/Attachments' },
+    prepareFirstAttachments: true,
+    prepare: async () => { preparations += 1; return { ok: true, message: '' }; }, finish: async () => {}, log() {},
+  });
+  const receipt = '1c5218aa-2071-46ac-af33-e034b140ddd1';
+  const items = [{ type: 'text', text: 'просьба' }, { type: 'localImage', path: '/bridge/Attachments/image.png' }];
+  const send = (method: string) => stdin.write(JSON.stringify({ method, params: { input: [...items, inputReceiptItem(receipt), skill] } }) + '\n');
+  send('turn/start');
+  send('turn/steer');
+  stdin.end();
+  await relay.pump;
+  assert.equal(written.length, 2);
+  assert.equal(preparations, 1);
+  for (const entry of written) {
+    assert.equal(entry.receipt, receipt);
+    assert.deepEqual(entry.message.params.input, [items[0], { type: 'localImage', path: '/stage/Attachments/image.png' }, skill]);
+  }
 });

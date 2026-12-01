@@ -33,7 +33,7 @@ function flush() {
   while (qHead < queue.length && (!w || sent - acked < w)) { out(queue[qHead]); queue[qHead++] = null; sent += 1; }
   if (qHead > 4096 && qHead * 2 > queue.length) { queue = queue.slice(qHead); qHead = 0; }
   const backlog = queue.length - qHead;
-  if (child && backlog < 256) { child.stdout.resume(); child.stderr.resume(); }
+  if (child && backlog < 256) { if (!pendingWrites) child.stdout.resume(); child.stderr.resume(); }
   if (finishCode !== null && backlog === 0) finish(finishCode);
 }
 function backpressure() {
@@ -153,6 +153,31 @@ function start() {
     if (windowSize()) { finishCode = 0; flush(); } else finish(0);
   });
 }
+// A terminal input retry can repeat chunks. Only complete tracked lines are written.
+const tracked = new Map();
+const written = new Set();
+let pendingWrites = 0;
+function trackedInput(id, indexText, countText, payload) {
+  if (!child || written.has(id) || !/^[a-f0-9-]{36}$/.test(id)) return;
+  const index = Number(indexText);
+  const count = Number(countText);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 0 || index >= count || !payload) return;
+  let input = tracked.get(id);
+  if (!input) { input = { count, parts: new Map() }; tracked.set(id, input); }
+  if (input.count !== count) return;
+  input.parts.set(index, Buffer.from(payload, 'base64'));
+  if (input.parts.size !== count) return;
+  tracked.delete(id);
+  written.add(id);
+  const data = Buffer.concat(Array.from({ length: count }, (_, index) => input.parts.get(index)));
+  pendingWrites += 1;
+  child.stdout.pause();
+  child.stdin.write(data, error => {
+    pendingWrites -= 1;
+    if (!error) emit('D ' + id);
+    if (!pendingWrites && queue.length - qHead < 256) child.stdout.resume();
+  });
+}
 let rest = '';
 process.stdin.on('data', chunk => {
   lastSeen = Date.now();
@@ -162,7 +187,7 @@ process.stdin.on('data', chunk => {
   for (const raw of lines) {
     const i = raw.indexOf(P);
     if (i === -1) continue;
-    const [type, a] = raw.slice(i + P.length).split(' ');
+    const [type, a, b, c, d] = raw.slice(i + P.length).split(' ');
     if (type === 'B') {
       header = JSON.parse(Buffer.from(a, 'base64').toString('utf8'));
       // 0.4.12: запускатель спрашивает, что из файла сессии здесь уже есть.
@@ -177,6 +202,7 @@ process.stdin.on('data', chunk => {
     else if (type === 'P') putParts.push(Buffer.from(a, 'base64'));
     else if (type === 'G') { if (header && !child) start(); }
     else if (type === 'I') { if (child) child.stdin.write(Buffer.from(a, 'base64')); }
+    else if (type === 'J') trackedInput(a, b, c, d);
     else if (type === 'C') { if (child) child.stdin.end(); }
     else if (type === 'A') { const n = Number(a); if (Number.isInteger(n) && n > acked) { acked = n; flush(); } }
     else if (type === 'K') { if (child) child.kill(a || 'SIGTERM'); else finish(0); }

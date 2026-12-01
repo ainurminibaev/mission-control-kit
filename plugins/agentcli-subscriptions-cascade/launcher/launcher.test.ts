@@ -11,9 +11,10 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { AGENT_SOURCE } from './agent-source.ts';
 import { claudeSessionInfo, claudeSessionPath, encodeClaudeProjectDir, remoteArgs, remoteEnv, replaceModel } from './cli-args.ts';
-import { limitFromClaudeLine, runLauncher } from './main.ts';
+import { limitFromClaudeLine, runLauncher, startStageChild } from './main.ts';
 import { chunkFrames, encodeClientFrame, LineSplitter, parseAgentLine } from './protocol.ts';
 import { RemoteRunError, runRemote } from './remote.ts';
+import { lineSink } from './session-relay.ts';
 import { TerminalApiError, type TerminalApi, type TerminalOutput } from './terminal-api.ts';
 
 const SID = '34dcc236-1111-4222-8333-444455556666';
@@ -168,6 +169,56 @@ test('удалённый запуск: поток stdout/stderr, код выхо
   assert.ok(readFileSync(remoteFile, 'utf8').startsWith('{"turn":"ранее на Tru"}'));
   assert.equal(String(returned), readFileSync(remoteFile, 'utf8'));
   assert.equal(String(returned).trim().split('\n').length, 2);
+});
+
+test('0.4.18: локальная ступень сохраняет подтверждение записи до результата и кода ошибки', async () => {
+  const fx = remoteFixture();
+  const order: string[] = [];
+  const child = startStageChild({
+    env: fx.env, argv: [], cwd: fx.cwd, fetch, now: Date.now,
+    stdin: new PassThrough(), stdout: collect(), stderr: collect(),
+  }, 'claude-code', {
+    action: 'run', local: true, cwd: fx.cwd, stepId: 'local', hostId: 'host_local', providerId: 'claude-code',
+    modelId: null, stage: { machine: 'local' }, env: {}, notes: [],
+  }, [`--resume=${SID}`], line => {
+    assert.equal(JSON.parse(line).echo, 'текст');
+    order.push('stdout');
+  }, async receipt => { order.push(receipt); });
+  child.write('текст', 'receipt');
+  assert.equal((await child.done).code, 3);
+  assert.deepEqual(order, ['receipt', 'stdout']);
+});
+
+test('0.4.18: удалённая ступень подтверждает запись до результата; повтор кадров не портит ввод', async () => {
+  const fx = remoteFixture();
+  const api = fakeTerminalApi(fx.env);
+  const input = api.input.bind(api);
+  let retried = false;
+  api.input = async (id, data) => {
+    await input(id, data);
+    if (!retried && data.toString('latin1').includes('@@CX J ')) {
+      retried = true;
+      throw new TerminalApiError('ответ терминала потерян', 504, null);
+    }
+  };
+  const sink = lineSink();
+  const message = 'длинное сообщение '.repeat(400);
+  const receipt = '1c5218aa-2071-46ac-af33-e034b140ddd1';
+  const order: string[] = [];
+  const stdout = collect();
+  const run = runRemote({
+    api, hostId: 'host_ua', cwd: fx.cwd, command: 'claude', args: [`--resume=${SID}`], env: {}, session: null,
+    stdin: sink.stream, inputReceipt: sink.receiptFor,
+    onInputWritten: async received => { assert.equal(received, receipt); order.push('written'); },
+    stdout: { write(data) { order.push('stdout'); stdout.write(data); } },
+    stderr: collect(), pollMs: 10, idlePollMs: 20, sleep: ms => new Promise(resolve => setTimeout(resolve, Math.min(ms, 20))),
+  });
+  sink.write(message, receipt);
+  assert.equal((await run).code, 3);
+  assert.ok(retried);
+  assert.equal(JSON.parse(stdout.text()).echo, message.trim());
+  assert.equal(order[0], 'written');
+  assert.equal(order.filter(item => item === 'written').length, 1);
 });
 
 test('удалённый запуск: нет папки на машине ступени — авария агента, усечённая прокрутка — авария канала', async () => {
@@ -552,16 +603,16 @@ test('S17: остановка хода на чужой машине — CLI та
   const fx = remoteFixture();
   const api = fakeTerminalApi(fx.env);
   const stop = new AbortController();
-  const stdin = new PassThrough(); // ход идёт: CLI ждёт ввода и сам не завершится
-  setTimeout(() => stop.abort(), 300);
   const started = Date.now();
   const result = await runRemote({
-    api, hostId: 'host_ua', cwd: fx.cwd, command: 'claude', args: [`--resume=${SID}`], env: {}, session: null,
-    stdin, stdout: collect(), stderr: collect(), pollMs: 10, idlePollMs: 20, signal: stop.signal,
+    api, hostId: 'host_ua', cwd: fx.cwd, command: process.execPath,
+    args: ['-e', 'process.stdout.write("ready"); process.stdin.resume()'], env: {}, session: null,
+    stdin: new PassThrough(), stdout: { write() { stop.abort(); } },
+    stderr: collect(), pollMs: 10, idlePollMs: 20, signal: stop.signal,
   });
   const terminal = [...api.terminals.values()][0]!;
   assert.ok(Date.now() - started < 10_000);
-  assert.notEqual(result.code, 0, 'CLI остановлен, а не завершился сам');
+  assert.equal(result.signal, 'SIGTERM', 'работающий CLI получил сигнал остановки');
   for (let i = 0; i < 50 && !terminal.exited; i += 1) await new Promise(r => setTimeout(r, 20));
   assert.equal(terminal.exited, true, 'агент на машине ступени завершился вместе с CLI');
 });

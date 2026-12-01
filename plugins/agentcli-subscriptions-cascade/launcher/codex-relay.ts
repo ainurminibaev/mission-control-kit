@@ -17,6 +17,7 @@
 // - Песочница и сеть: как у штатного треда Codex — параметры моста не меняются.
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { codexInputReceipt } from './input-receipt.ts';
 import type { LimitObservation } from '../bridge/route-contract.ts';
 
 type Json = Record<string, unknown>;
@@ -42,7 +43,7 @@ export function rewriteLine(line: string, from: string | null, to: string | null
 export interface CodexRelayPorts {
   /** Строки от штатного моста (stdin запускателя). */
   stdin: NodeJS.ReadableStream;
-  toChild(line: string): void;
+  toChild(line: string, receipt?: string): void;
   endChild(): void;
   toBridge(line: string): void;
   /** Путь проекта у моста и на машине ступени; null или одинаковые — без перевода. */
@@ -51,6 +52,7 @@ export interface CodexRelayPorts {
   /** 0.4.16: вложения треда на исполнителе не по исходному пути — перевод путей в ввод app-server. */
   attachmentPaths?: { from: string; to: string } | null;
   /** Подготовка файлов к ходу (не первому); retryAs: 'limit' — отказ как лимит Codex (0.4.6). */
+  prepareFirstAttachments?: boolean;
   prepare(): Promise<{ ok: boolean; message: string; retryAs?: 'limit' | null }>;
   /** Возврат файлов на опору после хода. */
   finish(): Promise<void>;
@@ -67,6 +69,7 @@ export interface CodexRelayPorts {
 }
 
 export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: string): void; pump: Promise<void> } {
+  let first = true;
   let prepared = true; // первый ход подготовил маршрут при старте app-server
   let finishing: Promise<void> = Promise.resolve();
   // Песочница и сеть — ровно как прислал штатный мост BB (0.3.0); меняются только пути.
@@ -81,7 +84,12 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
       try { message = JSON.parse(line) as Json; } catch { /* не JSON */ }
       if (message?.method === 'turn/start') {
         await finishing; // прежний ход вернул файлы
-        if (!prepared) {
+        const input = (message.params as Json | undefined)?.input;
+        const hasLocalAttachments = ports.prepareFirstAttachments && first && Array.isArray(input) &&
+          input.some(item => item?.type === 'localImage' || (item?.type === 'text' && /^\[Attached file(?: |: )/u.test(String(item.text))));
+        first = false;
+        if (!prepared || hasLocalAttachments) {
+          prepared = false;
           const ready = await ports.prepare().catch(error => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
           if (!ready.ok) {
             await ports.rememberRefusedInput?.();
@@ -95,11 +103,16 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
           prepared = true;
         }
       }
-      if (message?.method === 'turn/start' && ports.whereNote) {
+      if (message?.method === 'turn/start' || message?.method === 'turn/steer') {
         const params = (message.params ?? {}) as Json;
-        const input = Array.isArray(params.input) ? params.input as unknown[] : [];
-        ports.toChild(toStage(JSON.stringify({ ...message, params: { ...params, input: [...input, { type: 'text', text: ports.whereNote }] } })));
-        continue;
+        const receipt = codexInputReceipt(params);
+        const where = message.method === 'turn/start' ? ports.whereNote : null;
+        if (receipt || where) {
+          const input = receipt?.input ?? (Array.isArray(params.input) ? params.input as unknown[] : []);
+          if (where) input.push({ type: 'text', text: where });
+          ports.toChild(toStage(JSON.stringify({ ...message, params: { ...params, input } })), receipt?.receipt);
+          continue;
+        }
       }
       ports.toChild(toStage(line));
     }

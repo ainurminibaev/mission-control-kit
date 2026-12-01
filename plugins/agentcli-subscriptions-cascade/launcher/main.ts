@@ -199,6 +199,11 @@ async function rememberRefusedInput(io: LauncherIo, threadId: string): Promise<v
 }
 
 /** Решение хода с карточками подтверждения (launcher/confirm.ts). */
+async function confirmTurnInput(io: LauncherIo, threadId: string, receipt: string): Promise<void> {
+  const confirm = () => callServer(io, 'confirmTurnInput', { threadId, receipt }, 3_000);
+  await confirm().catch(confirm).catch(error => logLine(io, `confirmTurnInput failed: ${String(error)}`));
+}
+
 function routeWithConfirm(io: LauncherIo, threadId: string, input: { provider: NativeProvider; requestedModel: string | null; probe: boolean; deferAttachments?: boolean }): Promise<RoutedTurn> {
   const projectId = io.env.BB_PROJECT_ID ?? null;
   const turnKey = `turn-${randomUUID()}`;
@@ -485,7 +490,7 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
   if (sessionArgs.join('\0') !== args.join('\0')) logLine(io, `сессии ${sessionId} ещё нет — старт с --session-id вместо --resume`);
   const finishInfo = (r: RunRoute) => ({ threadId, projectId: io.env.BB_PROJECT_ID ?? null, stepId: r.stepId, hostId: r.hostId, probe: false });
   return runSessionRelay(idle, sessionArgs, sessionId, {
-    start: (r, childArgs, onLine) => stopWith(io, startStageChild(io, provider, r, childArgs, onLine)),
+    start: (r, childArgs, onLine) => stopWith(io, startStageChild(io, provider, r, childArgs, onLine, receipt => confirmTurnInput(io, threadId, receipt))),
     sessionExists: r => localSessionFile(io, sessionId, r.cwd) !== null,
     prepareSession: async r => {
       materializeSeed({ ...io, log: line => logLine(io, line) }, r, sessionId);
@@ -608,7 +613,8 @@ export function stopWith(io: Pick<LauncherIo, 'signal'>, child: StageChild): Sta
  * ступени через терминал BB. Для удалённой ступени файл сессии уезжает туда
  * при --resume и возвращается при выходе процесса.
  */
-export function startStageChild(io: LauncherIo, provider: NativeProvider, route: RunRoute, args: string[], onLine: (line: string) => void): StageChild {
+export function startStageChild(io: LauncherIo, provider: NativeProvider, route: RunRoute, args: string[], onLine: (line: string) => void,
+  onInputWritten?: (receipt: string) => Promise<void>): StageChild {
   const split = () => {
     let rest = '';
     return {
@@ -632,21 +638,43 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
     const out = split();
     child.stdout!.on('data', (d: Buffer) => out.push(d));
     child.stdin!.on('error', () => {});
+    const deliveries = new Set<Promise<void>>();
     const done = new Promise<{ code: number; transportError: string | null }>(resolve => {
-      child.on('error', error => resolve({ code: 127, transportError: error.message }));
-      child.on('close', (code, signal) => { out.flush(); resolve({ code: code ?? (signal ? 1 : 0), transportError: null }); });
+      child.on('error', error => { void Promise.allSettled(deliveries).then(() => resolve({ code: 127, transportError: error.message })); });
+      child.on('close', (code, signal) => {
+        void Promise.allSettled(deliveries).then(() => {
+          out.flush();
+          resolve({ code: code ?? (signal ? 1 : 0), transportError: null });
+        });
+      });
     });
     return {
-      write: line => { if (!child.stdin!.writableEnded) child.stdin!.write(line.endsWith('\n') ? line : `${line}\n`); },
+      write: (line, receipt) => {
+        if (!child.stdin!.writable) return;
+        const text = line.endsWith('\n') ? line : `${line}\n`;
+        if (!receipt || !onInputWritten) { child.stdin!.write(text); return; }
+        child.stdout!.pause();
+        const delivery = new Promise<void>(resolve => {
+          child.stdin!.write(text, error => {
+            if (error) resolve();
+            else void onInputWritten(receipt).then(resolve, resolve);
+          });
+        });
+        deliveries.add(delivery);
+        void delivery.then(() => {
+          deliveries.delete(delivery);
+          if (!deliveries.size) child.stdout!.resume();
+        });
+      },
       end: () => { if (!child.stdin!.writableEnded) child.stdin!.end(); },
       kill: () => { child.kill('SIGTERM'); },
       done,
     };
   }
-  const session = claudeSessionInfo(args);
-  const localSession = provider === 'claude-code' && session.sessionId ? claudeSessionPath(io.cwd, session.sessionId, io.env) : null;
-  const found = provider === 'claude-code' && session.sessionId ? localSessionFile(io, session.sessionId, route.cwd) : null;
-  const put = session.resumes && found ? readFileSync(found) : null;
+  const session = provider === 'claude-code' ? claudeSessionInfo(args) : null;
+  const localSession = session?.sessionId ? claudeSessionPath(io.cwd, session.sessionId, io.env) : null;
+  const found = session?.sessionId ? localSessionFile(io, session.sessionId, route.cwd) : null;
+  const put = session?.resumes && found ? readFileSync(found) : null;
   const { args: filtered, dropped } = remoteArgs(args);
   if (dropped.length > 0) logLine(io, `remote: dropped local-only flags ${dropped.join(',')}`);
   const sink = lineSink();
@@ -656,7 +684,9 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
   const done = runRemote({
     api: httpTerminalApi(io.env.BB_SERVER_URL ?? '', io.fetch), hostId: route.hostId, cwd: route.cwd ?? io.cwd,
     command: provider === 'codex' ? 'codex' : 'claude', args: filtered, env: { ...remoteEnv(io.env), ...route.env },
-    session: session.sessionId ? { id: session.sessionId, put, get: !session.ephemeral } : null,
+    ...(provider === 'codex' ? { watchdogMs: 300_000 } : {}),
+    inputReceipt: sink.receiptFor, onInputWritten,
+    session: session?.sessionId ? { id: session.sessionId, put, get: !session.ephemeral } : null,
     stdin: sink.stream, stdout: { write: (d: Buffer) => out.push(d) }, stderr: io.stderr,
     onSession: data => {
       if (!localSession) return;
@@ -681,9 +711,9 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
     return { code: error instanceof RemoteRunError && error.kind === 'start' ? 75 : 1, transportError: message, sessionOnStage: error instanceof RemoteRunError && error.kind === 'transport' };
   });
   // 0.4.16: пути вложений — к хранилищу треда на исполнителе, если исходное там недосягаемо.
-  const rewrite = attachmentRewriter(route.attachmentPaths);
+  const rewrite = attachmentRewriter(provider === 'claude-code' ? route.attachmentPaths : undefined);
   if (route.attachmentPaths) logLine(io, `attachments: ${route.attachmentPaths.from} → ${route.attachmentPaths.to}`);
-  return { write: line => sink.write(rewrite(line)), end: sink.end, kill: () => controller.abort(), done };
+  return { write: (line, receipt) => sink.write(rewrite(line), receipt), end: sink.end, kill: () => controller.abort(), done };
 }
 
 /** Codex: app-server на всё время runtime. Ступень — на старте процесса. */
@@ -719,16 +749,17 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
   // Реле JSON-RPC: пути машины треда → путь ступени, синхронизация на каждый ход.
   const stageCwd = route.cwd;
   const runRoute = route;
-  const out = splitLines(line => relay.onChildLine(line));
-  const sink = lineSink();
+  const child = stopWith(io, startStageChild(io, 'codex', route, args, line => relay.onChildLine(line),
+    receipt => confirmTurnInput(io, threadId, receipt)));
   const relay = startCodexRelay({
     stdin: io.stdin,
-    toChild: line => sink.write(line),
-    endChild: () => sink.end(),
+    toChild: (line, receipt) => child.write(line, receipt),
+    endChild: () => child.end(),
     toBridge: line => { io.stdout.write(`${line}\n`); },
     bridgeCwd: io.cwd,
     stageCwd: stageCwd && stageCwd !== io.cwd ? stageCwd : null,
     attachmentPaths: route.local ? null : route.attachmentPaths ?? null,
+    prepareFirstAttachments: !route.local,
     rememberRefusedInput: () => rememberRefusedInput(io, threadId),
     prepare: async () => {
       const r = await byTicket<{ ok: boolean; message: string; notes: RouteNote[]; retryAs?: 'limit' | null }>(
@@ -747,47 +778,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
       void callServer(io, 'turnLimits', { threadId, stepId: runRoute.stepId, limits: [observation] }, 10_000).catch(error => logLine(io, `codex limits: ${String(error)}`));
     },
   });
-  logLine(io, `codex ${route.local ? 'local' : `remote ${route.hostId}`} cwd=${stageCwd ?? io.cwd}`);
-  if (route.local) {
-    const command = realCommand(io, 'codex');
-    if (!command) return 127;
-    const child = spawn(command, args, { env: childEnv(io.env, route.env), cwd: stageCwd ?? undefined, stdio: ['pipe', 'pipe', 'inherit'] });
-    sink.stream.pipe(child.stdin!);
-    child.stdin!.on('error', () => {});
-    child.stdout!.on('data', (d: Buffer) => out.push(d));
-    if (io.signal) io.signal.addEventListener('abort', () => child.kill('SIGTERM'), { once: true });
-    const code = await new Promise<number>(resolve => {
-      child.on('error', () => resolve(127));
-      child.on('close', (c, sig) => { out.flush(); resolve(c ?? (sig ? 1 : 0)); });
-    });
-    return code;
-  }
-  const api = httpTerminalApi(io.env.BB_SERVER_URL ?? '', io.fetch);
-  try {
-    const result = await runRemote({
-      api, hostId: route.hostId, cwd: stageCwd ?? io.cwd, command: 'codex', args,
-      env: { ...remoteEnv(io.env), ...route.env }, session: null,
-      ...(io.signal ? { signal: io.signal } : {}),
-      stdin: sink.stream, stdout: { write: (d: Buffer) => out.push(d) }, stderr: io.stderr, log: line => logLine(io, line),
-      // app-server живёт долго: сторожевой таймер шире.
-      watchdogMs: 300_000,
-    });
-    out.flush();
-    return result.code;
-  } catch (error) {
-    out.flush();
-    io.stderr.write(`Каскад подписок: Codex на ${route.stage.machine} прерван — ${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
-  }
-}
-
-/** Построчный разбор потока (кадры приходят кусками). */
-function splitLines(onLine: (line: string) => void): { push(d: Buffer | string): void; flush(): void } {
-  let rest = '';
-  return {
-    push(d) { rest += typeof d === 'string' ? d : d.toString('utf8'); const lines = rest.split('\n'); rest = lines.pop() ?? ''; for (const l of lines) onLine(l); },
-    flush() { if (rest) { onLine(rest); rest = ''; } },
-  };
+  return (await child.done).code;
 }
 
 /** Вход процесса запускателя (host.ts вызывает его при CASCADE_LAUNCHER_MAIN=1). */

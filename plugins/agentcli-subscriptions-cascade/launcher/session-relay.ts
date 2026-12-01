@@ -13,10 +13,11 @@ import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import type { LimitObservation, RouteNote, RoutedTurn } from '../bridge/route-contract.ts';
 import { appendToUserLine } from '../bridge/route-service.ts';
+import { claudeInputReceipt } from './input-receipt.ts';
 import { replaceModel, resumeOrStart } from './cli-args.ts';
 
 export interface StageChild {
-  write(line: string): void;
+  write(line: string, receipt?: string): void;
   end(): void;
   kill(): void;
   /** Завершение процесса CLI (вместе с возвратом файла сессии для удалённой ступени). */
@@ -400,14 +401,19 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
       turnStartedAt = ports.now();
       armIdle();
       // 0.4.1: ход на чужой машине — строка «где я выполняюсь» в конец сообщения хода.
-      if (route.whereNote && !childExit) { child.write(appendToUserLine(line, route.whereNote)); continue; }
+      if (route.whereNote && !childExit) {
+        const input = claudeInputReceipt(message, line);
+        child.write(appendToUserLine(input.line, route.whereNote), input.receipt);
+        continue;
+      }
     }
     if (childExit) {
       // Процесса нет (служебная строка между ходами): строку некому отдать.
       ports.log(`drop line for dead stage CLI: ${line.slice(0, 120)}`);
       continue;
     }
-    child.write(line);
+    const input = isUser ? claudeInputReceipt(message, line) : { line };
+    child.write(input.line, input.receipt);
   }
   clearIdle();
   clearRelease();
@@ -422,11 +428,18 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
 }
 
 /** Поток stdin для дочернего процесса из построчной записи. */
-export function lineSink(): { stream: PassThrough; write(line: string): void; end(): void } {
+export function lineSink() {
   const stream = new PassThrough();
+  const receipts = new WeakMap<Buffer, string>();
   return {
     stream,
-    write: line => { if (!stream.writableEnded) stream.write(line.endsWith('\n') ? line : `${line}\n`); },
+    write(line: string, receipt?: string) {
+      if (!stream.writable) return;
+      const bytes = Buffer.from(line.endsWith('\n') ? line : `${line}\n`);
+      if (receipt) receipts.set(bytes, receipt);
+      stream.write(bytes);
+    },
+    receiptFor: (chunk: Buffer) => receipts.get(chunk),
     end: () => { if (!stream.writableEnded) stream.end(); },
   };
 }

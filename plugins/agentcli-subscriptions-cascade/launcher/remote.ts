@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { agentArgv } from './agent-source.ts';
-import { ACK_WINDOW_FRAMES, AGENT_PROTOCOL_VERSION, LineSplitter, WINDOWED_FRAMES, beginFrame, chunkFrames, encodeClientFrame, parseAgentLine, type BeginHeader } from './protocol.ts';
+import { ACK_WINDOW_FRAMES, AGENT_PROTOCOL_VERSION, LineSplitter, WINDOWED_FRAMES, beginFrame, chunkFrames, trackedInputFrames, encodeClientFrame, parseAgentLine, type BeginHeader } from './protocol.ts';
 import { newTerminalId, TerminalApiError, type TerminalApi } from './terminal-api.ts';
 
 export interface RemoteRunOptions {
@@ -31,6 +31,8 @@ export interface RemoteRunOptions {
   stderr: { write(data: Buffer | string): unknown };
   /** Принять файл сессии после хода. */
   onSession?(data: Buffer): void | Promise<void>;
+  inputReceipt?(chunk: Buffer): string | undefined;
+  onInputWritten?(receipt: string): Promise<void>;
   signal?: AbortSignal;
   pollMs?: number;
   idlePollMs?: number;
@@ -137,11 +139,13 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
 
   const onStdin = (chunk: Buffer | string) => {
     const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-    if (ready) void send(chunkFrames('I', data));
-    else pendingInput.push(data);
+    const receipt = options.inputReceipt?.(data);
+    const frames = receipt ? trackedInputFrames(receipt, data) : chunkFrames('I', data);
+    if (ready) void send(frames);
+    else pendingInput.push(...frames);
   };
   const onStdinEnd = () => { stdinClosed = true; if (ready) void send([encodeClientFrame('C')]); };
-  const pendingInput: Buffer[] = [];
+  const pendingInput: string[] = [];
   options.stdin.on('data', onStdin);
   options.stdin.on('end', onStdinEnd);
   const onAbort = () => { void send([encodeClientFrame('K', 'SIGTERM')]); };
@@ -171,7 +175,7 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
       log(`session put ${put.length - from}B of ${put.length}B`);
     } else frames.push(beginFrame(header(null)));
     frames.push(encodeClientFrame('G'));
-    for (const data of pendingInput.splice(0)) frames.push(...chunkFrames('I', data));
+    for (const frame of pendingInput.splice(0)) frames.push(frame);
     if (stdinClosed) frames.push(encodeClientFrame('C'));
     await send(frames);
   }
@@ -212,6 +216,7 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
         options.stdout.write(frame.data);
         return;
       case 'E': options.stderr.write(frame.data); return;
+      case 'D': await options.onInputWritten?.(frame.receipt); return;
       case 'S': sessionParts.push(frame.data); return;
       case 'SE': {
         sessionDone = true;

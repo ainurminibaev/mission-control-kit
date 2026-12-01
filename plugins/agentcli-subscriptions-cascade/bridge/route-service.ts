@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { recoverInput, requestedInput, type InputCursor } from './input-history.ts';
 import type { AttachmentCopyReport } from '../sync/attachments.ts';
 import { SYNC_NOTE } from '../sync/note-name.ts';
 import { threadFromWorkspace } from '../sync/workspace.ts';
@@ -22,7 +24,7 @@ import type {
   AnswerConfirmationInput, AnswerConfirmationOutput, ConfirmPrompt, FinishTurnInput, LimitObservation, NativeProvider, NativeSessions,
   RetryAvailability, RouteNote, RouteTurnInput, RouteTurnOutput, StageLabel, ThreadStatus,
 } from './route-contract.ts';
-import { answerConfirmationInputSchema, finishTurnInputSchema, fitRouteOutput, handoffBriefInputSchema, nativeSessionsSchema, routeTurnInputSchema, type HandoffBriefInput, type StageTurnInput } from './route-contract.ts';
+import { answerConfirmationInputSchema, finishTurnInputSchema, fitRouteOutput, handoffBriefInputSchema, nativeSessionsSchema, routeTurnInputSchema, type HandoffBriefInput, type ReplayTurnInput, type StageTurnInput } from './route-contract.ts';
 import { PrepTracker, type PrepNote } from './prep-progress.ts';
 import type { SyncProgressEvent } from '../sync/orchestrator.ts';
 
@@ -86,11 +88,15 @@ export function worktreeGuard(base: HealthLookup, config: CascadeConfig, info: P
 
 const RETRY_INPUT_TTL_MS = 60 * 60_000;
 type RetryInput = { requestId: string; input: Record<string, unknown>[]; expiresAt: number };
+type InputReceipt = { id: string; seq: number; steer: boolean; expiresAt: number };
 
 /** Состояние треда в хранилище плагина: состояние движка + последний ход. */
 export interface StoredThreadState {
   /** Исходный ввод, которому каскад отказал до передачи в CLI. */
   refusedInput?: RetryInput | null;
+  inputCursor?: InputCursor;
+  /** Delivery metadata only, kept across a server reload while a write is in flight. */
+  inputReceipts?: InputReceipt[];
   engine: ThreadCascadeState;
   profileId: string | null;
   lastRun: { stepId: string; hostId: string; providerId: string; modelId: string | null; at: number } | null;
@@ -198,6 +204,7 @@ export interface RouteDeps {
   saveProjectConsents?(projectId: string, consents: Consent[]): Promise<void>;
   /** События треда после seq (по возрастанию) — для сводки и дельты другой нативной сессии. */
   threadEvents?(threadId: string, afterSeq: number): Promise<ThreadEventRow[]>;
+  inputEvents?(threadId: string, afterSeq: number | null, throughRequestId: string, legacyRequestId?: string): Promise<ThreadEventRow[]>;
   /** Имя машины BB (для машины, которой уже нет в настройках каскада). */
   hostName?(hostId: string): string | null;
   /** Название треда для строк ленты («Жду: папку держит тред <название> на Mac»). */
@@ -545,7 +552,8 @@ export interface RouteService {
   peekProvider(input: { threadId: string; projectId?: string | null; requestedModel?: string | null }): Promise<{ providerId: NativeProvider | null; modelId: string | null; stage: StageLabel | null }>;
   /** Сводка или дельта для другой нативной сессии треда. */
   handoffBrief(input: HandoffBriefInput): Promise<{ text: string; throughSeq: number }>;
-  stageTurnInput(input: StageTurnInput): Promise<Pick<RetryInput, 'requestId' | 'input'> | null>;
+  stageTurnInput(input: StageTurnInput): Promise<ReplayTurnInput | null>;
+  confirmTurnInput(threadId: string, receipt: string): Promise<{ ok: boolean }>;
   rememberRefusedInput(threadId: string): Promise<{ ok: boolean }>;
   /** Нативные сессии треда: чтение (sessions = null) и запись. */
   nativeSessions(threadId: string, sessions: NativeSessions | null): Promise<{ sessions: NativeSessions | null }>;
@@ -634,19 +642,76 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     return { requestId: staged.requestId, input: staged.input, expiresAt: staged.expiresAt };
   }
 
-  async function stageTurnInput(turn: StageTurnInput): Promise<Pick<RetryInput, 'requestId' | 'input'> | null> {
+  async function confirmTurnInput(threadId: string, receipt: string): Promise<{ ok: boolean }> {
+    return serial(threadId, async () => {
+      const stored = await deps.load(threadId);
+      const cursor = stored?.inputCursor;
+      const confirmed = stored?.inputReceipts?.find(entry => entry.id === receipt);
+      if (!stored || !cursor || !confirmed) return { ok: false };
+      const { seq, steer } = confirmed;
+      const inputCursor = seq <= cursor.throughSeq ? cursor
+        : steer ? { ...cursor, steeredSeqs: [...new Set([...cursor.steeredSeqs, seq])] }
+        : { ...cursor, throughSeq: seq, steeredSeqs: cursor.steeredSeqs.filter(previous => previous > seq) };
+      const inputReceipts = stored.inputReceipts!.filter(entry =>
+        entry.id !== receipt && entry.seq > inputCursor.throughSeq && entry.expiresAt > deps.now());
+      await deps.save(threadId, { ...stored, inputCursor, inputReceipts, ...(steer ? {} : { refusedInput: null }) });
+      return { ok: true };
+    });
+  }
+
+  async function stageTurnInput(turn: StageTurnInput): Promise<ReplayTurnInput | null> {
     return serial(turn.threadId, async () => {
-      takeStagedInput(turn.threadId);
+      if (!turn.steer) takeStagedInput(turn.threadId);
       const stored = await deps.load(turn.threadId);
       const pending = stored?.refusedInput;
       const now = deps.now();
-      const continuation = turn.input.length === 1 && turn.input[0]?.type === 'text' &&
-        turn.input[0].visibility === 'agent-only' && /^Please continue\.$/iu.test(String(turn.input[0].text).trim());
+      const retryText = turn.input.length === 1 && turn.input[0]?.type === 'text' &&
+        /^Please continue\.$/iu.test(String(turn.input[0].text).trim());
+      const continuation = retryText && turn.input[0]?.visibility === 'agent-only';
+      const legacy = pending && pending.expiresAt > now ? pending.requestId : undefined;
+      const afterSeq = stored?.inputCursor?.throughSeq ?? null;
+      const readInputs = (after: number | null, legacyId?: string) => deps.inputEvents
+        ? deps.inputEvents(turn.threadId, after, turn.requestId, legacyId)
+        : deps.threadEvents?.(turn.threadId, after ?? 0);
+      const events = await readInputs(afterSeq, legacy)?.catch(error => {
+        warn(`история ввода ${turn.threadId}: ${String(error)}`);
+        return null;
+      });
+      const requests = events?.map(requestedInput);
+      const current = requests?.find(request => request?.requestId === turn.requestId);
+      const previous = legacy ? requests?.find(request => request?.requestId === legacy && request.user) : null;
+      if (stored?.inputCursor && events) {
+        // BB may still dispatch an older queued request after it was included in a batch.
+        const dispatched = current ?? (await readInputs(null))?.map(requestedInput)
+          .find(request => request?.requestId === turn.requestId);
+        if (dispatched) {
+          const cursor = stored.inputCursor;
+          if (dispatched.seq <= cursor.baselineSeq) return null;
+          if (dispatched.seq <= cursor.throughSeq || cursor.steeredSeqs.includes(dispatched.seq)) {
+            return { requestId: turn.requestId, input: [], duplicate: true };
+          }
+        }
+      }
+      if (current && (stored?.inputCursor || !legacy || previous)) {
+        const state = stored ?? freshState(turn.threadId, await deps.threadInfo(turn.threadId).catch(() => null));
+        const baselineSeq = Math.max(0, Math.min(current.seq, previous?.seq ?? current.seq) - 1);
+        const cursor = state.inputCursor ?? { baselineSeq, throughSeq: baselineSeq, steeredSeqs: [] };
+        const recovered = turn.steer ? { input: [], requestIds: [] } : recoverInput(events!, cursor, current.seq);
+        const synthetic = !current.user && retryText && (continuation || current.retry || !!turn.retryOfRequestId);
+        const input = recovered.input.length ? [...recovered.input, ...(synthetic ? [] : turn.input)] : turn.input;
+        const receipt = randomUUID();
+        const inputReceipts = (state.inputReceipts ?? []).filter(entry => entry.expiresAt > now);
+        inputReceipts.push({ id: receipt, seq: current.seq, steer: turn.steer === true, expiresAt: now + RETRY_INPUT_TTL_MS });
+        await deps.save(turn.threadId, { ...state, inputCursor: cursor, inputReceipts });
+        return { requestId: turn.requestId, input, receipt, replayedRequestIds: recovered.requestIds };
+      }
+      if (stored?.inputCursor) throw new Error('Ввод не передан: текущий запрос не найден в журнале треда BB.');
+      if (turn.steer) return null;
       let replay = false;
       if (pending && pending.expiresAt > now) {
-        const events = await deps.threadEvents?.(turn.threadId, 0).catch(() => []) ?? [];
+        const history = events ?? await deps.threadEvents?.(turn.threadId, 0).catch(() => []) ?? [];
         const previous = new Map<string, string>();
-        for (const event of events) {
+        for (const event of history) {
           const data = event.data as { requestId?: unknown; retryOfRequestId?: unknown } | null;
           if (event.type === 'client/turn/requested' && typeof data?.requestId === 'string' && typeof data.retryOfRequestId === 'string') {
             previous.set(data.requestId, data.retryOfRequestId);
@@ -1732,5 +1797,5 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
-  return { childRule, subthreadBypass, stageTurnInput, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
+  return { childRule, subthreadBypass, stageTurnInput, confirmTurnInput, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
 }

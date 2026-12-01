@@ -24,10 +24,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BridgeAnswer } from '../launcher/confirm.ts';
+import { inputReceiptItem } from '../launcher/input-receipt.ts';
 import { LAUNCHER_ENV } from '../launcher/main.ts';
 import { historyHint } from './context-brief.ts';
 import { CodexOwners, installChildRecorder } from './codex-owner.ts';
-import type { ConfirmPrompt, NativeSessions, RouteNote } from './route-contract.ts';
+import type { ConfirmPrompt, NativeSessions, ReplayTurnInput, RouteNote } from './route-contract.ts';
 import { catalogFrom, selectedOnlyFrom } from './static-catalog.ts';
 import { isContinuation, NO_CONTEXT_BLOCK } from './handoff.ts';
 import {
@@ -224,6 +225,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
 
   // ---- Перехват вывода штатных мостов ----
   let outBuffer = '';
+  const nativeInputReceipts = new Map<string, { threadId: string; receipt: string }>();
   function onInnerOutput(text: string): void {
     outBuffer += text;
     let newline = outBuffer.indexOf('\n');
@@ -245,6 +247,16 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       const waiter = internalWaiters.get(key);
       if (waiter) { internalWaiters.delete(key); waiter(message); return null; }
       if (swallowIds.has(key)) { swallowIds.delete(key); return null; }
+      const receiptKey = JSON.stringify(id);
+      const input = nativeInputReceipts.get(receiptKey);
+      if (input) {
+        nativeInputReceipts.delete(receiptKey);
+        if (message.error !== undefined) return line;
+        void server.call('confirmTurnInput', input)
+          .catch(error => log(`confirmTurnInput ${input.threadId}: ${String(error)}`))
+          .finally(() => rawWrite(`${line}\n`));
+        return null;
+      }
       // Ответ на thread/start runtime: так мост узнаёт providerThreadId треда для карточек.
       const startThread = startRequests.get(JSON.stringify(id));
       if (startThread) {
@@ -560,6 +572,22 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     return input.map((item, k) => (k === at ? { ...first, text: `${text}\n\n${String(first.text ?? '')}` } : item));
   }
 
+  /** Commands intercepted by the native Codex bridge before any user input RPC. */
+  function isCodexControl(input: unknown[]): boolean {
+    const texts = input.map(rec);
+    if (texts.some(item => item.type !== 'text')) return false;
+    const text = texts.map(item => String(item.text ?? '')).join('').trim();
+    if (/^\/goal\s+(clear|pause|resume)$/iu.test(text)) return true;
+    if (text !== '/compact') return false;
+    return texts.some(item => Array.isArray(item.mentions) && item.mentions.some(mention => {
+      const range = rec(mention);
+      const resource = rec(range.resource);
+      return resource.kind === 'command' && resource.source === 'command' && resource.origin === 'builtin' &&
+        resource.trigger === '/' && resource.name === 'compact' && typeof range.start === 'number' && typeof range.end === 'number' &&
+        String(item.text).slice(range.start, range.end) === '/compact';
+    }));
+  }
+
   async function rememberRefusedInput(threadId: string): Promise<void> {
     await server.call('rememberRefusedInput', { threadId }).catch(error => log(`rememberRefusedInput ${threadId}: ${String(error)}`));
   }
@@ -569,7 +597,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
    * другой — сессия этого провайдера (resume с дельтой или новая со сводкой),
    * ввод хода получает блок контекста первым элементом.
    */
-  async function prepareTurnStart(threadId: string, params: Json, fallback: NativeProviderId, digests: Record<string, string>, replayedRequestId?: string): Promise<Switched> {
+  async function prepareTurnStart(threadId: string, params: Json, fallback: NativeProviderId, digests: Record<string, string>, replay?: ReplayTurnInput | null): Promise<Switched> {
     const outer = typeof params.providerThreadId === 'string' ? params.providerThreadId : threadOuter.get(threadId) ?? null;
     let state = await nativeOf(threadId);
     if (!state && outer) state = { outerId: outer, active: fallback, sessions: { [fallback]: { nativeId: outer, coveredSeq: 0 } } };
@@ -608,13 +636,15 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     const to = PROVIDER_LABEL[target];
     const requestId = typeof params.clientRequestId === 'string' ? params.clientRequestId : null;
     const currentText = (Array.isArray(params.input) ? params.input as unknown[] : []).map(i => rec(i)).filter(i => i.type === 'text').map(i => String(i.text ?? '')).join('\n') || null;
+    const replayedRequestId = replay?.receipt ? null : replay?.requestId;
     const brief = async (afterSeq: number, mode: 'snapshot' | 'delta') => server.call<{ text: string; throughSeq: number }>('handoffBrief', {
       threadId, afterSeq, mode, from, to, currentRequestId: requestId, currentText: currentText?.slice(0, 20_000) ?? null, ...(replayedRequestId ? { replayedRequestId } : {}),
+      ...(replay?.receipt ? { inputCursorKnown: true, replayedRequestIds: replay.replayedRequestIds } : {}),
     }).catch(error => {
       log(`handoffBrief ${threadId}: ${String(error)}`);
       // Сводку собрать не удалось. Автоповтор без контекста — спросить пользователя, не искать
       // самому; обычный ход — его собственный ввод и есть задача. Курсор не двигаем.
-      return { text: !replayedRequestId && isContinuation(currentText) ? NO_CONTEXT_BLOCK : `<cascade-handoff from="${from}" to="${to}">\nСводка предыдущей работы недоступна. Выполни просьбу пользователя ниже; окружение, ключи, другие треды не исследуй.\n</cascade-handoff>`, throughSeq: afterSeq };
+      return { text: !replay && isContinuation(currentText) ? NO_CONTEXT_BLOCK : `<cascade-handoff from="${from}" to="${to}">\nСводка предыдущей работы недоступна. Выполни просьбу пользователя ниже; окружение, ключи, другие треды не исследуй.\n</cascade-handoff>`, throughSeq: afterSeq };
     });
     const sessionOptions = optionsFor(template.options ?? params.options, target, target === 'codex' ? peek?.modelId ?? null : null);
     const existing = state.sessions[target];
@@ -683,32 +713,53 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     }
     if (threadId && typeof params.providerThreadId === 'string' && !threadOuter.has(threadId) && method !== 'thread/start') threadOuter.set(threadId, params.providerThreadId);
 
-    // Приёмка S13: тестовый переключатель — отказ сразу, до вызовов сервера и переключения сессий.
-    if (forceIncompatible) {
-      const err = new NativeLoadError('shape', requested ?? 'claude-code', 'тестовый переключатель S13: мост помечен несовместимым');
-      const hint = nativeLoadHint(err);
-      log(`refuse ${method}: ${err.message}`);
-      if (message.id !== undefined) fail(message.id, hint, { recovery: { kind: 'restartRecommended', message: hint, retryable: false } });
-      return;
-    }
     const known = threadId ? threadInner.get(threadId) : undefined;
     // Активный провайдер треда (переход Claude ↔ Codex) главнее подсказки сервера.
     const state = threadId && method !== 'thread/start' ? await nativeOf(threadId) : null;
     let provider: NativeProviderId = state?.active ?? requested ?? known?.loaded.spec.providerId ?? 'claude-code';
     let outgoing = line;
+    let nativeReceipt: string | undefined;
     try {
-      if (threadId && method === 'turn/start') {
-        const requestId = typeof params.clientRequestId === 'string' ? params.clientRequestId : null;
-        const replay = requestId && Array.isArray(params.input) ? await server.call<{ requestId: string; input: unknown[] } | null>('stageTurnInput', {
+      const starts = method === 'turn/start';
+      const steers = method === 'turn/steer';
+      const requestId = typeof params.clientRequestId === 'string' ? params.clientRequestId : null;
+      const replay = threadId && (starts || steers) && requestId && Array.isArray(params.input)
+        ? await server.call<ReplayTurnInput | null>('stageTurnInput', {
           threadId, requestId, input: params.input,
           retryOfRequestId: typeof params.retryOfRequestId === 'string' ? params.retryOfRequestId : null,
-        }).catch(error => { log(`stageTurnInput ${threadId}: ${String(error)}`); return null; }) : null;
+          ...(steers ? { steer: true } : {}),
+        })
+        : null;
+      if (forceIncompatible) throw new NativeLoadError('shape', provider, 'тестовый переключатель S13: мост помечен несовместимым');
+      if (threadId && replay?.duplicate) {
+        // This request was already sent in an earlier batch. Close the BB dispatch
+        // locally so the original item can leave its queue without a second CLI turn.
+        const providerTurnId = steers && typeof params.expectedTurnId === 'string' ? params.expectedTurnId
+          : provider === 'codex' ? `cascade-replayed-${replay.requestId}` : undefined;
+        const turn = providerTurnId ? { providerTurnId } : {};
+        const accepted = { kind: 'input.accepted', clientRequestId: replay.requestId, ...turn };
+        const deltas = steers ? [accepted] : [
+          { kind: 'turn.open', ...turn }, accepted, { kind: 'turn.boundary', status: 'completed', ...turn },
+        ];
+        send({ jsonrpc: '2.0', method: 'thread/delta', params: { threadId, deltas } });
+        if (message.id !== undefined) reply(message.id, { threadId });
+        return;
+      }
+      const withReceipt = (next: Json): Json => {
+        if (!replay?.receipt || !Array.isArray(next.input)) return next;
+        if (starts && provider === 'codex' && message.id !== undefined && isCodexControl(next.input)) {
+          nativeReceipt = replay.receipt;
+          return next;
+        }
+        return { ...next, input: [...next.input, inputReceiptItem(replay.receipt)] };
+      };
+      if (threadId && starts) {
         const next = replay ? { ...params, input: replay.input } : params;
-        const switched = await prepareTurnStart(threadId, next, provider, digests, replay?.requestId);
+        const switched = await prepareTurnStart(threadId, next, provider, digests, replay);
         provider = switched.provider;
-        outgoing = JSON.stringify({ ...message, params: switched.params });
+        outgoing = JSON.stringify({ ...message, params: withReceipt(switched.params) });
       } else {
-        const next = { ...params };
+        const next = withReceipt({ ...params });
         if (state && typeof params.providerThreadId === 'string') toNative(next, state);
         const opening = method === 'thread/start' || method === 'thread/resume' || method === 'thread/fork';
         if (threadId && provider === 'codex' && opening) {
@@ -748,8 +799,6 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     const digest = digests[provider] ?? null;
     let inner: Inner;
     try {
-      // Приёмка S13: тестовый переключатель делает мост «несовместимым» — тот же путь, что у смены формы моста.
-      if (forceIncompatible) throw new NativeLoadError('shape', provider, 'тестовый переключатель S13: мост помечен несовместимым');
       const current = threadId ? threadInner.get(threadId) : undefined;
       if (current && current.loaded.spec.providerId === provider && (digest === null || current.loaded.digest === digest)) inner = current;
       else inner = await ensureInner(provider, digest);
@@ -765,6 +814,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     // Команда треда мосту Codex может поднять app-server (старт, возврат, ход после
     // выхода процесса): запускатель спросит мост, чей это процесс.
     if (threadId && provider === 'codex') noteCodexStart(threadId);
+    if (threadId && nativeReceipt) nativeInputReceipts.set(JSON.stringify(message.id), { threadId, receipt: nativeReceipt });
     inner.loaded.entry.handleLine(outgoing);
   }
 

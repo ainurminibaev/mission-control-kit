@@ -261,6 +261,8 @@ export const handoffBriefInputSchema = z.object({
   /** Текст текущего ввода: «Please continue.» автоповтора — тогда в сводку идёт исходная просьба. */
   currentText: z.string().max(20_000).nullable().default(null),
   replayedRequestId: z.string().nullable().optional(),
+  replayedRequestIds: z.array(z.string()).optional(),
+  inputCursorKnown: z.boolean().optional(),
 });
 export type HandoffBriefInput = z.input<typeof handoffBriefInputSchema>;
 export const handoffBriefOutputSchema = z.object({
@@ -341,12 +343,17 @@ export const stageTurnInputSchema = z.object({
   requestId: z.string().min(1),
   retryOfRequestId: z.string().nullable().default(null),
   input: turnInputItems,
+  steer: z.boolean().optional(),
 });
 export type StageTurnInput = z.input<typeof stageTurnInputSchema>;
-export const replayTurnInputSchema = z.object({ requestId: z.string(), input: turnInputItems });
+export const replayTurnInputSchema = z.object({
+  requestId: z.string(), input: turnInputItems, receipt: z.uuid().optional(), replayedRequestIds: z.array(z.string()).optional(), duplicate: z.boolean().optional(),
+});
+export type ReplayTurnInput = z.output<typeof replayTurnInputSchema>;
 
 export const executorRpcContract = defineRpcContract({
   stageTurnInput: { input: stageTurnInputSchema, output: replayTurnInputSchema.nullable() },
+  confirmTurnInput: { input: z.object({ threadId: z.string().min(1), receipt: z.uuid() }), output: z.object({ ok: z.boolean() }) },
   rememberRefusedInput: { input: z.object({ threadId: z.string().min(1) }), output: z.object({ ok: z.boolean() }) },
   routeTurn: { input: routeTurnInputSchema, output: routeTurnAsyncOutputSchema },
   /** Решение по билету `routeTurn` (ждёт до ~20 с): готово — решение, иначе снова pending. */
