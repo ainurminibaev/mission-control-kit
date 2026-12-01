@@ -779,3 +779,13 @@ test('песочница как у штатного (0.3.0): app-server на с�
   assert.equal(args, 'app-server');
   assert.doesNotMatch(args, /sandbox/u);
 });
+
+test('0.4.19: argv агента укладывается в предел BB и собирает исходник целиком', async () => {
+  const { agentArgv, AGENT_SOURCE } = await import('./agent-source.ts');
+  const argv = agentArgv();
+  for (const part of argv) assert.ok(part.length <= 10_000, `элемент argv длиной ${part.length}`);
+  const { execFileSync } = await import('node:child_process');
+  const script = argv[2].replace('exec node -e ', 'printf %s ');
+  const out = execFileSync('sh', ['-c', script, ...argv.slice(3)], { encoding: 'utf8', maxBuffer: 1 << 20 });
+  assert.equal(out, AGENT_SOURCE);
+});

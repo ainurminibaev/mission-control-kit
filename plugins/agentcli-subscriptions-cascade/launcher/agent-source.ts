@@ -1,5 +1,6 @@
 // Агент на машине ступени. Запускается в терминале BB как
-//   sh -lc 'exec node -e "$1"' cascade-agent <AGENT_SOURCE>
+//   sh -lc 'exec node -e "$1$2…"' cascade-agent <части AGENT_SOURCE>
+// Исходник режется на части: BB принимает элемент argv не длиннее 10000 символов.
 // Логин-оболочка даёт PATH пользователя (claude, codex). Агент запускает
 // нативный CLI под логином этой машины, сам ничего не знает об аккаунтах.
 // Протокол кадров — launcher/protocol.ts. Код — обычный JS без зависимостей:
@@ -222,5 +223,11 @@ out('R 2');
 
 /** argv терминала BB для запуска агента в логин-оболочке машины ступени. */
 export function agentArgv(): string[] {
-  return ['sh', '-lc', 'exec node -e "$1"', 'cascade-agent', AGENT_SOURCE];
+  const parts: string[] = [];
+  for (let i = 0; i < AGENT_SOURCE.length; i += AGENT_ARG_CHUNK) parts.push(AGENT_SOURCE.slice(i, i + AGENT_ARG_CHUNK));
+  const joined = parts.map((_, i) => `\${${i + 1}}`).join('');
+  return ['sh', '-lc', `exec node -e "${joined}"`, 'cascade-agent', ...parts];
 }
+
+/** Длина одной части исходника в argv; предел BB — 10000 символов на строку. */
+export const AGENT_ARG_CHUNK = 8000;
