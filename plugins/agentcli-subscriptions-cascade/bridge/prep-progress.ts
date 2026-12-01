@@ -1,3 +1,4 @@
+import type { TurnPlan } from '../timeline/contract.ts';
 // Прогресс подготовки хода (синхронизация перед запуском CLI) для строки ленты.
 // Сервер копит события sync/ (шаг начался/закончился, счётчики Mutagen) в
 // состоянии треда; запускатель, пока ждёт решения, опрашивает RPC turnProgress
@@ -20,6 +21,9 @@ export interface PrepState {
   from: StageLabel | null;
   to: StageLabel;
   stepId: string;
+  plan?: TurnPlan;
+  resetAt?: number | null;
+  window?: string;
   steps: PrepStep[];
   transfer: { phase: string; files: number | null; done: number | null; bytes: number | null } | null;
   /** Что делает каскад после сбоя: «повтор 2/3: …», «Mac пропущена → UA». */
@@ -45,7 +49,7 @@ export function stepLabel(step: SyncStepKind, from: string | undefined, to: stri
   return base;
 }
 
-export function beginPrep(input: { reason: SwitchReason; from: StageLabel | null; to: StageLabel; stepId: string }, now: number): PrepState {
+export function beginPrep(input: Pick<PrepState, 'reason' | 'from' | 'to' | 'stepId' | 'plan' | 'resetAt' | 'window'>, now: number): PrepState {
   return { ...input, startedAt: now, steps: [], transfer: null, attempt: null };
 }
 
@@ -91,6 +95,8 @@ export function prepNote(state: PrepState, now: number): PrepNote {
   const t = state.transfer;
   return {
     kind: 'prep', reason: state.reason, from: state.from, to: state.to, stepId: state.stepId,
+    ...(state.plan ? { plan: state.plan } : {}), ...(state.window ? { window: state.window } : {}),
+    ...(state.resetAt != null ? { resetAt: state.resetAt } : {}),
     // Во время повторов связи заметка не меняется между попытками (таймер считает интерфейс).
     phase: phaseOf(state).slice(0, 120), elapsedMs: Math.max(0, (state.reconnect ? state.reconnect.startedAt : now) - state.startedAt),
     steps: state.steps.slice(-20).map(s => ({ label: s.label.slice(0, 80), ms: s.state === 'running' ? Math.max(0, (state.reconnect ? state.reconnect.startedAt : now) - s.startedAt) : s.ms, state: s.state })),

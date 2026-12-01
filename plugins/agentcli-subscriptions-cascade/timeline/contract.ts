@@ -47,6 +47,21 @@ export const stageRefSchema = z.object({
 });
 export type StageRef = z.infer<typeof stageRefSchema>;
 
+export const turnPlanSchema = z.object({
+  profile: text(120),
+  attempts: z.array(z.object({
+    position: z.number().int().nonnegative(),
+    stage: stageRefSchema,
+    differentModel: z.boolean(),
+    status: z.enum(['selected', 'exhausted', 'unknown', 'offline', 'busy', 'owner-skipped',
+      'reserve', 'excluded', 'no-model', 'subthread', 'unavailable', 'deferred', 'preparation-failed']),
+    reason: text(120).optional(),
+    window: text(60).optional(),
+    resetsAt: at.optional(),
+  })),
+});
+export type TurnPlan = z.infer<typeof turnPlanSchema>;
+
 /**
  * 0.4.14: повторы при обрыве связи с машиной ступени. Таймер тикает в интерфейсе от
  * `startedAt`/`nextAt` — сервер не шлёт событие каждую секунду.
@@ -84,6 +99,7 @@ export const switchPayloadSchema = z.object({
   window: text(60).optional(),
   from: stageRefSchema.nullable(),
   to: stageRefSchema,
+  plan: turnPlanSchema.optional(),
   resetAt: at.nullable().optional(),
   /** «Возобновить сессию · события 13–14» или «Новая сессия со сводкой». */
   handoff: text(200).optional(),
@@ -142,6 +158,7 @@ export type SwitchPayload = z.infer<typeof switchPayloadSchema>;
 export const routeStateSchema = z.object({
   phase: z.enum(['idle', 'preparing', 'reconnecting', 'running', 'waiting']),
   stage: stageRefSchema.nullable(),
+  plan: turnPlanSchema.optional(),
   /** 0.4.14: фаза reconnecting — машина, попытка, начало ожидания, срок следующего повтора. */
   reconnect: reconnectSchema.optional(),
   stepId: text(120).optional(),

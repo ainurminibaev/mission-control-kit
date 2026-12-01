@@ -436,27 +436,61 @@ export function downgradeReason(input: SelectInput, chosen: Target, label: (step
   return `${modelName(top.rowKey, top.providerId)} недоступен: ${[...new Set(reasons)].join(', ')} → ${modelName(picked.rowKey, picked.providerId)}`;
 }
 
-/**
- * 0.4.14: ход ушёл не на первую ступень плана — какие ступени пропущены и почему, одной
- * строкой: «Пропущены: Tru · Claude — исчерпан (Weekly limit); iTAB BI · Claude — нет связи
- * с машиной (…) → UA · Claude». null — выбрана первая ступень плана.
- */
-export function skippedStepsLine(input: SelectInput, chosen: Target, label: (stepId: string) => string): string | null {
+export type RouteAttemptStatus = 'selected' | 'exhausted' | 'unknown' | 'offline' | 'busy' | 'owner-skipped' |
+  'reserve' | 'excluded' | 'no-model' | 'subthread' | 'unavailable' | 'deferred' | 'preparation-failed';
+
+export interface RouteAttempt extends Attempt {
+  status: RouteAttemptStatus;
+  reason?: string;
+  window?: string;
+  resetsAt?: number;
+}
+
+/** Statuses of the attempts in the decision already made for this turn. */
+export function routeAttempts(input: SelectInput, chosen: Target | null, ownerSkipped = input.thread.skippedStepIds): RouteAttempt[] {
   const plan = buildPlan(input);
-  if (!Array.isArray(plan)) return null;
-  const live = plan.filter(a => a.skip === null);
-  const pickedIndex = live.findIndex(a => a.stepId === chosen.stepId && a.modelId === chosen.modelId);
-  if (pickedIndex <= 0) return null;
+  if (!Array.isArray(plan)) return [];
+  const selected = chosen ? plan.findIndex(a => a.skip === null && a.stepId === chosen.stepId && a.modelId === chosen.modelId) : -1;
+  return plan.map((a, index) => {
+    if (index === selected) return { ...a, status: 'selected' };
+    if (selected !== -1 && index > selected) return { ...a, status: 'reserve' };
+    if (a.skip) return { ...a, status: a.skip };
+    if (ownerSkipped.includes(a.stepId)) return { ...a, status: 'owner-skipped' };
+    const h = input.health(a.stepId, a.modelId);
+    const reason = h.reason?.slice(0, 120);
+    if (!h.available) return { ...a, status: /нет связи|не на связи|разрыв связи|не отвечает/iu.test(reason ?? '') ? 'offline' : 'unavailable', reason };
+    if (input.thread.skippedStepIds.includes(a.stepId)) return { ...a, status: 'preparation-failed' };
+    if (h.exhausted) return { ...a, status: 'exhausted', reason, window: h.window, resetsAt: h.resetEstimated ? undefined : h.resetsAt ?? undefined };
+    const max = input.config.steps.find(step => step.id === a.stepId)?.maxConcurrent;
+    if (max != null && (input.running?.(a.stepId) ?? 0) >= max) return { ...a, status: 'busy' };
+    if (h.unknown) return { ...a, status: 'unknown', reason };
+    if (input.preferHostId && a.hostId !== input.preferHostId) return { ...a, status: 'deferred', reason: 'рабочая папка занята на другой машине' };
+    return { ...a, status: selected === -1 ? 'reserve' : 'deferred' };
+  });
+}
+
+export const routeAttemptLabels: Record<RouteAttemptStatus, string> = {
+  selected: 'ход идёт здесь', exhausted: 'исчерпан', unknown: 'квота неизвестна', offline: 'нет связи',
+  busy: 'занята', 'owner-skipped': 'пропущена владельцем', reserve: 'запасная', excluded: 'исключена профилем',
+  'no-model': 'модель недоступна', subthread: 'вне машины родителя', unavailable: 'недоступна', deferred: 'возврат позже',
+  'preparation-failed': 'сбой подготовки',
+};
+
+/** 0.4.14: короткая строка о ступенях, пропущенных до выбранной. */
+export function skippedStepsLine(input: SelectInput, chosen: Target, label: (stepId: string) => string, plan = routeAttempts(input, chosen)): string | null {
   const seen = new Set<string>([chosen.stepId]);
   const parts: string[] = [];
-  for (const a of live.slice(0, pickedIndex)) {
-    if (seen.has(a.stepId)) continue;
+  for (const a of plan) {
+    if (a.status === 'selected') break;
+    if (a.skip || seen.has(a.stepId)) continue;
     seen.add(a.stepId);
-    const h = input.health(a.stepId, a.modelId);
-    const kind = h.exhausted ? 'исчерпан' : !h.available ? 'недоступна' : h.unknown ? 'квота неизвестна' : input.thread.skippedStepIds.includes(a.stepId) ? 'пропущена в этом ходе' : 'занята или возврат позже';
-    const detail = h.reason && !h.reason.startsWith(kind) ? ` (${h.reason.replace(/^квота неизвестна: /u, '').slice(0, 90)})` : '';
+    const kind = a.status === 'offline' ? 'недоступна'
+      : a.status === 'owner-skipped' || a.status === 'preparation-failed' ? 'пропущена в этом ходе'
+      : a.status === 'busy' || a.status === 'deferred' ? 'занята или возврат позже'
+      : routeAttemptLabels[a.status];
+    const reason = a.reason?.replace(/^квота неизвестна: /u, '');
+    const detail = reason && !reason.startsWith(kind) ? ` (${reason.slice(0, 90)})` : '';
     parts.push(`${label(a.stepId)} — ${kind}${detail}`);
   }
-  if (parts.length === 0) return null;
-  return `Пропущены: ${parts.join('; ')} → ${label(chosen.stepId)}`;
+  return parts.length ? `Пропущены: ${parts.join('; ')} → ${label(chosen.stepId)}` : null;
 }

@@ -138,6 +138,8 @@ export interface StepHealth {
   unknown: boolean;
   /** Когда можно вернуться: самый поздний сброс блокирующих окон; null — неизвестно. */
   resetsAt: Instant | null;
+  window?: string;
+  resetEstimated?: boolean;
   reason: string | null;
   /**
    * 0.4.2: когда получено показание пакета шлюза с остатком > 0 (кабинет vclaude). По нему
@@ -185,7 +187,8 @@ export function healthFromReading(reading: Reading | undefined, modelId: string 
   if (blocking.length > 0) {
     const resets = blocking.map(w => w.resetsAt);
     const resetsAt = resets.some(r => r === null) ? null : Math.max(...(resets as number[]));
-    return { available: true, exhausted: true, unknown: false, resetsAt, reason: blocking.map(w => w.windowId.split(':').slice(1).join(':') || w.windowId).join(', ') };
+    const window = blocking.map(w => w.windowId.split(':').slice(1).join(':') || w.windowId).join(', ');
+    return { available: true, exhausted: true, unknown: false, resetsAt, reason: window, window };
   }
   if (exhaustedNow.length > 0) return staleExhausted;
   const fresh = applicable.length > 0 && reading.coverage === 'snapshot'

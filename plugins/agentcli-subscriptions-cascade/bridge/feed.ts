@@ -1,3 +1,4 @@
+import type { TurnPlan } from '../timeline/contract.ts';
 // События хода (RouteNote от сервера) → строки ленты timeline/ в форме thread/delta.
 // Один RouteTimeline на тред: строка перехода открывается на switch и
 // закрывается, когда начался ход (run) или случился сбой (problem).
@@ -21,6 +22,7 @@ interface ThreadFeed {
   /** Строку перехода открыла подготовка (prep): итоговые switch/sync её не дублируют. */
   prepStepId: string | null;
   run: RunHandle | null;
+  plan?: TurnPlan;
   wait: WaitHandle | null;
   /** Транспорт карточки текущего запроса. */
   send: InteractionSend | null;
@@ -104,7 +106,7 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
       // Подготовка идёт: одна строка перехода на весь путь, обновляется на месте.
       if (!feed.openSwitch || feed.prepStepId !== note.stepId) {
         feed.openSwitch?.fail('переход заменён новым');
-        feed.openSwitch = tl.emitSwitch({ reason: note.reason, from: note.from, to: note.to, stepId: note.stepId });
+        feed.openSwitch = tl.emitSwitch({ reason: note.reason, from: note.from, to: note.to, stepId: note.stepId, window: note.window, resetAt: note.resetAt, plan: note.plan });
         feed.prepStepId = note.stepId;
       }
       const steps = note.steps.map(s => ({ label: s.label, ms: s.ms, state: s.state }));
@@ -112,12 +114,18 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
       feed.openSwitch.report({ steps, ...(sync ? { sync } : {}), message: `⟳ ${prepMessage(note)}`, reconnect: note.reconnect ?? null });
       return;
     }
-    case 'switch':
-      if (feed.openSwitch && feed.prepStepId === note.stepId) return; // строку уже открыла подготовка
+    case 'switch': {
+      const route = { reason: note.reason, window: note.window, from: note.from, to: note.to,
+        resetAt: note.resetAt ?? null, stepId: note.stepId, plan: note.plan };
+      if (feed.openSwitch && feed.prepStepId === note.stepId) {
+        feed.openSwitch.setRoute(route);
+        return;
+      }
       feed.openSwitch?.done();
       feed.prepStepId = null;
-      feed.openSwitch = tl.emitSwitch({ reason: note.reason, window: note.window, from: note.from, to: note.to, resetAt: note.resetAt ?? null, stepId: note.stepId });
+      feed.openSwitch = tl.emitSwitch(route);
       return;
+    }
     case 'sync':
       // Шаги уже показала подготовка; итог flush добавляем, только если строка не её.
       if (feed.openSwitch && feed.prepStepId !== null && note.ok) return;
@@ -126,7 +134,7 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
     case 'attachments': {
       if (feed.openSwitch) feed.openSwitch.step(note.label, note.ms);
       else {
-        const row = tl.emitSwitch({ reason: 'start', from: null, to: note.stage, stepId: note.stepId });
+        const row = tl.emitSwitch({ reason: 'start', from: null, to: note.stage, stepId: note.stepId, plan: note.plan ?? feed.plan });
         row.step(note.label, note.ms);
         row.done();
       }
@@ -135,11 +143,12 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
     case 'run':
       feed.wait?.resolve('ход начался');
       feed.wait = null;
-      feed.openSwitch?.done();
+      feed.openSwitch?.done(note.plan ? { plan: note.plan } : undefined);
       feed.openSwitch = null;
       feed.prepStepId = null;
       feed.run?.end();
-      feed.run = tl.emitRun(note.stage, { stepId: note.stepId });
+      feed.plan = note.plan;
+      feed.run = tl.emitRun(note.stage, { stepId: note.stepId, plan: note.plan });
       return;
     case 'wait':
       feed.wait?.resolve();

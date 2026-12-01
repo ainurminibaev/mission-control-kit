@@ -1,21 +1,17 @@
 // Стенд ленты для макетов. Всё, что относится к каскаду, идёт через настоящий код:
 // createRouteTimeline → thread/delta → свёртка по providerItemId (как проекция
 // сервера BB) → шапка строки из presentation + тело RouteDetails; карточки —
-// ConfirmFormView/DecisionFormView; схема — explainProfile через profilePreview и
-// CascadeDiagram из profiles-view.tsx. Хостовые элементы BB (сообщения, «Thought»,
+// ConfirmFormView/DecisionFormView и PlanColumn. Хостовые элементы BB (сообщения, «Thought»,
 // команды, «Working…», поле ввода, рамка карточки) стенд только имитирует по
 // классам apps/app (TimelineRowHeader, PendingInteractionShell).
 import { useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AUTO_MODEL_ID } from '../../contract.ts';
-import { ACCOUNTS, MAC_CODEX, MAC_GW, TRU_MAX, UA_PRO, config as fixtureConfig } from '../../fixtures.ts';
-import { healthFromState, profilePreview } from '../../profiles.ts';
-import { CascadeDiagram } from '../../profiles-view.tsx';
-import { confirmRequestSchema, decisionRequestSchema, type RoutePayload, type RouteState } from '../contract.ts';
+import { MAC_CODEX, MAC_GW, TRU_MAX } from '../../fixtures.ts';
+import { confirmRequestSchema, decisionRequestSchema, type RoutePayload, type RouteState, type TurnPlan } from '../contract.ts';
 import { confirmTitle, createRouteTimeline, type RouteDelta } from '../emitter.ts';
 import type { RoutePresentation } from '../presentation.ts';
 import { useEffect } from 'react';
-import { ConfirmFormView, DecisionFormView, RouteDetails, StageSummary } from '../views.tsx';
+import { ConfirmFormView, DecisionFormView, PlanColumn, RouteDetails, StageSummary } from '../views.tsx';
 import '../../app.css';
 import '../timeline.css';
 import './preview.css';
@@ -45,18 +41,34 @@ function record(script: (t: ReturnType<typeof createRouteTimeline>) => void): { 
   return { rows: [...rows.values()], state };
 }
 
-// ---- Схема «i» настоящим движком: Tru исчерпан → ход на Mac; для карточки — Tru, Mac и UA исчерпаны → Codex с подтверждением ----
-function scheme(exhausted: string[]) {
-  const cfg = fixtureConfig();
-  // Подписи машин как в ленте («Mac», а не «MacBook»).
-  cfg.machines = cfg.machines.map(m => (m.label === 'MacBook' ? { ...m, label: 'Mac' } : m));
-  const lookup = (stepId: string) => healthFromState(exhausted.includes(stepId) ? 'exhausted' : 'available', exhausted.includes(stepId) ? NOW + 220 * MIN : null);
-  const p = profilePreview(cfg, AUTO_MODEL_ID, ACCOUNTS, lookup, NOW);
-  return (close: () => void) => <CascadeDiagram name="Авто" attempts={p.attempts} text={p.text} draft={cfg} test={false} onClose={close} />;
+const planStages = [
+  TRU,
+  { machine: 'iTAB BI', provider: 'Claude', account: 'vclaude', model: 'Opus' },
+  { machine: 'UA', provider: 'Claude', account: 'Pro', model: 'Opus' },
+  { machine: 'Tru', provider: 'Codex', model: 'GPT-6.2' },
+];
+function examplePlan(statuses: TurnPlan['attempts'][number]['status'][]): TurnPlan {
+  return {
+    profile: 'Авто Opus · с Codex',
+    attempts: planStages.map((stage, position) => ({
+      stage, position, status: statuses[position]!, differentModel: position === 3,
+      ...(position === 0 && statuses[0] === 'exhausted' ? { resetsAt: NOW + 120 * MIN, window: '5 ч' } : {}),
+    })),
+  };
 }
-const schemeSwitch = scheme([TRU_MAX]);
-const schemeConfirm = scheme([TRU_MAX, MAC_GW, UA_PRO]);
-void MAC_CODEX;
+const firstPlan = examplePlan(['selected', 'reserve', 'reserve', 'reserve']);
+const skippedPlan = examplePlan(['exhausted', 'unknown', 'selected', 'reserve']);
+const limitPlan = examplePlan(['exhausted', 'exhausted', 'selected', 'reserve']);
+const confirmPlan = examplePlan(['exhausted', 'exhausted', 'exhausted', 'selected']);
+
+function planExample(plan: TurnPlan, transition = false) {
+  const to = plan.attempts.find(attempt => attempt.status === 'selected')!.stage;
+  return record(t => {
+    t.emitSwitch({ reason: transition ? 'limit' : 'start', from: transition ? TRU : null, to, plan,
+      ...(transition ? { window: '5 ч', resetAt: NOW + 120 * MIN } : {}) }).done();
+    t.emitRun(to, { plan });
+  });
+}
 
 // ---- Сценарии через настоящий эмиттер ----
 const normal = record(t => { t.emitRun(MAC, { stepId: MAC_GW, profileId: 'auto' }); t.emitFlush({ from: 'Mac', to: 'Tru', ms: 600, verify: 'ok' }); t.emitRun(MAC, { stepId: MAC_GW }); });
@@ -98,7 +110,7 @@ function Glyph({ name, tint }: { name: string; tint?: { light: string; dark: str
   return <span className="bb-glyph" style={{ WebkitMaskImage: url, maskImage: url, ...(tint ? { color: `light-dark(${tint.light}, ${tint.dark})` } : {}) }} />;
 }
 
-function CascadeRow({ row, open: initial = false, renderScheme, schemeOpen }: { row: Row; open?: boolean; renderScheme?: (close: () => void) => ReactNode; schemeOpen?: boolean }) {
+function CascadeRow({ row, open: initial = false, schemeOpen }: { row: Row; open?: boolean; schemeOpen?: boolean }) {
   const [open, setOpen] = useState(initial);
   const label = row.status === 'pending' ? row.presentation.label.pending : row.presentation.label.completed;
   return (
@@ -108,7 +120,7 @@ function CascadeRow({ row, open: initial = false, renderScheme, schemeOpen }: { 
         <span className={`bb-row-label${row.status === 'pending' ? ' bb-shine' : ''}`}>{label}</span>
         <Chevron open={open} />
       </button>
-      {open && <div className="bb-row-body"><RouteDetails payload={row.payload} now={NOW} timeZone={TZ} renderScheme={renderScheme} schemeOpen={schemeOpen} /></div>}
+      {open && <div className="bb-row-body"><RouteDetails payload={row.payload} now={NOW} timeZone={TZ} schemeOpen={schemeOpen} /></div>}
     </div>
   );
 }
@@ -137,7 +149,7 @@ const User = ({ children }: { children: ReactNode }) => <div className="bb-user"
 const Assistant = ({ children }: { children: ReactNode }) => <div className="bb-assistant">{children}</div>;
 const Working = ({ label = 'Working...' }: { label?: string }) => <div className="bb-working"><span className="bb-shine">{label}</span></div>;
 
-function Composer({ stage, card, stageExpanded, renderScheme, nowLive }: { stage?: RouteState | null; card?: ReactNode; stageExpanded?: boolean; renderScheme?: (close: () => void) => ReactNode; nowLive?: number }) {
+function Composer({ stage, card, stageExpanded, nowLive }: { stage?: RouteState | null; card?: ReactNode; stageExpanded?: boolean; nowLive?: number }) {
   const [expanded, setExpanded] = useState(stageExpanded ?? false);
   return (
     <div className="bb-composer-stack">
@@ -147,7 +159,7 @@ function Composer({ stage, card, stageExpanded, renderScheme, nowLive }: { stage
         <span className="bb-context-seg">3 файла <span className="bb-add">+42</span> <span className="bb-del">−7</span></span>
         {stage && <StageSummary state={stage} expanded={expanded} onToggle={() => setExpanded(v => !v)} now={nowLive} />}
       </div>
-      {expanded && stage && renderScheme && <div className="bb-context-details"><div className="asc-tl-scheme">{renderScheme(() => setExpanded(false))}</div></div>}
+      {expanded && stage && <div className="bb-context-details"><PlanColumn plan={stage.plan} timeZone={TZ} /></div>}
       <div className="bb-composer">
         <span className="bb-placeholder">Сообщение…</span>
         <div className="bb-composer-foot">
@@ -203,7 +215,7 @@ function SwitchTurn({ expanded }: { expanded: boolean }) {
   return (
     <Frame title="Лимиты перед ходом">
       <User>Теперь собери плагин.</User>
-      <CascadeRow row={switched[0]!} open={expanded} renderScheme={schemeSwitch} schemeOpen={expanded} />
+      <CascadeRow row={switched[0]!} open={expanded} schemeOpen={expanded} />
       <HostRow icon="brain">Thought 5s</HostRow>
       <HostRow icon="terminal">Ran <code>bb plugin build</code></HostRow>
       <Assistant>Собрал: <code>dist/</code> обновлён, сборка без предупреждений.</Assistant>
@@ -239,7 +251,7 @@ function ConfirmScheme() {
     <Frame title="Лимиты перед ходом">
       <User>Продолжай рефакторинг движка.</User>
       <div className="bb-spacer" />
-      <Composer stage={{ phase: 'waiting', stage: TRU, at: NOW }} stageExpanded renderScheme={schemeConfirm} card={
+      <Composer stage={{ phase: 'waiting', stage: TRU, at: NOW, plan: confirmPlan }} stageExpanded card={
         <InteractionShell title={confirmTitle(confirmRequest)}>
           <ConfirmFormView request={confirmRequest} timeZone={TZ} onAnswer={a => console.log(a)} />
         </InteractionShell>
@@ -285,11 +297,24 @@ function DecisionTurn() {
   );
 }
 
+function PlanPreview({ plan, transition = false }: { plan: TurnPlan; transition?: boolean }) {
+  const { rows, state } = planExample(plan, transition);
+  return <Frame title="Схема каскада">
+    <User>Продолжи работу.</User>
+    <CascadeRow row={rows[0]!} open schemeOpen />
+    <div className="bb-spacer" />
+    <Composer stage={state} />
+  </Frame>;
+}
+
 function App() {
   const params = new URLSearchParams(location.search);
   const view = params.get('view') ?? 'normal';
   document.documentElement.className = params.get('theme') === 'dark' ? 'dark' : 'light';
   switch (view) {
+    case 'plan-first': return <PlanPreview plan={firstPlan} />;
+    case 'plan-skipped': return <PlanPreview plan={skippedPlan} />;
+    case 'plan-limit': return <PlanPreview plan={limitPlan} transition />;
     case 'switch': return <SwitchTurn expanded={false} />;
     case 'switch-open': return <SwitchTurn expanded />;
     case 'confirm': return <ConfirmTurn />;

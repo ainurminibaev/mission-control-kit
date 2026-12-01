@@ -5,7 +5,8 @@
 // рисует хост BB (PendingInteractionShell); форма даёт только тело. Шапку строки
 // ленты тоже рисует хост из presentation; здесь — то, что видно по клику.
 import { useState, type ReactNode } from 'react';
-import type { ConfirmAnswer, ConfirmRequest, DecisionAnswer, DecisionRequest, RoutePayload, RouteState, StageRef, StepTiming } from './contract.ts';
+import type { ConfirmAnswer, ConfirmRequest, DecisionAnswer, DecisionRequest, RoutePayload, RouteState, StageRef, StepTiming, TurnPlan } from './contract.ts';
+import { routeAttemptLabels } from '../engine.ts';
 import { bytes, clock, files, plural, reconnectLine, step, until } from './format.ts';
 
 export { reconnectLine };
@@ -19,13 +20,11 @@ export interface RouteDetailsProps {
   payload: RoutePayload;
   now: number;
   timeZone?: string;
-  /** Схема каскада (CascadeDiagram на данных движка); null — простая цепочка. */
-  renderScheme?: ((close: () => void) => ReactNode) | null;
   /** Начальное состояние схемы (для стенда). */
   schemeOpen?: boolean;
 }
 
-export function RouteDetails({ payload, now, timeZone, renderScheme, schemeOpen: initial = false }: RouteDetailsProps) {
+export function RouteDetails({ payload, now, timeZone, schemeOpen: initial = false }: RouteDetailsProps) {
   const [schemeOpen, setSchemeOpen] = useState(initial);
   const at = (ms: number) => clock(ms, timeZone);
 
@@ -44,16 +43,15 @@ export function RouteDetails({ payload, now, timeZone, renderScheme, schemeOpen:
     error: 'сбой прежней ступени',
     manual: 'выбор владельца',
     removed: `${payload.from?.machine ?? 'машина'} убрана из каскада — ход на следующей ступени`,
-    start: 'первый ход треда на этой ступени',
+    start: '',
   }[payload.reason];
 
   return (
     <div className="asc-tl-body">
       <p className="asc-tl-line asc-tl-route">
-        {payload.from && <><span>{full(payload.from)}</span><span className="asc-tl-arrow" aria-hidden> → </span></>}
-        <span className="asc-tl-strong">{full(payload.to)}</span>
+        {payload.from ? <span>Прежняя ступень: {full(payload.from)}</span> : <span className="asc-tl-strong">{full(payload.to)}</span>}
       </p>
-      <p className="asc-tl-line">{cap(reason)}{payload.handoff ? ` · ${payload.handoff}` : ''}</p>
+      {(reason || payload.handoff) && <p className="asc-tl-line">{[cap(reason), payload.handoff].filter(Boolean).join(' · ')}</p>}
       {payload.state === 'running' && payload.reconnect && <p className="asc-tl-line asc-tl-bad" role="status">{reconnectLine(payload.reconnect, now)}</p>}
       {payload.sync && (
         <p className="asc-tl-line">
@@ -72,9 +70,9 @@ export function RouteDetails({ payload, now, timeZone, renderScheme, schemeOpen:
       {payload.error && <p className="asc-tl-line asc-tl-bad">{payload.error}</p>}
       <Steps steps={payload.steps} />
       <button type="button" className="asc-tl-toggle" aria-expanded={schemeOpen} onClick={() => setSchemeOpen(v => !v)}>
-        <span className="asc-tl-i" aria-hidden>i</span>{schemeOpen ? 'Скрыть схему каскада' : 'Схема каскада'}
+        {schemeOpen ? 'Скрыть схему каскада' : 'Показать схему каскада'}
       </button>
-      {schemeOpen && <div className="asc-tl-scheme">{renderScheme ? renderScheme(() => setSchemeOpen(false)) : <ChainScheme from={payload.from} to={payload.to} />}</div>}
+      {schemeOpen && <PlanColumn plan={payload.plan} timeZone={timeZone} />}
     </div>
   );
 }
@@ -96,19 +94,44 @@ function Steps({ steps }: { steps: StepTiming[] }) {
   );
 }
 
-/** Простая цепочка, пока источник схемы (движок) не подключён. */
-export function ChainScheme({ from, to }: { from: StageRef | null | undefined; to: StageRef | null | undefined }) {
-  return (
-    <p className="asc-tl-line">
-      {from && <><s>{stageShort(from)}</s> → </>}
-      {to ? <span className="asc-tl-strong">{stageShort(to)}</span> : '—'}
-    </p>
-  );
+/** One visible row per profile step, with the selected attempt preferred if a step repeats. */
+export function PlanColumn({ plan, timeZone }: { plan?: TurnPlan; timeZone?: string }) {
+  if (!plan?.attempts.length) return <p className="asc-tl-line">План не сохранён</p>;
+  const steps = new Map<number, TurnPlan['attempts'][number]>();
+  for (const attempt of plan.attempts) {
+    const previous = steps.get(attempt.position);
+    if (!previous || attempt.status === 'selected' || (previous.status === 'reserve' || previous.status === 'no-model') && !previous.stage.model && attempt.stage.model) {
+      steps.set(attempt.position, attempt);
+    }
+  }
+  return <div className="asc-tl-plan">
+    <p className="asc-tl-plan-title">Профиль: {plan.profile}</p>
+    <ul className="asc-tl-plan-list">{[...steps.values()].sort((a, b) => a.position - b.position).map(attempt => {
+      const { stage, status } = attempt;
+      const tone = status === 'selected' || status === 'reserve' ? status : 'failed';
+      const reason = status === 'exhausted'
+        ? `исчерпан${attempt.window ? ` (${attempt.window})` : ''}${attempt.resetsAt != null ? ` до ${clock(attempt.resetsAt, timeZone)}` : ''}`
+        : status === 'deferred' && attempt.reason ? attempt.reason : routeAttemptLabels[status];
+      const account = stage.account && stage.provider && (stage.account.toLowerCase().startsWith(stage.provider.toLowerCase()) || stage.account.toLowerCase() === 'vclaude')
+        ? stage.account : [stage.provider, stage.account].filter(Boolean).join(' ');
+      const label = [stage.machine, account, attempt.differentModel && stage.model].filter(Boolean).join(' · ');
+      return <li key={attempt.position} className={`asc-tl-plan-${tone}`}>
+        <span aria-hidden>{tone === 'selected' ? '▶' : tone === 'reserve' ? '·' : '✕'}</span><span>{label} — {reason}</span>
+      </li>;
+    })}</ul>
+  </div>;
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ---------------- Метка ступени (сегмент контекста над полем ввода) ----------------
+
+export function StagePlanHover({ plan, children }: { plan?: TurnPlan; children: ReactNode }) {
+  return <div className="asc-tl-stage-wrap">
+    {children}
+    {plan && <div className="asc-tl-stage-hover"><PlanColumn plan={plan} /></div>}
+  </div>;
+}
 
 export function StageSummary({ state, expanded, onToggle, now = Date.now() }: { state: RouteState; expanded: boolean; onToggle(): void; now?: number }) {
   if (!state.stage) return null;
@@ -116,18 +139,22 @@ export function StageSummary({ state, expanded, onToggle, now = Date.now() }: { 
   // 0.4.14: идут повторы связи — метка показывает живой таймер вместо ступени.
   if (state.phase === 'reconnecting' && state.reconnect) {
     return (
+      <StagePlanHover plan={expanded ? undefined : state.plan}>
       <button type="button" className="asc-tl-stage asc-tl-stage-live asc-tl-stage-reconnect" aria-expanded={expanded} onClick={onToggle} title="Каскад ждёт связи с машиной ступени">
         <svg viewBox="0 0 16 16" aria-hidden className="asc-tl-stage-icon"><path d="M2.5 5h10M10 2.5 12.5 5 10 7.5M13.5 11h-10M6 8.5 3.5 11 6 13.5" /></svg>
         <span role="status">{reconnectLine(state.reconnect, now)}</span>
       </button>
+      </StagePlanHover>
     );
   }
   const hint = state.lastSync ? `Последняя синхронизация ${state.lastSync.from} → ${state.lastSync.to}: ${step(state.lastSync.ms)}${state.lastSync.verify === 'ok' ? ', сверка ✓' : ''}` : 'Ступень каскада';
   return (
-    <button type="button" className={`asc-tl-stage${live ? ' asc-tl-stage-live' : ''}`} aria-expanded={expanded} onClick={onToggle} title={hint}>
+    <StagePlanHover plan={expanded ? undefined : state.plan}>
+    <button type="button" className={`asc-tl-stage${live ? ' asc-tl-stage-live' : ''}`} aria-expanded={expanded} onClick={onToggle} title={state.plan ? undefined : hint}>
       <svg viewBox="0 0 16 16" aria-hidden className="asc-tl-stage-icon"><path d="M2.5 5h10M10 2.5 12.5 5 10 7.5M13.5 11h-10M6 8.5 3.5 11 6 13.5" /></svg>
       <span>{stageShort(state.stage)}</span>
     </button>
+    </StagePlanHover>
   );
 }
 

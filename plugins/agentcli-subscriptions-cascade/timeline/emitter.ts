@@ -1,3 +1,4 @@
+import type { TurnPlan } from './contract.ts';
 // API ленты для исполнителя хода. Один экземпляр — один тред.
 //
 //   const tl = createRouteTimeline({ sink, ask, ... });
@@ -79,6 +80,7 @@ export interface SwitchInput {
   from: StageRef | null;
   to: StageRef;
   resetAt?: number | null;
+  plan?: TurnPlan;
   handoff?: string;
   stepId?: string;
   at?: number;
@@ -95,7 +97,8 @@ export interface SwitchHandle extends RowHandle {
    * строку (item.progress) — «Подготовка Mac: синхронизация Tru → Mac · 23 % · 0:47».
    */
   report(input: { steps: StepTiming[]; sync?: { files: number; done?: number; bytes?: number }; message: string; reconnect?: Reconnect | null }): void;
-  done(patch?: { handoff?: string }): void;
+  setRoute(input: SwitchInput): void;
+  done(patch?: { handoff?: string; plan?: TurnPlan }): void;
   fail(error: string, mismatches?: string[]): void;
 }
 export interface SyncHandle {
@@ -110,7 +113,7 @@ export interface RouteTimeline {
   emitSwitch(input: SwitchInput): SwitchHandle;
   emitSync(input: SyncInput): SyncHandle;
   emitFlush(input: FlushInput): void;
-  emitRun(stage: StageRef, options?: { stepId?: string; profileId?: string }): RunHandle;
+  emitRun(stage: StageRef, options?: { stepId?: string; profileId?: string; plan?: TurnPlan }): RunHandle;
   emitWaiting(input: { cause: 'reset' | 'offline' | 'recheck'; machine?: string; window?: string; until?: number | null; note?: string; stepId?: string }): WaitHandle;
   emitFailure(input: { message: string; stage?: StageRef; note?: string; resolution?: string; stepId?: string }): RowHandle;
   setRouteState(phase: RouteState['phase'], stage: StageRef | null, extra?: Pick<RouteState, 'stepId' | 'profileId'>): void;
@@ -200,8 +203,8 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
     if (openSwitch && !openSwitch.closed) openSwitch.close(p => ({ ...asSwitch(p), state: 'failed', error: 'переход заменён новым' }));
     const row = open({ type: 'switch', state: 'running', steps: [], ...input, at: input.at ?? now() });
     openSwitch = row;
-    if (!row) return { id: null, step() {}, report() {}, done() {}, fail() {} };
-    setState({ phase: 'preparing', stage: input.to, stepId: input.stepId });
+    if (!row) return { id: null, step() {}, report() {}, setRoute() {}, done() {}, fail() {} };
+    setState({ phase: 'preparing', stage: input.to, stepId: input.stepId, plan: input.plan });
     return {
       id: row.id,
       step: (label, ms, s) => { if (openSwitch === row) addStep(label, ms, s); },
@@ -213,6 +216,9 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
         if (reconnect) setState({ phase: 'reconnecting', reconnect });
         else if (wasReconnecting) setState({ phase: 'preparing' });
         row.progress(message.slice(0, 300));
+      },
+      setRoute(route) {
+        row.patch(p => ({ ...asSwitch(p), ...route, at: asSwitch(p).at }));
       },
       done(patch = {}) {
         // Незакрытые шаги подготовки к моменту хода закончились.
@@ -270,7 +276,7 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
     },
 
     emitRun(stage, options = {}) {
-      setState({ phase: 'running', stage, stepId: options.stepId, profileId: options.profileId });
+      setState({ phase: 'running', stage, stepId: options.stepId, profileId: options.profileId, plan: options.plan });
       return { end: () => setState({ phase: 'idle' }) };
     },
 

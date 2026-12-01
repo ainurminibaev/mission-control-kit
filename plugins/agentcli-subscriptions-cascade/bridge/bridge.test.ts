@@ -9,11 +9,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, TRU, TRU_MAX, UA, UA_CODEX, UA_PRO, config as baseConfig, exhausted, ok } from '../fixtures.ts';
+import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, TRU, TRU_MAX, UA, UA_CODEX, UA_PRO, config as baseConfig, exhausted, ok, unknown } from '../fixtures.ts';
 import type { CascadeConfig } from '../contract.ts';
 import { newThreadIdFrom, parseAdoptArgs, runAdopt, type AdoptPorts, type AdoptThread } from './adopt.ts';
 import { digestMap, nativeBridgeStatus } from './digests.ts';
 import { createTimelineFeed } from './feed.ts';
+import type { RouteDelta } from '../timeline/emitter.ts';
 import { artifactCacheRoot, loadNativeBridge, NativeLoadError, nativeLoadHint } from './native.ts';
 import { createRouteService, rememberMachineLabels, type RouteDeps, type StoredThreadState, type SyncOutcome } from './route-service.ts';
 import { createCascadeBridge, launcherScript } from './wrapper.ts';
@@ -287,6 +288,46 @@ test('маршрут: режим off — отказ с подсказкой; Tru
   assert.equal(r.cwd, null);
   assert.deepEqual(fx.syncCalls, []);
   assert.equal(fx.store.get('thr_1')!.lastRun!.hostId, TRU);
+});
+
+test('0.4.18: первый ход, пропуски и переход несут план, который сохраняется в строке и метке', async () => {
+  const first = routeFixture();
+  const local = await first.routes.routeTurn(turn);
+  const localNote = local.notes.find(note => note.kind === 'run');
+  assert.equal(localNote?.plan?.attempts[0]?.status, 'selected');
+  assert.ok(localNote?.plan?.attempts.slice(1).every(attempt => attempt.status === 'reserve'));
+
+  const reset = Date.parse('2026-11-27T15:40:00Z');
+  const health = { [TRU_MAX]: { ...exhausted(reset), window: '7 дней' }, [MAC_GW]: unknown };
+  const skipped = await routeFixture({ health }).routes.routeTurn(turn);
+  const note = skipped.notes.find(note => note.kind === 'switch');
+  assert.ok(note?.plan?.profile);
+  assert.deepEqual(note.plan.attempts.slice(0, 3).map(attempt => attempt.status), ['exhausted', 'unknown', 'selected']);
+  assert.equal(note.plan.attempts[0]?.window, '7 дней');
+  assert.equal(note.plan.attempts[0]?.resetsAt, reset);
+  assert.match(skipped.notes.find(n => n.kind === 'notice')?.message ?? '', /исчерпан.*квота неизвестна/u);
+  const feed = createTimelineFeed({ now: () => 1_000 });
+  const updates = feed.render('thr_1', skipped.notes, 'turn') as RouteDelta[];
+  const opened = updates.find(update => update.kind === 'item.open' && update.item.payload.type === 'switch');
+  const closed = updates.find(update => update.kind === 'item.close' && update.item.payload.type === 'switch');
+  for (const row of [opened, closed]) {
+    assert.ok(row && (row.kind === 'item.open' || row.kind === 'item.close') && row.item.payload.type === 'switch');
+    assert.deepEqual(row.item.payload.plan, note.plan);
+  }
+  assert.ok(updates.some(update => update.kind === 'extension.state' && update.payload.phase === 'running' &&
+    update.payload.plan?.attempts.find(attempt => attempt.status === 'selected')?.stage.machine === note.to.machine));
+
+  const liveHealth = { ...health, [TRU_MAX]: ok };
+  const transition = routeFixture({ health: liveHealth });
+  await transition.routes.routeTurn(turn);
+  liveHealth[TRU_MAX] = health[TRU_MAX];
+  const next = await transition.routes.routeTurn(turn);
+  const sw = next.notes.find(n => n.kind === 'switch');
+  assert.equal(sw?.reason, 'limit');
+  assert.equal(sw?.window, '7 дней');
+  assert.equal(sw?.resetAt, reset);
+  assert.equal(sw?.from?.machine, 'Tru');
+  assert.ok(sw?.plan?.attempts.some(attempt => attempt.status === 'selected'));
 });
 
 test('маршрут S1: Tru исчерпан — ход на Mac, строка перехода, синхронизация до и после хода', async () => {

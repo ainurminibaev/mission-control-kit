@@ -1,3 +1,4 @@
+import { turnPlanSchema } from '../timeline/contract.ts';
 // Контракт «исполнитель хода ↔ сервер плагина».
 // Запускатель (дочерний процесс штатного моста) спрашивает сервер перед
 // каждым запуском CLI и сообщает итог после. Вызов идёт по REST сервера BB:
@@ -23,10 +24,10 @@ export type StageLabel = z.infer<typeof stageLabelSchema>;
  * строк, которую доводит параллельный тред.
  */
 export const routeNoteSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('switch'), reason: z.enum(['limit', 'return', 'unavailable', 'auth', 'error', 'manual', 'start', 'removed']), from: stageLabelSchema.nullable(), to: stageLabelSchema, resetAt: z.number().nullable().optional(), stepId: text(120), window: text(60).optional() }),
+  z.object({ kind: z.literal('switch'), plan: turnPlanSchema.optional(), reason: z.enum(['limit', 'return', 'unavailable', 'auth', 'error', 'manual', 'start', 'removed']), from: stageLabelSchema.nullable(), to: stageLabelSchema, resetAt: z.number().nullable().optional(), stepId: text(120), window: text(60).optional() }),
   z.object({ kind: z.literal('sync'), from: text(80), to: text(80), ms: z.number().nonnegative(), ok: z.boolean(), detail: text(300).optional() }),
-  z.object({ kind: z.literal('attachments'), stage: stageLabelSchema, stepId: text(120), label: text(80), ms: z.number().nonnegative() }),
-  z.object({ kind: z.literal('run'), stage: stageLabelSchema, stepId: text(120) }),
+  z.object({ kind: z.literal('attachments'), plan: turnPlanSchema.optional(), stage: stageLabelSchema, stepId: text(120), label: text(80), ms: z.number().nonnegative() }),
+  z.object({ kind: z.literal('run'), plan: turnPlanSchema.optional(), stage: stageLabelSchema, stepId: text(120) }),
   z.object({ kind: z.literal('wait'), cause: z.enum(['reset', 'offline', 'recheck']), until: z.number().nullable().optional(), note: text(300).optional(), stepId: text(120).optional() }),
   /** note — что сделать владельцу: «Повторите ход · пропустить ступень … · настройки …». */
   z.object({ kind: z.literal('problem'), message: text(300), stage: stageLabelSchema.optional(), stepId: text(120).optional(), note: text(300).optional() }),
@@ -42,6 +43,9 @@ export const routeNoteSchema = z.discriminatedUnion('kind', [
    */
   z.object({
     kind: z.literal('prep'),
+    plan: turnPlanSchema.optional(),
+    resetAt: z.number().nullable().optional(),
+    window: text(60).optional(),
     reason: z.enum(['limit', 'return', 'unavailable', 'auth', 'error', 'manual', 'start', 'removed']),
     from: stageLabelSchema.nullable(), to: stageLabelSchema, stepId: text(120),
     phase: text(120), elapsedMs: z.number().nonnegative(),

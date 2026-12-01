@@ -8,20 +8,16 @@
 import { useEffect, useState } from 'react';
 import {
   experimental_ThreadContextCardRow, experimental_THREAD_INFO_ROW_GROUPS, experimental_useThreadContextKind,
-  experimental_useThreadExtensionState, useRpc,
+  experimental_useThreadExtensionState,
   type ExperimentalThreadContextCardProps, type ExperimentalThreadContextSegmentProps, type PluginAppBuilder,
   type PluginPendingInteractionProps, type PluginTimelineRendererProps,
 } from '@get-bb/plugin-sdk/app';
-import type { CascadeConfig } from '../contract.ts';
-import type { ExplainedAttempt } from '../engine.ts';
-import { CascadeDiagram } from '../profiles-view.tsx';
 import {
   CONFIRM_FORM_ID, DECISION_FORM_ID, ROUTE_KIND, confirmRequestSchema, decisionRequestSchema, routePayloadSchema, routeStateSchema,
-  type RouteState, type timelineRpcContract,
+  type RouteState,
 } from './contract.ts';
 import { stageShort } from './presentation.ts';
-import type { ThreadScheme as SchemeData } from './server.ts';
-import { ChainScheme, ConfirmFormView, DecisionFormView, RouteDetails, StageSummary, reconnectLine } from './views.tsx';
+import { ConfirmFormView, DecisionFormView, PlanColumn, RouteDetails, StagePlanHover, StageSummary, reconnectLine } from './views.tsx';
 import './timeline.css';
 
 const ContextCardRow = experimental_ThreadContextCardRow;
@@ -37,31 +33,12 @@ function useNow(live: boolean): number {
   return now;
 }
 
-/** Схема «i» треда: план движка с текущими лимитами (RPC threadScheme) в CascadeDiagram. */
-function ThreadScheme({ threadId, fallback, onClose }: { threadId: string; fallback: RouteState['stage']; onClose(): void }) {
-  const rpc = useRpc<typeof timelineRpcContract>();
-  const [scheme, setScheme] = useState<SchemeData | null | undefined>(undefined);
-  useEffect(() => {
-    let alive = true;
-    rpc.call('threadScheme', { threadId }).then(s => { if (alive) setScheme(s); }, () => { if (alive) setScheme(null); });
-    return () => { alive = false; };
-  }, [rpc, threadId]);
-  if (scheme === undefined) return <p className="asc-tl-line">Схема…</p>;
-  if (scheme === null) return <ChainScheme from={null} to={fallback} />;
-  return (
-    <CascadeDiagram name={scheme.name} text={scheme.text} test={scheme.test} onClose={onClose}
-      attempts={scheme.attempts as unknown as ExplainedAttempt[]} draft={scheme.config as unknown as CascadeConfig}
-      subthreads={scheme.subthreads ? { ...scheme.subthreads, attempts: scheme.subthreads.attempts as unknown as ExplainedAttempt[] } : null} />
-  );
-}
-
-function RouteRow({ row, payload, thread, Original }: PluginTimelineRendererProps) {
+function RouteRow({ row, payload, Original }: PluginTimelineRendererProps) {
   const now = useNow(row.status === 'pending');
   const parsed = routePayloadSchema.safeParse(payload);
   // Незнакомая (более новая) форма payload — штатное тело хоста, а не пустая строка.
   if (!parsed.success) return <Original />;
-  const to = parsed.data.type === 'switch' ? parsed.data.to : null;
-  return <RouteDetails payload={parsed.data} now={now} renderScheme={close => <ThreadScheme threadId={thread.id} fallback={to} onClose={close} />} />;
+  return <RouteDetails payload={parsed.data} now={now} />;
 }
 
 /** Хост отдаёт `request.data` как payload; терпимо принимаем и полный `{ kind, title, data }`. */
@@ -95,10 +72,10 @@ function StageSegment({ threadId, isExpanded, onToggle }: ExperimentalThreadCont
   return state ? <StageSummary state={state} expanded={isExpanded} onToggle={onToggle} now={now} /> : null;
 }
 
-function StageSegmentDetails({ threadId, isExpanded, onToggle }: ExperimentalThreadContextSegmentProps) {
+function StageSegmentDetails({ threadId, isExpanded }: ExperimentalThreadContextSegmentProps) {
   const state = useRouteState(threadId);
   if (!isExpanded || !state) return null;
-  return <div className="asc-tl-stage-details"><ThreadScheme threadId={threadId} fallback={state.stage} onClose={onToggle} /></div>;
+  return <div className="asc-tl-stage-details"><PlanColumn plan={state.plan} /></div>;
 }
 
 function StageCardRow({ threadId }: ExperimentalThreadContextCardProps) {
@@ -109,9 +86,11 @@ function StageCardRow({ threadId }: ExperimentalThreadContextCardProps) {
   const reconnecting = state.phase === 'reconnecting' && state.reconnect ? reconnectLine(state.reconnect, now) : null;
   return (
     <>
+      <StagePlanHover plan={open ? undefined : state.plan}>
       <ContextCardRow icon="ArrowLeftRight" label={reconnecting ?? stageShort(state.stage)} title="Ступень каскада · схема по клику"
         trailing={state.phase === 'running' ? 'ход' : state.phase === 'waiting' ? 'ждёт' : state.phase === 'reconnecting' ? 'связь' : undefined} onClick={() => setOpen(v => !v)} />
-      {open && <div className="asc-tl-stage-details"><ThreadScheme threadId={threadId} fallback={state.stage} onClose={() => setOpen(false)} /></div>}
+      </StagePlanHover>
+      {open && <div className="asc-tl-stage-details"><PlanColumn plan={state.plan} /></div>}
     </>
   );
 }

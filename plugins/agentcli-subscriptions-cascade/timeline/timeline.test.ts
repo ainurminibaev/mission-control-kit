@@ -272,3 +272,36 @@ test('значки строк: файлы на месте, объявлены в
     assert.ok(Buffer.byteLength(svg) < 32 * 1024 && !/<script|<style|\son\w+=/i.test(svg));
   }
 });
+
+test('0.4.18: схема рисует три вида строк, скрывает модель профиля и сворачивает варианты одной ступени', async () => {
+  const { registerHooks } = await import('node:module');
+  const { transpileModule, JsxEmit, ModuleKind, ScriptTarget } = await import('typescript');
+  const url = new URL('./views.tsx', import.meta.url).href;
+  const hooks = registerHooks({
+    load(current, context, next) {
+      if (current !== url) return next(current, context);
+      const source = transpileModule(readFileSync(new URL(url), 'utf8'), {
+        fileName: 'views.tsx', compilerOptions: { jsx: JsxEmit.ReactJSX, target: ScriptTarget.ESNext, module: ModuleKind.ESNext },
+      }).outputText;
+      return { shortCircuit: true, source, format: 'module' };
+    },
+  });
+  const { PlanColumn } = await import('./views.tsx').finally(() => hooks.deregister());
+  type Node = string | number | null | Node[] | { type: string; props: { children?: Node; className?: string } };
+  const textOf = (node: Node | undefined): string => {
+    if (node == null) return '';
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    return typeof node === 'object' ? textOf(node.props.children) : String(node);
+  };
+  const tree = PlanColumn({ plan: { profile: 'Авто Opus', attempts: [
+    { position: 0, stage: TRU, status: 'exhausted', differentModel: false, window: '5 ч', resetsAt: NOW + 120 * MIN },
+    { position: 1, stage: MAC, status: 'unknown', differentModel: false },
+    { position: 1, stage: { ...MAC, model: 'Sonnet' }, status: 'selected', differentModel: true },
+    { position: 2, stage: { machine: 'UA', provider: 'Codex' }, status: 'reserve', differentModel: false },
+  ] }, timeZone: 'UTC' }) as unknown as { props: { children: [Node, { props: { children: { type: string; props: { className: string; children?: Node } }[] } }] } };
+  const rows = tree.props.children[1].props.children;
+  assert.deepEqual(rows.map(row => row.props.className), ['asc-tl-plan-failed', 'asc-tl-plan-selected', 'asc-tl-plan-reserve']);
+  assert.deepEqual(rows.map(textOf), ['✕Tru · Claude Max — исчерпан (5 ч) до 14:00',
+    '▶Mac · vclaude · Sonnet — ход идёт здесь', '·UA · Codex — запасная']);
+  assert.match(textOf(PlanColumn({}) as unknown as Node), /План не сохранён/u);
+});

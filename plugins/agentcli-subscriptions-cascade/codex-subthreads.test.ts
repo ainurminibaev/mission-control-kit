@@ -208,8 +208,17 @@ test('сам тред на «подтреды на Codex» ходит как «�
   const own = await turn(h, PARENT, PROFILE);
   const auto = await turn(harness({ parentProfile: null, brief: 'без goal', parentOf: {} }), PARENT, 'auto');
   assert.ok(own.action === 'run' && auto.action === 'run');
-  // Отличается только имя профиля в окружении и строке состояния ленты.
-  const strip = (r: typeof own) => JSON.parse(JSON.stringify({ ...r, env: {} }).replaceAll(`"${PROFILE}"`, '"auto"'));
+  // Отличаются подписи профиля, включая заголовок сохранённого плана.
+  const strip = (r: typeof own) => ({
+    ...r, env: {},
+    notes: r.notes.map(note => {
+      if ('plan' in note && note.plan) return { ...note, plan: { ...note.plan, profile: '' } };
+      return note.kind === 'state' ? { ...note, profileId: 'auto' } : note;
+    }),
+  });
+  const runPlan = (r: typeof own) => r.notes.find(note => note.kind === 'run')?.plan;
+  assert.equal(runPlan(own)?.profile, c.profiles.find(profile => profile.id === PROFILE)?.name);
+  assert.notEqual(runPlan(own)?.profile, runPlan(auto)?.profile);
   assert.deepEqual(strip(own), strip(auto));
   assert.deepEqual(h.eventsRead, []);
 });

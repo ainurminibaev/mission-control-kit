@@ -1,3 +1,4 @@
+import type { TurnPlan } from '../timeline/contract.ts';
 import { randomUUID } from 'node:crypto';
 import { recoverInput, requestedInput, type InputCursor } from './input-history.ts';
 import type { AttachmentCopyReport } from '../sync/attachments.ts';
@@ -12,7 +13,7 @@ import { profileName } from '../pins.ts';
 import { bindingEpoch } from '../config.ts';
 import { grant, pruneConsents, type Consent } from '../consent.ts';
 import type { CascadeConfig, DiscoveredAccount, Step } from '../contract.ts';
-import { BUSY_RECHECK_MS, buildPlan, profileSteps, downgradeReason, skippedStepsLine, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
+import { BUSY_RECHECK_MS, buildPlan, profileSteps, downgradeReason, routeAttempts, skippedStepsLine, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type RouteAttempt, type SelectInput, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
 import { previewText, usesTestQuota } from '../profiles.ts';
 import { buildHandoff, type ThreadEventRow } from './handoff.ts';
 import { briefRefusalText, briefTextFromEvents, checkBrief, BRIEF_PART_TITLES } from '../brief.ts';
@@ -120,7 +121,7 @@ export interface StoredThreadState {
    * weekly limit»): stepId → до когда ступень исчерпана. Главнее тестовой квоты
    * и показаний монитора, пока не прошёл срок.
    */
-  observed?: Record<string, { until: number; at: number }> | null;
+  observed?: Record<string, { until: number; at: number; window?: string; estimated?: boolean }> | null;
   /** Модель недоступна на аккаунте ступени: `stepId|modelId` → до когда и почему. */
   modelBlocks?: Record<string, { until: number; reason: string; kind?: 'plan' | 'quota'; at?: number }> | null;
   /**
@@ -438,6 +439,30 @@ export function stageLabel(config: CascadeConfig, target: { stepId: string; host
   };
 }
 
+function timelinePlan(input: SelectInput, attempts: RouteAttempt[]): TurnPlan {
+  const profile = resolveProfile(input.config, input.requestedModel);
+  const steps = 'kind' in profile ? [] : profileSteps(input.config, profile);
+  const positions = new Map(steps.map(({ step }, position) => [step.id, position]));
+  const modelKey = 'kind' in profile ? null : profile.modelKey;
+  const models = new Map(input.config.models.map(row => [row.key, row.displayName.slice(0, 80)]));
+  const name = 'kind' in profile ? 'Каскад' : (profile.name === profile.id && modelKey ? models.get(modelKey) ?? 'Каскад' : profile.name);
+  return {
+    profile: name.slice(0, 120),
+    attempts: attempts.map(attempt => {
+      const stage = stageLabel(input.config, attempt);
+      return {
+        position: positions.get(attempt.stepId) ?? positions.size,
+        stage: stage.model && attempt.rowKey ? { ...stage, model: models.get(attempt.rowKey) ?? stage.model } : stage,
+        status: attempt.status,
+        differentModel: Boolean(modelKey && attempt.rowKey && attempt.rowKey !== modelKey),
+        ...(attempt.reason ? { reason: attempt.reason } : {}),
+        ...(attempt.window ? { window: attempt.window.slice(0, 60) } : {}),
+        ...(attempt.resetsAt !== undefined ? { resetsAt: attempt.resetsAt } : {}),
+      };
+    }),
+  };
+}
+
 /** 0.4.14: «iTAB BI · Claude (vclaude)» — ступень для строки пропусков. */
 function stepTitle(config: CascadeConfig, stepId: string): string {
   const st = config.steps.find(x => x.id === stepId);
@@ -459,7 +484,7 @@ function freshState(threadId: string, info: ThreadInfo | null): StoredThreadStat
   };
 }
 
-function addAttachmentNotes(notes: RouteNote[], report: AttachmentCopyReport | null | undefined, stage: StageLabel, stepId: string) {
+function addAttachmentNotes(notes: RouteNote[], report: AttachmentCopyReport | null | undefined, stage: StageLabel, stepId: string, plan?: TurnPlan) {
   if (!report) return;
   if (report.warning) notes.push({ kind: 'notice', message: report.warning.slice(0, 300) });
   // 0.4.16: исходный путь хранилища на исполнителе недосягаем — вложения в его хранилище треда.
@@ -468,7 +493,7 @@ function addAttachmentNotes(notes: RouteNote[], report: AttachmentCopyReport | n
   const unit = report.bytes >= 1024 ** 3 ? 'ГиБ' : report.bytes >= 1024 ** 2 ? 'МиБ' : 'КиБ';
   const divisor = unit === 'ГиБ' ? 1024 ** 3 : unit === 'МиБ' ? 1024 ** 2 : 1024;
   const volume = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(report.bytes / divisor);
-  notes.push({ kind: 'attachments', stage, stepId, label: `Вложения · ${volume} ${unit}`, ms: Math.round(report.ms) });
+  notes.push({ kind: 'attachments', stage, stepId, plan, label: `Вложения · ${volume} ${unit}`, ms: Math.round(report.ms) });
 }
 
 function syncNotes(config: CascadeConfig, outcome: SyncOutcome): RouteNote[] {
@@ -524,19 +549,22 @@ export function withObserved(base: HealthLookup, observed: StoredThreadState['ob
       return { available: false, exhausted: false, unknown: false, resetsAt: null, reason: `недоступна на этой ступени: ${blocked.reason}` };
     }
     const mark = observed?.[stepId];
-    if (mark && now < mark.until) return { available: true, exhausted: true, unknown: false, resetsAt: mark.until, reason: 'исчерпан в ходе' };
+    if (mark && now < mark.until) return { available: true, exhausted: true, unknown: false, resetsAt: mark.until, reason: 'исчерпан в ходе', window: mark.window, resetEstimated: mark.estimated };
     return base(stepId, modelId);
   };
 }
 
 /** Новые отметки исчерпания из событий лимита хода; устаревшие убираются. */
 export function mergeObserved(prev: StoredThreadState['observed'], stepId: string, limits: readonly LimitObservation[], now: number): StoredThreadState['observed'] {
-  const out: Record<string, { until: number; at: number }> = {};
+  const out: NonNullable<StoredThreadState['observed']> = {};
   for (const [id, mark] of Object.entries(prev ?? {})) if (now < mark.until) out[id] = mark;
   const rejected = limits.filter(l => l.status === 'rejected');
   if (rejected.length > 0) {
     const resets = rejected.map(l => l.resetsAt).filter((t): t is number => t !== null && t > now);
-    out[stepId] = { until: resets.length ? Math.max(...resets) : now + OBSERVED_UNKNOWN_RESET_MS, at: now };
+    const windowNames: Record<string, string> = { five_hour: '5 ч', seven_day: '7 дней', fiveHour: '5 ч', weekly: '7 дней' };
+    const windows = [...new Set(rejected.flatMap(l => l.windowType && windowNames[l.windowType] ? [windowNames[l.windowType]!] : []))];
+    out[stepId] = { until: resets.length ? Math.max(...resets) : now + OBSERVED_UNKNOWN_RESET_MS, at: now,
+      ...(windows.length ? { window: windows.join(', ') } : {}), ...(!resets.length ? { estimated: true } : {}) };
   } else if (limits.some(l => l.status === 'allowed' || l.status === 'allowed_warning')) {
     delete out[stepId]; // ступень снова отвечает — отметка снята
   }
@@ -999,7 +1027,11 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] }, health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, worktree), now: at,
         running: (stepId: string) => activeTurns.count(stepId, input.threadId, at),
       });
-      const decide = (at: number) => selectStep(selection(at));
+      let decidedWith = selection(deps.now());
+      const decide = (at: number) => {
+        decidedWith = selection(at);
+        return selectStep(decidedWith);
+      };
       const pick = (at = deps.now()): Decision => {
         prefer = null;
         let d = decide(at);
@@ -1064,7 +1096,11 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         const started = deps.now();
         const limitMs = deps.stepBusyWaitMs ?? 30 * 60_000;
         const sleep = deps.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
-        if (step) prep.begin(input.threadId, { reason: 'start', from: null, to: stageLabel(config, { stepId: step.id, hostId: step.hostId, providerId: step.providerId, modelId: null }), stepId: step.id });
+        if (step) {
+          const context = selection(started);
+          prep.begin(input.threadId, { reason: 'start', from: null, to: stageLabel(config, { stepId: step.id, hostId: step.hostId, providerId: step.providerId, modelId: null }),
+            stepId: step.id, plan: timelinePlan(context, routeAttempts(context, null, cardSkipped)) });
+        }
         while (decision.kind === 'wait' && decision.reason === 'busy' && deps.now() - started < limitMs) {
           prep.attempt(input.threadId, `Жду: на ${machine} уже ${decision.running ?? step?.maxConcurrent ?? ''} ход(ов) · ${Math.round((deps.now() - started) / 1000)} с`);
           await sleep(BUSY_RECHECK_MS);
@@ -1124,11 +1160,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
           allowForever: true,
         };
         // 0.4.14: почему карточка ведёт не на первую ступень — строкой в ленте.
-        const skippedLine = skippedStepsLine({
-          config, requestedModel: profileId, accounts: deps.accounts(), now,
-          thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped] },
-          health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks), config, worktree), ignoreHome: codexRouted,
-        }, decision, stepId => stepTitle(config, stepId));
+        const skippedLine = skippedStepsLine(decidedWith, decision, stepId => stepTitle(config, stepId), routeAttempts(decidedWith, decision, cardSkipped));
         return { action: 'confirm', prompt, providerId: decision.providerId, notes: [{ kind: 'state', phase: 'waiting', stage: to, stepId: decision.stepId, profileId }, ...(skippedLine ? [{ kind: 'notice' as const, message: skippedLine.slice(0, 300) }] : [])] };
       }
 
@@ -1136,21 +1168,16 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       mark('решение');
       flushMarks(decision.stepId);
       const notes: RouteNote[] = [];
+      const context = decidedWith;
+      const attempts = routeAttempts(context, decision, cardSkipped);
+      const plan = timelinePlan(context, attempts);
       // 0.4.2: ход не на лучшей модели плана — причина одной строкой.
-      const downgrade = downgradeReason({
-        config, requestedModel: profileId, accounts: deps.accounts(), now,
-        thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped] },
-        health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks), config, worktree), ignoreHome: codexRouted,
-      }, decision, stepId => { const st = config.steps.find(x => x.id === stepId); return st ? machineLabel(config, st.hostId) : stepId; },
+      const downgrade = downgradeReason(context, decision, stepId => { const st = config.steps.find(x => x.id === stepId); return st ? machineLabel(config, st.hostId) : stepId; },
       (rowKey, providerId) => (rowKey ? config.models.find(r => r.key === rowKey)?.displayName.split(/\s+/u)[0] : null) ?? providerLabel(providerId));
       if (downgrade) notes.push({ kind: 'notice', message: downgrade.slice(0, 300) });
       else {
         // 0.4.14: та же модель, но не первая ступень — какие пропущены и почему.
-        const skippedLine = skippedStepsLine({
-          config, requestedModel: profileId, accounts: deps.accounts(), now,
-          thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped] },
-          health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, now, stored.modelBlocks), config, worktree), ignoreHome: codexRouted,
-        }, decision, stepId => stepTitle(config, stepId));
+        const skippedLine = skippedStepsLine(context, decision, stepId => stepTitle(config, stepId), attempts);
         // Только при смене ступени: тред, который стоит на своей ступени, строку каждый ход не получает.
         const isSwitch = stored.lastRun === null || stored.lastRun.stepId !== decision.stepId;
         if (skippedLine && isSwitch) notes.push({ kind: 'notice', message: skippedLine.slice(0, 300) });
@@ -1167,7 +1194,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         // отдаёт повтор мосту ${decision.providerId}; согласие на ступень переживает повтор.
         const message = `Переход на ${to.provider ?? decision.providerId} · ${to.machine}: ход повторится автоматически уже на ${to.provider ?? decision.providerId}.`;
         await save({ ...stored, carryConsent: stored.carryConsent && stored.carryConsent.stepId === decision.stepId ? stored.carryConsent : null });
-        return { action: 'refuse', retryable: true, retryAs: 'limit', message, notes: [{ kind: 'switch', reason: 'limit', from: stored.lastRun ? stageLabel(config, stored.lastRun) : null, to, stepId: decision.stepId }] };
+        return { action: 'refuse', retryable: true, retryAs: 'limit', message, notes: [{ kind: 'switch', reason: 'limit', from: stored.lastRun ? stageLabel(config, stored.lastRun) : null, to, stepId: decision.stepId, plan }] };
       }
       const prev = stored.lastRun;
       const local = bridgeHost !== null && decision.hostId === bridgeHost;
@@ -1184,8 +1211,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       // Прошлой ступени или её машины больше нет в настройках — это не сбой и не «не на связи» (0.3.3).
       const prevRemoved = prev !== null && (order(prev.stepId) === -1 || !config.machines.some(m => m.hostId === prev.hostId && m.enabled));
       const switchReason = prevRemoved && changed ? 'removed' : skipped.length > 0 ? 'unavailable' : prev === null ? 'start' : returning ? 'return' : fromHealth?.exhausted ? 'limit' : fromHealth && (!fromHealth.available || fromHealth.unknown) ? 'unavailable' : 'error';
+      const window = fromHealth?.window?.slice(0, 60);
+      const resetAt = fromHealth?.resetEstimated ? null : fromHealth?.resetsAt ?? null;
       if (changed || prev === null && !local || skipped.length > 0) {
-        notes.push({ kind: 'switch', reason: switchReason, from: fromStage, to, resetAt: fromHealth?.resetsAt ?? null, stepId: decision.stepId });
+        notes.push({ kind: 'switch', reason: switchReason, from: fromStage, to, resetAt, window, plan, stepId: decision.stepId });
       }
 
       let cwd: string | null = null;
@@ -1216,7 +1245,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         // Та же ступень, что в прошлом ходе (подъём CLI после простоя), — строка
         // обычного хода «Ход на Mac · …», а не перехода «Сбой на Mac → Mac» (S9, 0.2.13).
         const prepAsSwitch = changed || prev === null || skipped.length > 0;
-        prep.begin(input.threadId, { reason: prepAsSwitch ? switchReason : 'start', from: prepAsSwitch ? fromStage : null, to, stepId: decision.stepId });
+        prep.begin(input.threadId, { reason: prepAsSwitch ? switchReason : 'start', from: prepAsSwitch ? fromStage : null, to, stepId: decision.stepId, plan, resetAt, window });
         // 0.4.2: вся подготовка (повторы, мастер) — не дольше prepDeadlineMs; дольше — отказ с причиной.
         const prepStarted = deps.now();
         const deadline = deps.prepDeadlineMs ?? 5 * 60_000;
@@ -1360,7 +1389,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       let attachmentPaths: { from: string; to: string } | null = null;
       if (bridgeHost && !local && !input.deferAttachments) {
         const transfer = await deps.sync?.copyThreadAttachments?.(input.threadId, bridgeHost, decision.hostId);
-        addAttachmentNotes(notes, transfer, to, decision.stepId);
+        addAttachmentNotes(notes, transfer, to, decision.stepId, plan);
         attachmentPaths = transfer?.relocated ?? null;
       } else if (bridgeHost && !local) {
         // Codex: вложения переносятся на каждом ходе (syncTurn), а пути переводит реле — узнаём место сейчас.
@@ -1381,7 +1410,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       // сессии до хода; строка о потере — только если забрать не выйдет.
       const pullSession = cut ? await sessionPullFor(config, stored.interrupted ?? null, decision.providerId, now) : null;
       if (cut && !pullSession) notes.push({ kind: 'problem', message: cut.slice(0, 300), stage: to, stepId: decision.stepId });
-      notes.push({ kind: 'run', stage: to, stepId: decision.stepId });
+      notes.push({ kind: 'run', stage: to, stepId: decision.stepId, plan });
       notes.push({ kind: 'state', phase: 'running', stage: to, stepId: decision.stepId, profileId });
       const seed = decision.providerId === 'claude-code' ? await adoptSeedOf(input.threadId, stored) : null;
       await save({
