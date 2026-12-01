@@ -70,9 +70,10 @@ export interface NativeAdoptResult {
 
 export const DEFAULT_ADOPT_PROMPT = 'Тред переведён на Каскад подписок, сессия та же. Коротко, без инструментов: что мы решили последним, с каким файлом или веткой работали, что осталось сделать?';
 
-/** Тред простаивает: не идёт ход и в очереди пусто. */
+/** Тред простаивает: не идёт ход и в очереди пусто. Упавший ход (error) — тоже
+ *  простой: такие треды (402, лимит) и нужно переводить. */
 export function isIdle(t: Pick<NativeSourceThread, 'status' | 'queued'>): boolean {
-  return t.status === 'idle' && t.queued === 0;
+  return (t.status === 'idle' || t.status === 'error') && t.queued === 0;
 }
 
 export async function runNativeAdopt(ports: NativeAdoptPorts, options: NativeAdoptOptions): Promise<NativeAdoptResult> {
