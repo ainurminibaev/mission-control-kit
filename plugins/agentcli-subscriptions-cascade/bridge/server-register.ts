@@ -439,7 +439,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     return { config };
   }
 
-  bb.rpc.register(executorRpcContract, {
+  bb.rpc.register(executorRpcContract, jsonSafeHandlers({
     testQuota: async ({ threadId, set, clear }) => {
       const result = await applyTestQuota(threadId, set ?? '', clear);
       if ('error' in result) throw new Error(result.error);
@@ -466,7 +466,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       if (result.sessions) threadProvider.set(threadId, result.sessions.active);
       return result;
     },
-  }, { experimental_discoverable: true, experimental_description: 'Каскад подписок: паспорт треда (threadStatus), тестовая квота треда (testQuota), ход исполнителя (routeTurn/finishTurn).' });
+  }), { experimental_discoverable: true, experimental_description: 'Каскад подписок: паспорт треда (threadStatus), тестовая квота треда (testQuota), ход исполнителя (routeTurn/finishTurn).' });
 
   // Штатный provider-retry спрашивает доступность после ошибки лимита у всех
   // плагинов с этим методом: свои треды каскад отправляет на следующую ступень.
@@ -690,4 +690,28 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       ...bypassIssues.filter(b => Date.now() - b.at < 24 * 3_600_000).map(b => b.text),
     ],
   };
+}
+
+/**
+ * 0.4.20: RPC BB отвергает ответ, где значение поля — `undefined`
+ * («rpc result at $result.notes[1].window is not a JSON value»). Поля без значения
+ * в ответах исполнителя убираем до отправки, как это сделал бы JSON.
+ */
+export function jsonSafe<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(v => (v === undefined ? null : jsonSafe(v))) as T;
+  if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) if (v !== undefined) out[k] = jsonSafe(v);
+  return out as T;
+}
+
+function jsonSafeHandlers<H extends Record<string, (input: any) => unknown>>(handlers: H): H {
+  const out: Record<string, (input: any) => unknown> = {};
+  for (const [name, fn] of Object.entries(handlers)) {
+    out[name] = (input: any) => {
+      const result = fn(input);
+      return result instanceof Promise ? result.then(jsonSafe) : jsonSafe(result);
+    };
+  }
+  return out as H;
 }

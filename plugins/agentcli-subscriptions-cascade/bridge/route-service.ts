@@ -1214,7 +1214,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const window = fromHealth?.window?.slice(0, 60);
       const resetAt = fromHealth?.resetEstimated ? null : fromHealth?.resetsAt ?? null;
       if (changed || prev === null && !local || skipped.length > 0) {
-        notes.push({ kind: 'switch', reason: switchReason, from: fromStage, to, resetAt, window, plan, stepId: decision.stepId });
+        notes.push({ kind: 'switch', reason: switchReason, from: fromStage, to, resetAt, ...(window ? { window } : {}), ...(plan ? { plan } : {}), stepId: decision.stepId });
       }
 
       let cwd: string | null = null;
