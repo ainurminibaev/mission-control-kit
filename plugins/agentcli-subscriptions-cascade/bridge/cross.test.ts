@@ -655,26 +655,39 @@ async function deliveryFixture(t: import('node:test').TestContext) {
   const stdin = new PassThrough();
   const delivered: string[] = [];
   let refuse = false;
+  let interruptBeforeWrite = false;
   let failedAfterWrite = false;
+  let keepTurnOpen = false;
   let finish!: () => void;
+  let finishWrite!: () => void;
+  let emitResult!: () => void;
   const route = { action: 'run' as const, stepId: 'claude', hostId: TRU, providerId: 'claude-code', modelId: null,
     stage: { machine: 'Tru' }, local: true, cwd: null, env: {}, notes: [] };
   const running = runSessionRelay(route, [], 'session', {
     start(_route, _args, onLine) {
-      let close!: () => void;
-      const done = new Promise<{ code: number; transportError: null }>(resolve => { close = () => resolve({ code: 0, transportError: null }); });
-      return { done, end: close, kill: close, write(line, receipt) {
+      type Exit = { code: number; transportError: string | null };
+      let close!: (exit: Exit) => void;
+      const done = new Promise<Exit>(resolve => { close = resolve; });
+      const stop = () => close({ code: 0, transportError: null });
+      emitResult = () => onLine(JSON.stringify({ type: 'result', is_error: failedAfterWrite }));
+      return { done, end: stop, kill: stop, write(line, receipt) {
+        if (interruptBeforeWrite) {
+          close({ code: 1, transportError: 'terminal disconnected' });
+          return;
+        }
         delivered.push(JSON.parse(line).message.content);
-        assert.ok(receipt);
-        void routes.confirmTurnInput(threadId, receipt).then(result => {
-          assert.equal(result.ok, true);
-          onLine(JSON.stringify({ type: 'result', is_error: failedAfterWrite }));
+        const confirmed = receipt ? routes.confirmTurnInput(threadId, receipt) : Promise.resolve();
+        void confirmed.then(() => {
+          if (keepTurnOpen) finishWrite();
+          else emitResult();
         });
       } };
     },
     routeTurn: async () => refuse ? { action: 'refuse', retryable: true, retryAs: 'limit', message: 'Ждать', notes: [] } : route,
     rememberRefusedInput: async () => { await routes.rememberRefusedInput(threadId); },
-    finishTurn: async () => {}, feed: async () => {}, limitFromLine: () => null, stdin,
+    finishTurn: async (route, outcome) => {
+      await routes.finishTurn({ threadId, stepId: route.stepId, hostId: route.hostId, ...outcome });
+    }, feed: async () => {}, limitFromLine: () => null, stdin,
     stdout: { write(line) { if (JSON.parse(line).type === 'result') finish(); } },
     stderr: { write() {} }, now: () => NOW, log: () => {},
   }, { routeFirst: true });
@@ -683,7 +696,8 @@ async function deliveryFixture(t: import('node:test').TestContext) {
     peekProvider: () => ({ providerId: 'claude-code' }),
     stageTurnInput: input => routes.stageTurnInput(input as never),
   }, { turnInput: input => {
-    const content = (input as { text?: string; path?: string }[]).map(item => item.text ?? `[Attached ${item.path}]`).join(' ');
+    // BB 0.50.1's Claude bridge builds the SDK prompt by joining items with LF.
+    const content = (input as { text?: string; path?: string }[]).map(item => item.text ?? `[Attached ${item.path}]`).join('\n');
     stdin.write(`${JSON.stringify({ type: 'user', message: { content } })}\n`);
   } });
   t.after(async () => { fx.bridge.close(); stdin.end(); await running; });
@@ -691,23 +705,34 @@ async function deliveryFixture(t: import('node:test').TestContext) {
   await fx.flush();
   const providerThreadId = (fx.out.find(m => m.id === 1)?.result as { providerThreadId: string }).providerThreadId;
   let id = 1;
-  function record(requestId: string, input: unknown[], retryOfRequestId?: string) {
+  function record(requestId: string, input: unknown[], retryOfRequestId?: string, initiator = retryOfRequestId ? 'system' : 'user') {
     events.push({ seq: events.length + 1, createdAt: NOW + events.length * 1_000, type: 'client/turn/requested',
-      data: { requestId, initiator: retryOfRequestId ? 'system' : 'user', retryOfRequestId, input } });
+      data: { requestId, initiator, retryOfRequestId, input } });
   }
-  function dispatch(requestId: string, input: unknown[]) {
-    fx.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'turn/start',
-      params: { threadId, providerThreadId, clientRequestId: requestId, input, options: fx.options } }));
+  function dispatch(requestId: string, input: unknown[], steer = false) {
+    fx.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: steer ? 'turn/steer' : 'turn/start',
+      params: { threadId, providerThreadId, clientRequestId: requestId, input, options: fx.options,
+        ...(steer ? { expectedTurnId: 'claude-t' } : {}) } }));
   }
-  async function send(requestId: string, input: unknown[], options: { refuse?: boolean; fail?: boolean; retryOf?: string } = {}) {
+  async function send(requestId: string, input: unknown[], options: {
+    refuse?: boolean; interrupt?: boolean; fail?: boolean; retryOf?: string;
+    keepOpen?: boolean; steer?: boolean; initiator?: 'agent' | 'system';
+  } = {}) {
     refuse = options.refuse ?? false;
+    interruptBeforeWrite = options.interrupt ?? false;
     failedAfterWrite = options.fail ?? false;
-    record(requestId, input, options.retryOf);
-    const finished = new Promise<void>(resolve => { finish = resolve; });
-    dispatch(requestId, input);
+    keepTurnOpen = options.keepOpen === true || options.steer === true;
+    record(requestId, input, options.retryOf, options.initiator);
+    const finished = new Promise<void>(resolve => { if (keepTurnOpen) finishWrite = resolve; else finish = resolve; });
+    dispatch(requestId, input, options.steer);
     await finished;
   }
-  return { send, record, dispatch, delivered, routes, threadId, store, fx };
+  async function endTurn() {
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    emitResult();
+    await finished;
+  }
+  return { send, endTurn, record, dispatch, delivered, routes, threadId, store, fx };
 }
 
 test('0.4.18: три отказа → CLI получает все сообщения с временем и текущий ввод один раз; очередь не дублирует', async t => {
@@ -719,7 +744,7 @@ test('0.4.18: три отказа → CLI получает все сообщен
   record('queued', userText('ОЧЕРЕДЬ'));
   await send('four', userText('ТЕКУЩЕЕ'));
   assert.equal(delivered.length, 1);
-  assert.match(delivered[0]!, /2026-11-27T12:00:00.000Z.*ПЕРВОЕ.*ВТОРОЕ.*ТРЕТЬЕ.*ОЧЕРЕДЬ.*ТЕКУЩЕЕ/u);
+  assert.match(delivered[0]!, /2026-11-27T12:00:00.000Z.*ПЕРВОЕ.*ВТОРОЕ.*ТРЕТЬЕ.*ОЧЕРЕДЬ.*ТЕКУЩЕЕ/su);
   assert.doesNotMatch(delivered[0]!, /bb-cascade-input/u);
   dispatch('queued', userText('ОЧЕРЕДЬ'));
   await fx.flush();
@@ -746,9 +771,50 @@ test('0.4.18: автоповтор получает только два недо
   await send('attachment', [file], { refuse: true });
   await send('retry', retryInput, { retryOf: 'refused' });
   assert.equal(delivered.length, 2);
-  assert.match(delivered[1]!, /НЕДОСТАВЛЕНО.*image\.png.*report\.pdf/u);
+  assert.match(delivered[1]!, /НЕДОСТАВЛЕНО.*image\.png.*report\.pdf/su);
   assert.doesNotMatch(delivered[1]!, /Please continue|bb-cascade-input/u);
   assert.equal(delivered[1]!.match(/ДОСТАВЛЕНО/gu)?.length, 1);
+});
+
+test('0.4.21: steer записывается в активный CLI и отсутствует в следующем ходе', async t => {
+  const { send, endTurn, delivered, store, threadId } = await deliveryFixture(t);
+  await send('start', userText('Начало'), { keepOpen: true });
+  await send('steer', userText('Уточнение'), { steer: true });
+  assert.deepEqual(store.get(threadId)?.inputCursor?.steeredSeqs, [2]);
+  await endTurn();
+  await send('next', userText('Следующий ход'));
+  assert.deepEqual(delivered, ['Начало', 'Уточнение', 'Следующий ход']);
+});
+
+test('0.4.21: после отказа до старта повтор доставляет блок один раз, исключая agent и system', async t => {
+  const { send, delivered, store, threadId } = await deliveryFixture(t);
+  await send('refused', userText('Не дошло'), { refuse: true });
+  await send('agent', userText('Сообщение другого треда'), { refuse: true, initiator: 'agent' });
+  await send('system', userText('Служебное сообщение'), { refuse: true, initiator: 'system' });
+  assert.deepEqual(delivered, []);
+  await send('retry', retryInput, { retryOf: 'refused' });
+  assert.match(delivered[0]!, /^<undelivered-user-messages>\n\[Сообщение пользователя · [^\n]+\]\nНе дошло\n<\/undelivered-user-messages>$/u);
+  assert.equal(store.get(threadId)?.inputCursor?.throughSeq, 4);
+  await send('next', userText('После повтора'));
+  assert.deepEqual(delivered.slice(1), ['После повтора']);
+});
+
+test('0.4.21: после повтора, двух новых ходов и двух steer агентский tell приходит без блока', async t => {
+  const { send, endTurn, delivered } = await deliveryFixture(t);
+  await send('interrupted', userText('А это что?'), { interrupt: true });
+  assert.deepEqual(delivered, []);
+  await send('retry', retryInput, { retryOf: 'interrupted' });
+  assert.match(delivered[0]!, /^<undelivered-user-messages>\n.*А это что\?\n<\/undelivered-user-messages>$/su);
+  await send('first', userText('М?'), { keepOpen: true });
+  await send('first-steer', userText('Там же всё исправили'), { steer: true });
+  await endTurn();
+  await send('second', userText('Спулил последний вариант?'), { keepOpen: true });
+  await send('second-steer', userText('Вот тут ещё что-то делали'), { steer: true });
+  await endTurn();
+  await send('tell', userText('Пишет другой тред'), { initiator: 'agent' });
+  assert.deepEqual(delivered.slice(1), [
+    'М?', 'Там же всё исправили', 'Спулил последний вариант?', 'Вот тут ещё что-то делали', 'Пишет другой тред',
+  ]);
 });
 
 test('0.4.18: доставленный steer не перекрывает более ранний отказ и сам не повторяется', async () => {

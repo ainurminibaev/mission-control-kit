@@ -4,8 +4,8 @@ export function inputReceiptItem(receipt: string) {
   return { type: 'text', text: `[[bb-cascade-input:${receipt}]]` };
 }
 
-/** The native Claude bridge flattens the text items, joining them with a space. */
-const claudeMarker = new RegExp(` ${marker.source}$`, 'u');
+/** BB 0.50.1 joins Claude prompt items with LF. Also accept a space from older bridges. */
+const claudeMarker = new RegExp(`(?:\\r?\\n| )${marker.source}$`, 'u');
 const codexMarker = new RegExp(`^${marker.source}$`, 'u');
 
 export function claudeInputReceipt(message: Record<string, unknown>, line: string) {
