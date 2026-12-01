@@ -19,6 +19,8 @@ export interface HandoffInput {
   currentRequestId: string | null;
   /** Текст текущего ввода (для распознавания автоповтора «Please continue.»). */
   currentText?: string | null;
+  /** Этот запрос передан отдельно в полном виде: в сводке его не повторяем. */
+  replayedRequestId?: string | null;
   /** Предел текста; ранние события сверх него — ссылкой на `bb thread messages`. */
   maxChars?: number;
 }
@@ -142,14 +144,15 @@ export function buildHandoff(events: readonly ThreadEventRow[], input: HandoffIn
   for (const row of sorted) {
     if (row.type === 'client/turn/requested' && input.currentRequestId && str(rec(row.data).requestId) === input.currentRequestId) break;
     throughSeq = row.seq;
+    if (row.type === 'client/turn/requested' && input.replayedRequestId === str(rec(row.data).requestId)) continue;
     const line = eventLine(row);
     if (line) lines.push({ seq: row.seq, line });
   }
-  const pending = pendingRequest(events, input);
+  const pending = input.replayedRequestId ? null : pendingRequest(events, input);
   const retry = isContinuation(input.currentText) || events.some(e => e.type === 'client/turn/requested' && str(rec(e.data).requestId) === input.currentRequestId && !!str(rec(e.data).retryOfRequestId));
   // Ввод хода — сама просьба: блок не нужен. Иначе — просьба или «контекста нет, спроси»;
   // пустой сводки без просьбы не бывает.
-  const ownInput = !!input.currentText && !isContinuation(input.currentText);
+  const ownInput = input.replayedRequestId || (!!input.currentText && !isContinuation(input.currentText));
   const taskText = pending ? currentTaskBlock(pending, retry) : ownInput ? '' : NO_CONTEXT_BLOCK;
   if (lines.length === 0) return { text: taskText, throughSeq };
 

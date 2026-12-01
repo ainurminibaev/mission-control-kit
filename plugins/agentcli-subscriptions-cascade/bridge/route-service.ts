@@ -10,7 +10,7 @@ import { profileName } from '../pins.ts';
 import { bindingEpoch } from '../config.ts';
 import { grant, pruneConsents, type Consent } from '../consent.ts';
 import type { CascadeConfig, DiscoveredAccount, Step } from '../contract.ts';
-import { BUSY_RECHECK_MS, downgradeReason, skippedStepsLine, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
+import { BUSY_RECHECK_MS, buildPlan, profileSteps, downgradeReason, skippedStepsLine, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
 import { previewText, usesTestQuota } from '../profiles.ts';
 import { buildHandoff, type ThreadEventRow } from './handoff.ts';
 import { briefRefusalText, briefTextFromEvents, checkBrief, BRIEF_PART_TITLES } from '../brief.ts';
@@ -22,7 +22,7 @@ import type {
   AnswerConfirmationInput, AnswerConfirmationOutput, ConfirmPrompt, FinishTurnInput, LimitObservation, NativeProvider, NativeSessions,
   RetryAvailability, RouteNote, RouteTurnInput, RouteTurnOutput, StageLabel, ThreadStatus,
 } from './route-contract.ts';
-import { answerConfirmationInputSchema, finishTurnInputSchema, fitRouteOutput, handoffBriefInputSchema, nativeSessionsSchema, routeTurnInputSchema } from './route-contract.ts';
+import { answerConfirmationInputSchema, finishTurnInputSchema, fitRouteOutput, handoffBriefInputSchema, nativeSessionsSchema, routeTurnInputSchema, type HandoffBriefInput, type StageTurnInput } from './route-contract.ts';
 import { PrepTracker, type PrepNote } from './prep-progress.ts';
 import type { SyncProgressEvent } from '../sync/orchestrator.ts';
 
@@ -84,8 +84,13 @@ export function worktreeGuard(base: HealthLookup, config: CascadeConfig, info: P
   };
 }
 
+const RETRY_INPUT_TTL_MS = 60 * 60_000;
+type RetryInput = { requestId: string; input: Record<string, unknown>[]; expiresAt: number };
+
 /** Состояние треда в хранилище плагина: состояние движка + последний ход. */
 export interface StoredThreadState {
+  /** Исходный ввод, которому каскад отказал до передачи в CLI. */
+  refusedInput?: RetryInput | null;
   engine: ThreadCascadeState;
   profileId: string | null;
   lastRun: { stepId: string; hostId: string; providerId: string; modelId: string | null; at: number } | null;
@@ -147,10 +152,9 @@ export interface RouteDeps {
   /** Освежить лимиты ступеней перед ходом в пределах бюджета. Ошибки не бросает. */
   refreshLimits(config: CascadeConfig, steps: readonly Step[]): Promise<void>;
   /**
-   * 0.4.14: показание выбранной ступени старше positiveFreshSeconds — одно короткое чтение
-   * (≈4 с) перед решением; true — перечитано (решение принимается заново).
+   * 0.4.17: один параллельный опрос в пределах общего бюджета перед повторным выбором.
    */
-  freshenStep?(config: CascadeConfig, stepId: string): Promise<boolean>;
+  freshenLimits?(config: CascadeConfig, steps: readonly { stepId: string; unknown: boolean }[], force: boolean): Promise<void>;
   /** Событие лимита из потока CLI → монитор лимитов. */
   observeLimit(config: CascadeConfig, step: Step, observation: LimitObservation): void;
   threadInfo(threadId: string): Promise<ThreadInfo | null>;
@@ -540,7 +544,9 @@ export interface RouteService {
   /** Провайдер следующего хода без побочных эффектов (мост выбирает штатный мост). */
   peekProvider(input: { threadId: string; projectId?: string | null; requestedModel?: string | null }): Promise<{ providerId: NativeProvider | null; modelId: string | null; stage: StageLabel | null }>;
   /** Сводка или дельта для другой нативной сессии треда. */
-  handoffBrief(input: { threadId: string; afterSeq: number; mode: 'snapshot' | 'delta'; from: string; to: string; currentRequestId?: string | null }): Promise<{ text: string; throughSeq: number }>;
+  handoffBrief(input: HandoffBriefInput): Promise<{ text: string; throughSeq: number }>;
+  stageTurnInput(input: StageTurnInput): Promise<Pick<RetryInput, 'requestId' | 'input'> | null>;
+  rememberRefusedInput(threadId: string): Promise<{ ok: boolean }>;
   /** Нативные сессии треда: чтение (sessions = null) и запись. */
   nativeSessions(threadId: string, sessions: NativeSessions | null): Promise<{ sessions: NativeSessions | null }>;
   threadStatus(threadId: string): Promise<ThreadStatus>;
@@ -617,6 +623,69 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     locks.set(threadId, next);
     void next.finally(() => { if (locks.get(threadId) === next) locks.delete(threadId); }).catch(() => {});
     return next;
+  }
+
+  const stagedInput = new Map<string, RetryInput & { timer: ReturnType<typeof setTimeout> }>();
+  function takeStagedInput(threadId: string): RetryInput | undefined {
+    const staged = stagedInput.get(threadId);
+    if (!staged) return undefined;
+    stagedInput.delete(threadId);
+    clearTimeout(staged.timer);
+    return { requestId: staged.requestId, input: staged.input, expiresAt: staged.expiresAt };
+  }
+
+  async function stageTurnInput(turn: StageTurnInput): Promise<Pick<RetryInput, 'requestId' | 'input'> | null> {
+    return serial(turn.threadId, async () => {
+      takeStagedInput(turn.threadId);
+      const stored = await deps.load(turn.threadId);
+      const pending = stored?.refusedInput;
+      const now = deps.now();
+      const continuation = turn.input.length === 1 && turn.input[0]?.type === 'text' &&
+        turn.input[0].visibility === 'agent-only' && /^Please continue\.$/iu.test(String(turn.input[0].text).trim());
+      let replay = false;
+      if (pending && pending.expiresAt > now) {
+        const events = await deps.threadEvents?.(turn.threadId, 0).catch(() => []) ?? [];
+        const previous = new Map<string, string>();
+        for (const event of events) {
+          const data = event.data as { requestId?: unknown; retryOfRequestId?: unknown } | null;
+          if (event.type === 'client/turn/requested' && typeof data?.requestId === 'string' && typeof data.retryOfRequestId === 'string') {
+            previous.set(data.requestId, data.retryOfRequestId);
+          }
+        }
+        let origin = turn.retryOfRequestId ?? previous.get(turn.requestId);
+        replay = origin ? false : continuation;
+        const seen = new Set([turn.requestId]);
+        while (origin && !seen.has(origin)) {
+          if (origin === pending.requestId) { replay = true; break; }
+          seen.add(origin);
+          origin = previous.get(origin);
+        }
+      }
+      if (stored && pending && (replay || pending.expiresAt <= now)) {
+        // Серийная запись зарезервировала ввод для этого повтора. При новом отказе
+        // до CLI rememberRefusedInput вернёт исходный ввод с прежним сроком.
+        await deps.save(turn.threadId, { ...stored, refusedInput: null });
+      }
+      const next = replay && pending ? pending : continuation ? null : {
+        requestId: turn.requestId, input: turn.input, expiresAt: now + RETRY_INPUT_TTL_MS,
+      };
+      if (next) {
+        const timer = setTimeout(() => { stagedInput.delete(turn.threadId); }, Math.max(0, next.expiresAt - now));
+        timer.unref();
+        stagedInput.set(turn.threadId, { ...next, timer });
+      }
+      return replay && pending ? { requestId: pending.requestId, input: pending.input } : null;
+    });
+  }
+
+  async function rememberRefusedInput(threadId: string): Promise<{ ok: boolean }> {
+    return serial(threadId, async () => {
+      const original = takeStagedInput(threadId);
+      if (!original || original.expiresAt <= deps.now()) return { ok: false };
+      const stored = await deps.load(threadId) ?? freshState(threadId, await deps.threadInfo(threadId).catch(() => null));
+      await deps.save(threadId, { ...stored, refusedInput: original });
+      return { ok: true };
+    });
   }
 
   let lastConfig: CascadeConfig | null = null;
@@ -816,10 +885,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       }
 
       mark('профиль и задание');
-      const plannedSteps = config.steps.filter(s => s.enabled);
+      const plannedSteps = input.refreshQuota ? [] : config.steps.filter(s => s.enabled);
       // Бюджет держится и при медленном источнике лимитов (0.3.6): ход идёт по последнему показанию.
       const budget = config.policies.preTurnBudgetMs;
-      await Promise.race([
+      if (plannedSteps.length) await Promise.race([
         deps.refreshLimits(config, plannedSteps).catch(error => warn(`лимиты перед ходом: ${String(error)}`)),
         new Promise<void>(resolve => { const t = setTimeout(resolve, budget); (t as { unref?: () => void }).unref?.(); }),
       ]);
@@ -860,27 +929,45 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       // Codex-подтред (0.3.5): и маршрут Codex, и откат на «Авто» не держат его на машине
       // родителя (S11) — иначе при исчерпанной машине родителя подтред никуда не идёт.
       const codexRouted = isSubthreadCodexId(profileId);
-      const decide = (at: number): Decision => selectStep({
+      const selection = (at: number) => ({
         preferHostId: prefer, ignoreHome: codexRouted,
         config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] }, health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, worktree), now: at,
-        running: stepId => activeTurns.count(stepId, input.threadId, at),
+        running: (stepId: string) => activeTurns.count(stepId, input.threadId, at),
       });
-      const pick = (): Decision => {
+      const decide = (at: number) => selectStep(selection(at));
+      const pick = (at = deps.now()): Decision => {
         prefer = null;
-        let d = decide(now);
+        let d = decide(at);
         if (preferHostId && (d.kind === 'run' || d.kind === 'confirm') && d.hostId !== anchorNow && d.hostId !== preferHostId) {
           prefer = preferHostId;
-          d = decide(now);
+          d = decide(at);
         }
         return d;
       };
       mark('машина, согласия, писатель');
       let decision: Decision = pick();
-      // 0.4.14: выбранная ступень с устаревшим показанием — одно короткое чтение и решение заново.
-      if ((decision.kind === 'run' || decision.kind === 'confirm') && deps.freshenStep) {
-        const refreshed = await deps.freshenStep(config, decision.stepId).catch(() => false);
-        if (refreshed) decision = pick();
-        mark('свежие лимиты выбранной ступени');
+      if (deps.freshenLimits) {
+        const context = selection(deps.now());
+        const profile = resolveProfile(config, profileId);
+        const plan = buildPlan(context);
+        const candidates = new Map<string, boolean>();
+        if (input.refreshQuota && !('kind' in profile)) {
+          for (const { step, excluded } of profileSteps(config, profile)) {
+            if (step.enabled && !excluded) candidates.set(step.id, true);
+          }
+        } else if (Array.isArray(plan)) {
+          for (const attempt of plan) {
+            if (attempt.skip || context.thread.skippedStepIds.includes(attempt.stepId)) continue;
+            const health = context.health(attempt.stepId, attempt.modelId);
+            if (health.available) candidates.set(attempt.stepId, Boolean(candidates.get(attempt.stepId) || health.unknown));
+            if ((decision.kind === 'run' || decision.kind === 'confirm') &&
+                attempt.stepId === decision.stepId && attempt.modelId === decision.modelId) break;
+          }
+        }
+        await deps.freshenLimits(config, [...candidates].map(([stepId, unknown]) => ({ stepId, unknown })), input.refreshQuota === true)
+          .catch(error => warn(`свежие лимиты перед ходом: ${String(error)}`));
+        decision = pick();
+        mark('свежие лимиты профиля');
       }
       // Правило потомков исчерпано, выключено или не приняло ход: режим `fallback` — ход по
       // «Авто» без S11; `wait` (по умолчанию) — ждать сброса или спросить владельца (0.3.5).
@@ -1568,6 +1655,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
           await save({ ...stored, skipTurnKey: input.turnKey, engine: { ...stored.engine, projectId, skippedStepIds } });
           return { next: 'continue', message: '', retryable: false, notes: [] };
         }
+        case 'refresh':
+          return { next: 'refresh', message: '', retryable: false, notes: [] };
         case 'wait': {
           const until = input.threadUntil;
           const note = `Жду сброса лимита прежней ступени${until ? ` (до ${utcTime(until)})` : ''} — ход повторится после него.`;
@@ -1623,7 +1712,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     return { providerId, modelId: decision.modelId, stage: stageLabel(config, decision) };
   }
 
-  async function handoffBrief(raw: { threadId: string; afterSeq: number; mode: 'snapshot' | 'delta'; from: string; to: string; currentRequestId?: string | null }) {
+  async function handoffBrief(raw: HandoffBriefInput) {
     const input = handoffBriefInputSchema.parse(raw);
     const events = deps.threadEvents ? await deps.threadEvents(input.threadId, input.afterSeq) : [];
     return buildHandoff(events, input);
@@ -1643,5 +1732,5 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
-  return { childRule, subthreadBypass, routeTurn, finishTurn, answerConfirmation, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
+  return { childRule, subthreadBypass, stageTurnInput, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
 }

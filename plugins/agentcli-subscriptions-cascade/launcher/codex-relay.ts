@@ -54,6 +54,7 @@ export interface CodexRelayPorts {
   prepare(): Promise<{ ok: boolean; message: string; retryAs?: 'limit' | null }>;
   /** Возврат файлов на опору после хода. */
   finish(): Promise<void>;
+  rememberRefusedInput?(): Promise<void>;
   /**
    * 0.3.5: лимит из хода (`account/rateLimits/updated` app-server) → монитор каскада.
    * До 0.3.5 лимит Codex из хода в каскад не попадал: исчерпание узнавалось только
@@ -83,6 +84,7 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
         if (!prepared) {
           const ready = await ports.prepare().catch(error => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
           if (!ready.ok) {
+            await ports.rememberRefusedInput?.();
             ports.log(`codex turn refused${'retryAs' in ready && ready.retryAs ? ` (${ready.retryAs})` : ''}: ${ready.message}`);
             const codexThread = typeof (message.params as Json | undefined)?.threadId === 'string' ? String((message.params as Json).threadId) : null;
             if (message.id !== undefined && 'retryAs' in ready && ready.retryAs === 'limit' && codexThread) {
@@ -142,6 +144,7 @@ export interface ParkedCodexPorts {
   toBridge(line: string): void;
   /** Причина отказа: её увидит пользователь в ошибке хода. */
   message: string;
+  rememberRefusedInput?(): Promise<void>;
   log(line: string): void;
 }
 
@@ -172,6 +175,7 @@ export async function runParkedCodex(ports: ParkedCodexPorts): Promise<void> {
         break;
       case 'turn/start': {
         const thread = typeof params.threadId === 'string' ? params.threadId : null;
+        await ports.rememberRefusedInput?.();
         ports.log(`parked turn → limit: ${ports.message}`);
         if (thread) for (const out of codexLimitTurn(id, thread, ports.message)) ports.toBridge(out);
         else fail(id, ports.message);

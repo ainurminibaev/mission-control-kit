@@ -186,6 +186,7 @@ export function ConfirmFormView({ request, timeZone, onAnswer, initialScope }: C
           {sending === 'go' ? 'Перехожу…' : 'Да'}
         </button>
         <button type="button" className="asc-tl-btn" disabled={sending !== null} onClick={() => void send({ action: 'wait', ...base })}>Ждать</button>
+        <button type="button" className="asc-tl-btn" disabled={sending !== null} onClick={() => void send({ action: 'refresh', ...base })}>Обновить лимиты и повторить</button>
         <span className="asc-tl-spacer" />
         <button type="button" className="asc-tl-btn asc-tl-btn-ghost" disabled={sending !== null} onClick={() => void send({ action: 'skip', ...base })}>Пропустить ступень</button>
         <button type="button" className="asc-tl-btn asc-tl-btn-ghost" disabled={sending !== null} onClick={() => void send({ action: 'cancel', ...base })}>Отменить ход</button>

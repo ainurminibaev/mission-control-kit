@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { effortFromText, lastReasoningLevel, resolveRequest } from './resolve.ts';
 import type { CascadeConfig } from './contract.ts';
-import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, NOW, TRU, config, ok, thread } from './fixtures.ts';
+import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, config, ok, thread } from './fixtures.ts';
 import { pinId } from './pins.ts';
 import { bypassLine, createRouteService, type RouteDeps, type StoredThreadState } from './bridge/route-service.ts';
 
@@ -39,6 +39,20 @@ test('effort: явный в просьбе главнее родительско
   assert.ok('match' in hi && hi.match.model === 'gpt-6.2-sol', 'модель ступени — первая по приоритету на машине');
   const none = resolveRequest({ config: config(), accounts: ACCOUNTS, hosts: HOSTS, text: 'на аккаунте vclaude' });
   assert.ok('match' in none && none.match.effort === null && !none.match.spawn.includes('--reasoning-level') && none.match.profileId === pinId(MAC_GW, null));
+});
+
+test('закреплённая ступень запускает подтред на машине ступени и создаёт worktree на опоре при смене машины', () => {
+  const request = { config: withCodexRows(), accounts: ACCOUNTS, hosts: HOSTS, text: 'Claude на Tru' };
+  const expected = ['--provider', 'subscriptions-cascade', '--model', pinId(TRU_MAX, null), '--machine', TRU];
+  for (const [hostId, gitWorktree, extra] of [
+    [MAC, true, ['--new-environment', 'worktree']],
+    [MAC, false, []],
+    [TRU, true, []],
+  ] as const) {
+    const result = resolveRequest({ ...request, parentWorkspace: { hostId, gitWorktree } });
+    assert.ok('match' in result, JSON.stringify(result));
+    assert.deepEqual(result.match.spawn, [...expected, ...extra]);
+  }
 });
 
 test('запасной путь тоже отдаёт аргументы штатного запуска с effort', () => {

@@ -560,12 +560,16 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     return input.map((item, k) => (k === at ? { ...first, text: `${text}\n\n${String(first.text ?? '')}` } : item));
   }
 
+  async function rememberRefusedInput(threadId: string): Promise<void> {
+    await server.call('rememberRefusedInput', { threadId }).catch(error => log(`rememberRefusedInput ${threadId}: ${String(error)}`));
+  }
+
   /**
    * turn/start: провайдер хода по решению сервера. Тот же — без изменений;
    * другой — сессия этого провайдера (resume с дельтой или новая со сводкой),
    * ввод хода получает блок контекста первым элементом.
    */
-  async function prepareTurnStart(threadId: string, params: Json, fallback: NativeProviderId, digests: Record<string, string>): Promise<Switched> {
+  async function prepareTurnStart(threadId: string, params: Json, fallback: NativeProviderId, digests: Record<string, string>, replayedRequestId?: string): Promise<Switched> {
     const outer = typeof params.providerThreadId === 'string' ? params.providerThreadId : threadOuter.get(threadId) ?? null;
     let state = await nativeOf(threadId);
     if (!state && outer) state = { outerId: outer, active: fallback, sessions: { [fallback]: { nativeId: outer, coveredSeq: 0 } } };
@@ -605,12 +609,12 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     const requestId = typeof params.clientRequestId === 'string' ? params.clientRequestId : null;
     const currentText = (Array.isArray(params.input) ? params.input as unknown[] : []).map(i => rec(i)).filter(i => i.type === 'text').map(i => String(i.text ?? '')).join('\n') || null;
     const brief = async (afterSeq: number, mode: 'snapshot' | 'delta') => server.call<{ text: string; throughSeq: number }>('handoffBrief', {
-      threadId, afterSeq, mode, from, to, currentRequestId: requestId, currentText: currentText?.slice(0, 20_000) ?? null,
+      threadId, afterSeq, mode, from, to, currentRequestId: requestId, currentText: currentText?.slice(0, 20_000) ?? null, ...(replayedRequestId ? { replayedRequestId } : {}),
     }).catch(error => {
       log(`handoffBrief ${threadId}: ${String(error)}`);
       // Сводку собрать не удалось. Автоповтор без контекста — спросить пользователя, не искать
       // самому; обычный ход — его собственный ввод и есть задача. Курсор не двигаем.
-      return { text: isContinuation(currentText) ? NO_CONTEXT_BLOCK : `<cascade-handoff from="${from}" to="${to}">\nСводка предыдущей работы недоступна. Выполни просьбу пользователя ниже; окружение, ключи, другие треды не исследуй.\n</cascade-handoff>`, throughSeq: afterSeq };
+      return { text: !replayedRequestId && isContinuation(currentText) ? NO_CONTEXT_BLOCK : `<cascade-handoff from="${from}" to="${to}">\nСводка предыдущей работы недоступна. Выполни просьбу пользователя ниже; окружение, ключи, другие треды не исследуй.\n</cascade-handoff>`, throughSeq: afterSeq };
     });
     const sessionOptions = optionsFor(template.options ?? params.options, target, target === 'codex' ? peek?.modelId ?? null : null);
     const existing = state.sessions[target];
@@ -694,7 +698,13 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     let outgoing = line;
     try {
       if (threadId && method === 'turn/start') {
-        const switched = await prepareTurnStart(threadId, params, provider, digests);
+        const requestId = typeof params.clientRequestId === 'string' ? params.clientRequestId : null;
+        const replay = requestId && Array.isArray(params.input) ? await server.call<{ requestId: string; input: unknown[] } | null>('stageTurnInput', {
+          threadId, requestId, input: params.input,
+          retryOfRequestId: typeof params.retryOfRequestId === 'string' ? params.retryOfRequestId : null,
+        }).catch(error => { log(`stageTurnInput ${threadId}: ${String(error)}`); return null; }) : null;
+        const next = replay ? { ...params, input: replay.input } : params;
+        const switched = await prepareTurnStart(threadId, next, provider, digests, replay?.requestId);
         provider = switched.provider;
         outgoing = JSON.stringify({ ...message, params: switched.params });
       } else {
@@ -728,6 +738,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     } catch (error) {
       const text = error instanceof NativeLoadError ? nativeLoadHint(error) : error instanceof Error ? error.message : String(error);
       log(`refuse ${method}: ${text}`);
+      if (threadId && method === 'turn/start') await rememberRefusedInput(threadId);
       // Переход не состоялся: отложенные строки — сразу (с ходом, который его просил).
       const held = threadId ? awaitingTurn.get(threadId) : undefined;
       if (threadId && held) { awaitingTurn.delete(threadId); if (held.length) emitNotes(threadId, held); }
@@ -746,6 +757,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       const err = error instanceof NativeLoadError ? error : new NativeLoadError('import-failed', provider, String(error));
       const hint = nativeLoadHint(err);
       log(`refuse ${method}: ${err.code} ${err.message}`);
+      if (threadId && method === 'turn/start') await rememberRefusedInput(threadId);
       if (message.id !== undefined) fail(message.id, hint, { recovery: { kind: 'restartRecommended', message: hint, retryable: err.code === 'artifact-missing' || err.code === 'digest-mismatch' } });
       return;
     }

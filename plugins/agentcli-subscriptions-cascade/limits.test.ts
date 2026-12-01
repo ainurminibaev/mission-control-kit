@@ -158,6 +158,18 @@ test('монитор объединяет параллельные чтения 
   assert.deepEqual(r && r.kind === 'unknown' && r.reason, 'timeout');
 });
 
+test('0.4.17: если опрос не уложился в бюджет, сохраняется последнее показание', async () => {
+  const monitor = new LimitMonitor(() => ({
+    provider: 'claude-code',
+    supports: () => ({ poll: true, events: false }),
+    read: () => new Promise<Reading>(() => undefined),
+    onNativeEvent: () => null,
+  }));
+  const prior = readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly', usedPercent: 10, resetsAt: iso(NOW + 86_400_000) }]), stage, NOW, true);
+  monitor.ingest(stage, prior, NOW);
+  assert.deepEqual(await monitor.refresh(stage, 10), prior);
+});
+
 test('0.3.5: опоздавший ответ источника (дольше бюджета хода) сохраняется — следующий ход видит квоту', async () => {
   let release: (r: Reading) => void = () => undefined;
   const late = {

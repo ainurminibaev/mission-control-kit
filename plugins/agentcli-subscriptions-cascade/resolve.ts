@@ -10,7 +10,7 @@
 //     подтред запускается штатным провайдером с предупреждением.
 import type { CascadeConfig, DiscoveredAccount, ModelRow, Step } from './contract.ts';
 import { effectiveModelId } from './models.ts';
-import { pinnedEntries, stepTitle, type BlockedModel, type PinEntry } from './pins.ts';
+import { parsePin, pinnedEntries, stepTitle, type BlockedModel, type PinEntry } from './pins.ts';
 import { SUBTHREAD_CODEX_ID } from './contract.ts';
 import { BRIEF_TEMPLATE } from './brief.ts';
 
@@ -53,6 +53,7 @@ export interface ResolveInput {
   hosts: readonly { hostId: string; name: string }[];
   blocked?: BlockedModel;
   text: string;
+  parentWorkspace?: { hostId: string | null; gitWorktree: boolean };
   /** 0.4.4: подтреды этого треда пойдут по правилу, требующему задание из 4 частей. */
   briefRequired?: boolean;
   /** 0.3.5: effort родителя (последний ход треда, откуда вызван resolve); null — неизвестен. */
@@ -137,7 +138,17 @@ export function resolveRequest(input: ResolveInput): ResolveResult {
     // (наследование) или подтред сам идёт по «Подтред · Codex».
     // Закреплённая ступень — явный выбор: правило дерева на неё не действует (0.3.5), задание обычное.
     const brief = m.profileId === SUBTHREAD_CODEX_ID || (input.briefRequired && !m.profileId.startsWith('pin:')) ? BRIEF_TEMPLATE : undefined;
-    return { match: { ...m, model: matchModel(input, m.profileId), effort, spawn: level(['--provider', 'subscriptions-cascade', '--model', m.profileId]), ...(brief ? { brief } : {}) } };
+    const pin = parsePin(input.config, m.profileId);
+    const spawn = ['--provider', 'subscriptions-cascade', '--model', m.profileId];
+    if (pin) {
+      spawn.push('--machine', pin.step.hostId);
+      // Git worktree каскада поддерживается на опоре. При смене машины нужен свой worktree там.
+      if (input.parentWorkspace?.gitWorktree && input.parentWorkspace.hostId !== pin.step.hostId &&
+          input.config.machines.some(machine => machine.hostId === pin.step.hostId && machine.anchor)) {
+        spawn.push('--new-environment', 'worktree');
+      }
+    }
+    return { match: { ...m, model: matchModel(input, m.profileId), effort, spawn: level(spawn), ...(brief ? { brief } : {}) } };
   }
   if ('candidates' in core) return { candidates: core.candidates, effort };
   const f = core.fallback;

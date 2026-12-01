@@ -3,7 +3,7 @@
 // живой таймер повторов в ленте и в состоянии треда.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, UA, UA_CODEX, UA_PRO, config as baseConfig, exhausted, ok, offline } from './fixtures.ts';
+import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, UA, UA_CODEX, UA_PRO, config as baseConfig, exhausted, ok, offline, unknown } from './fixtures.ts';
 import type { CascadeConfig } from './contract.ts';
 import { skippedStepsLine } from './engine.ts';
 import { PollGate, readingStale } from './limits.ts';
@@ -12,6 +12,10 @@ import { cascadeErrorText } from './bridge/wrapper.ts';
 import { createTimelineFeed } from './bridge/feed.ts';
 import { prepMessage, prepNote, beginPrep, withReconnect } from './bridge/prep-progress.ts';
 import { reconnectLine } from './timeline/format.ts';
+import { resolveRoute } from './launcher/confirm.ts';
+import { answerOf } from './bridge/feed.ts';
+import { confirmRequestSchema } from './timeline/contract.ts';
+import { decide } from './timeline/emitter.ts';
 
 function cfg(): CascadeConfig {
   const c = baseConfig();
@@ -144,11 +148,74 @@ test('0.4.14 д(2): устаревшее показание выбранной �
   const { svc } = service(okAt, {
     // До перечитывания Mac — «квота неизвестна» (после — есть), Tru исчерпан.
     health: () => stepId => (stepId === TRU_MAX ? exhausted(null) : stepId === MAC_GW && !fresh ? { ...ok, available: true, unknown: true } : ok),
-    freshenStep: async (_c, stepId) => { asked.push(stepId); fresh = true; return true; },
+    freshenLimits: async (_c, candidates) => { asked.push(...candidates.map(c => c.stepId)); fresh = true; },
   });
   const out = await svc.routeTurn(turn());
   assert.equal(out.action, 'run');
-  assert.equal(asked.length, 1, 'одно чтение — только выбранной ступени');
+  assert.deepEqual(asked, [TRU_MAX, MAC_GW, UA_PRO], 'один запрос для выбранной ступени и тех, что выше');
+});
+
+test('0.4.17: параллельный опрос выше первой готовой ступени возвращает UA до карточки Codex', async () => {
+  let fresh = false;
+  const batches: string[][] = [];
+  const { svc, calls } = service(okAt, {
+    loadConfig: async () => {
+      const config = cfg();
+      return { ...config, models: [], profiles: config.profiles.map(p => p.id === 'auto' ? { ...p, policy: 'any' } : p) };
+    },
+    health: () => stepId => stepId === TRU_MAX ? exhausted(null) :
+      stepId === MAC_GW || stepId === UA_PRO && !fresh ? unknown : ok,
+    freshenLimits: async (_c, candidates, force) => {
+      assert.equal(force, false);
+      batches.push(candidates.map(c => c.stepId));
+      assert.ok(candidates.some(c => c.stepId === MAC_GW && c.unknown));
+      assert.ok(candidates.some(c => c.stepId === UA_PRO && c.unknown));
+      fresh = true;
+    },
+  });
+  const result = await svc.routeTurn(turn());
+  assert.ok(result.action === 'run' && result.stepId === UA_PRO, JSON.stringify(result));
+  assert.equal(batches.length, 1);
+  assert.deepEqual(calls, [UA]);
+});
+
+test('0.4.17: refresh карточки перечитывает профиль и выбирает заново в том же ходе без согласия на Codex', async () => {
+  let fresh = false;
+  const batches: string[][] = [];
+  const turnKeys: string[] = [];
+  const { svc, calls } = service(okAt, {
+    health: () => stepId => stepId === UA_PRO && fresh ? ok :
+      [TRU_MAX, MAC_GW, UA_PRO].includes(stepId) ? exhausted(null) : ok,
+    freshenLimits: async (config, candidates, force) => {
+      if (!force) return;
+      batches.push(candidates.map(c => c.stepId));
+      assert.deepEqual(new Set(batches[0]), new Set(config.steps.filter(s => s.enabled).map(s => s.id)));
+      fresh = true;
+    },
+  });
+  let cardCount = 0;
+  const result = await resolveRoute({
+    routeTurn: (turnKey, refreshQuota) => {
+      turnKeys.push(turnKey);
+      return svc.routeTurn({ ...turn(), turnKey, refreshQuota });
+    },
+    ask: async prompt => {
+      cardCount += 1;
+      assert.equal(prompt.stepId, MAC_CODEX);
+      const request = confirmRequestSchema.parse({ ...prompt, proposalId: 'p-refresh', revision: 1 });
+      const answer = answerOf(decide({ action: 'refresh', proposalId: request.proposalId, revision: request.revision }, request));
+      assert.deepEqual(answer, { action: 'refresh' });
+      return answer;
+    },
+    answer: answer => svc.answerConfirmation({ ...answer, threadId: 'thr_1' }),
+    feed: async () => {},
+    log: () => {},
+  }, 'same-turn');
+  assert.ok(result.action === 'run' && result.stepId === UA_PRO);
+  assert.deepEqual(turnKeys, ['same-turn', 'same-turn']);
+  assert.equal(cardCount, 1);
+  assert.equal(batches.length, 1);
+  assert.deepEqual(calls, [UA]);
 });
 
 test('0.4.14 д(2): readingStale и PollGate — пакет vclaude не чаще раза в 5 мин', () => {

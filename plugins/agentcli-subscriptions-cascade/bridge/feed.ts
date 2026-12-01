@@ -30,7 +30,7 @@ interface ThreadFeed {
 export function answerOf(decision: ConfirmationDecision): BridgeAnswer | 'retry' {
   switch (decision.action) {
     case 'go': return { action: 'go', scope: decision.scope };
-    case 'skip': case 'wait': case 'cancel': return { action: decision.action };
+    case 'skip': case 'wait': case 'cancel': case 'refresh': return { action: decision.action };
     case 'invalid': return 'retry';
     case 'dismissed': return decision.reason === 'unavailable' ? { action: 'unavailable', reason: 'BB не показал карточку' } : { action: 'dismissed' };
     case 'superseded': return { action: 'dismissed' };

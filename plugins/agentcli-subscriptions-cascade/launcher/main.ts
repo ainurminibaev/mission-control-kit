@@ -193,14 +193,19 @@ export function askBridge(io: Pick<LauncherIo, 'env'>, threadId: string, prompt:
   });
 }
 
+async function rememberRefusedInput(io: LauncherIo, threadId: string): Promise<void> {
+  await callServer(io, 'rememberRefusedInput', { threadId }, 3_000)
+    .catch(error => logLine(io, `rememberRefusedInput failed: ${String(error)}`));
+}
+
 /** Решение хода с карточками подтверждения (launcher/confirm.ts). */
 function routeWithConfirm(io: LauncherIo, threadId: string, input: { provider: NativeProvider; requestedModel: string | null; probe: boolean; deferAttachments?: boolean }): Promise<RoutedTurn> {
   const projectId = io.env.BB_PROJECT_ID ?? null;
   const turnKey = `turn-${randomUUID()}`;
   return resolveRoute({
     // Решение с прогрессом подготовки в ленте и короткими запросами по билету (синхронизация идёт минутами).
-    routeTurn: key => routeWithProgress(io, threadId, {
-      threadId, projectId, provider: input.provider, requestedModel: input.requestedModel, probe: input.probe, deferAttachments: input.deferAttachments, cwd: io.cwd, turnKey: key,
+    routeTurn: (key, refreshQuota) => routeWithProgress(io, threadId, {
+      threadId, projectId, provider: input.provider, requestedModel: input.requestedModel, probe: input.probe, deferAttachments: input.deferAttachments, refreshQuota, cwd: io.cwd, turnKey: key,
     }),
     ask: (prompt, key) => askBridge(io, threadId, prompt, key),
     answer: async a => answerConfirmationOutputSchema.parse(await callServer(io, 'answerConfirmation', { threadId, projectId, ...a }, 60_000)),
@@ -360,6 +365,9 @@ export async function runLauncher(io: LauncherIo): Promise<number> {
     return refuseServerDown(io, threadId, error);
   }
   await sendFeed(io, threadId, route.notes);
+  if (!probe && route.action === 'refuse' && route.retryAs !== 'answer') {
+    await rememberRefusedInput(io, threadId);
+  }
   if (route.action === 'refuse' && route.retryAs) {
     // Штатный автоповтор BB: отказ в форме вывода CLI (лимит или перегрузка).
     logLine(io, `refuse (${route.retryAs}, автоповтор): ${route.message}`);
@@ -485,6 +493,7 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
     },
     // Каждое новое сообщение пользователя — новый ход со своим turnKey.
     routeTurn: () => routeWithConfirm(io, threadId, { provider, requestedModel, probe: false }),
+    rememberRefusedInput: () => rememberRefusedInput(io, threadId),
     // Лимит в ходе — отметка до ответа мосту: provider-retry сразу увидит свободную ступень.
     markLimits: async (r, limits) => { await callServer(io, 'turnLimits', { threadId, stepId: r.stepId, limits: limits.slice(-20) }, 10_000); },
     markModelUnavailable: async (r, reason) => { await callServer(io, 'turnModelUnavailable', { threadId, stepId: r.stepId, modelId: r.modelId, reason }, 10_000); },
@@ -700,7 +709,10 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     // 0.4.6 (Д1, Д10): переход на Claude или ожидание сброса — ход отказывает как лимит
     // Codex (автоповтор BB), app-server не поднимается. До 0.4.6 — код 75 и тред в error.
     logLine(io, `codex parked (${route.retryAs}): ${route.message}`);
-    await runParkedCodex({ stdin: io.stdin, toBridge: line => { io.stdout.write(`${line}\n`); }, message: route.message, log: line => logLine(io, line) });
+    await runParkedCodex({
+      stdin: io.stdin, toBridge: line => { io.stdout.write(`${line}\n`); }, message: route.message,
+      rememberRefusedInput: () => rememberRefusedInput(io, threadId), log: line => logLine(io, line),
+    });
     return 0;
   }
   if (route.action === 'refuse') { io.stderr.write(`${route.message}\n`); return route.retryable ? 75 : 1; }
@@ -717,6 +729,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     bridgeCwd: io.cwd,
     stageCwd: stageCwd && stageCwd !== io.cwd ? stageCwd : null,
     attachmentPaths: route.local ? null : route.attachmentPaths ?? null,
+    rememberRefusedInput: () => rememberRefusedInput(io, threadId),
     prepare: async () => {
       const r = await byTicket<{ ok: boolean; message: string; notes: RouteNote[]; retryAs?: 'limit' | null }>(
         io, 'syncTurn', { threadId, stepId: runRoute.stepId, hostId: runRoute.hostId, phase: 'prepare' }, syncTurnAsyncOutputSchema, 60_000);

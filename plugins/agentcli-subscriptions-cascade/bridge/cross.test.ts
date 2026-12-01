@@ -9,11 +9,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { PassThrough } from 'node:stream';
 import type { Consent } from '../consent.ts';
 import type { CascadeConfig } from '../contract.ts';
 import { ACCOUNTS, MAC_CODEX, MAC_GW, TRU, TRU_MAX, UA_CODEX, UA_PRO, config as baseConfig, exhausted, ok } from '../fixtures.ts';
 import { resolveRoute, type BridgeAnswer, type ConfirmPorts } from '../launcher/confirm.ts';
 import { askBridge } from '../launcher/main.ts';
+import { runSessionRelay } from '../launcher/session-relay.ts';
 import { CONFIRM_KIND } from '../timeline/contract.ts';
 import { createTimelineFeed } from './feed.ts';
 import { buildHandoff, type ThreadEventRow } from './handoff.ts';
@@ -251,7 +253,7 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 interface FakeInner { lines: Record<string, unknown>[]; handle(m: Record<string, unknown>): void }
 
 /** Кэш с двумя штатными мостами и обёртка над ними с фальшивым сервером. */
-function switchFixture(server: Partial<Record<string, (input: Record<string, unknown>) => unknown>>, behave: { claudeResume?: 'ok' | 'fail' } = {}) {
+function switchFixture(server: Partial<Record<string, (input: Record<string, unknown>) => unknown>>, behave: { claudeResume?: 'ok' | 'fail'; turnInput?(input: unknown): void } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cascade-cross-')));
   const digests: Record<string, string> = {};
   for (const [provider, pluginId] of [['claude-code', 'provider-claude-code'], ['codex', 'provider-codex']] as const) {
@@ -278,6 +280,7 @@ function switchFixture(server: Partial<Record<string, (input: Record<string, unk
           else emit({ jsonrpc: '2.0', id: m.id, result: { providerThreadId: params.providerThreadId, sessionRestorable: true } });
         }
         if (m.method === 'turn/start') {
+          behave.turnInput?.(params.input);
           emit({ jsonrpc: '2.0', id: m.id, result: { providerTurnId: `${provider}-t` } });
           // Как штатные мосты BB 0.50.1: Codex открывает ход с providerTurnId, Claude — без него
           // (`[{kind:'turn.open'},{kind:'input.accepted',clientRequestId}]`).
@@ -538,6 +541,103 @@ test('сквозной путь S3: «Да» → автоповтор «Please c
   assert.match(text, /<current-request seq="1">[\s\S]*Посчитай строки в README и ответь числом[\s\S]*<\/current-request>/u);
   assert.match(text, /не исследуй окружение машины, переменные, ключи и ~\/\.ssh, другие треды и дела/u);
   assert.match(text, /Please continue\.$/u);
+});
+
+test('0.4.17: Ждать до запуска CLI → автоповтор BB → CLI получает исходный текст ровно один раз', async t => {
+  const threadId = 'thr_1';
+  const original = [{ type: 'text', text: 'Посчитай строки в README и ответь числом', mentions: [] }];
+  const retry = [{ type: 'text', text: 'Please continue.', visibility: 'agent-only' }];
+  const events: ThreadEventRow[] = [
+    { seq: 1, type: 'client/turn/requested', data: { requestId: 'original', input: original } },
+    { seq: 2, type: 'client/turn/requested', data: { requestId: 'first-retry', retryOfRequestId: 'original', input: retry } },
+  ];
+  const health = { ...CLAUDE_OUT };
+  const { routes, store } = fixture({ health, events });
+  const stdin = new PassThrough();
+  const delivered: string[] = [];
+  let ended!: (value: { code: number; transportError: null }) => void;
+  let turns = 0;
+  let outcome!: () => void;
+  const waitTurn = () => new Promise<void>(resolve => { outcome = resolve; });
+  const running = runSessionRelay(
+    { action: 'run', stepId: '', hostId: TRU, providerId: 'claude-code', modelId: null, stage: { machine: 'Tru' }, local: true, cwd: null, env: {}, notes: [] },
+    ['--input-format', 'stream-json'], 'session', {
+      start(_route, _args, onLine) {
+        const done = new Promise<{ code: number; transportError: null }>(resolve => { ended = resolve; });
+        return {
+          done, end: () => ended({ code: 0, transportError: null }), kill() {},
+          write(line) { delivered.push(JSON.parse(line).message.content); onLine('{"type":"result"}'); },
+        };
+      },
+      routeTurn: () => resolveRoute({
+        routeTurn: turnKey => routes.routeTurn(turn(turnKey, 'claude-code')),
+        ask: async () => ({ action: 'wait' }),
+        answer: a => routes.answerConfirmation({ ...a, threadId }),
+        feed: async () => {}, log: () => {},
+      }, `turn-${++turns}`),
+      rememberRefusedInput: async () => { await routes.rememberRefusedInput(threadId); },
+      finishTurn: async () => {}, feed: async () => {}, limitFromLine: () => null,
+      stdin, stdout: { write(line) { if (JSON.parse(line).type === 'result') outcome(); } },
+      stderr: { write() {} }, now: () => NOW, log: () => {},
+    }, { routeFirst: true },
+  );
+  const fx = switchFixture({
+    nativeSessions: () => ({ sessions: null }),
+    peekProvider: () => ({ providerId: 'claude-code', modelId: null, stage: null }),
+    stageTurnInput: input => routes.stageTurnInput(input as never),
+  }, { turnInput: input => {
+    const content = (input as { text: string }[]).map(item => item.text).join('\n');
+    stdin.write(`${JSON.stringify({ type: 'user', message: { content } })}\n`);
+  } });
+  t.after(() => fx.bridge.close());
+  t.after(() => { stdin.end(); });
+  fx.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'thread/start', params: { threadId, cwd: '/p', options: fx.options } }));
+  await fx.flush();
+  const providerThreadId = (fx.out.find(m => m.id === 1)?.result as { providerThreadId: string }).providerThreadId;
+  async function send(id: number, clientRequestId: string, input: unknown[]) {
+    const finished = waitTurn();
+    fx.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'turn/start', params: { threadId, providerThreadId, clientRequestId, input, options: fx.options } }));
+    await finished;
+  }
+  await send(2, 'original', original);
+  assert.equal(delivered.length, 0);
+  assert.deepEqual(store.get(threadId)?.refusedInput?.input, original);
+  health[UA_PRO] = ok;
+  await send(3, 'first-retry', retry);
+  assert.deepEqual(delivered.map(text => text.split('\n\n')[0]), [original[0]!.text]);
+  assert.equal(store.get(threadId)?.refusedInput, null);
+  await send(4, 'second-retry', retry);
+  assert.deepEqual(delivered.map(text => text.split('\n\n')[0]), [original[0]!.text, 'Please continue.']);
+  stdin.end();
+  await running;
+});
+
+test('0.4.17: повтор agent-only без ссылки BB и повторный отказ сохраняют исходный ввод с прежним сроком', async () => {
+  const { routes, store, setNow } = fixture();
+  const threadId = 'thr_1';
+  const input = [{ type: 'text', text: 'открой файл' }, { type: 'image', path: '/test/example.png' }];
+  const retry = [{ type: 'text', text: 'Please continue.', visibility: 'agent-only' }];
+  await routes.stageTurnInput({ threadId, requestId: 'original', input });
+  await routes.rememberRefusedInput(threadId);
+  const original = store.get(threadId)?.refusedInput;
+  setNow(NOW + 10_000);
+  assert.deepEqual(await routes.stageTurnInput({ threadId, requestId: 'retry-1', input: retry }), { requestId: 'original', input });
+  await routes.rememberRefusedInput(threadId);
+  assert.deepEqual(store.get(threadId)?.refusedInput, original);
+  assert.deepEqual(await routes.stageTurnInput({ threadId, requestId: 'retry-2', input: retry }), { requestId: 'original', input });
+  assert.equal(await routes.stageTurnInput({ threadId, requestId: 'retry-3', input: retry }), null);
+});
+
+test('0.4.17: ввод, уже отправленный CLI, и просроченный отказ не восстанавливаются', async () => {
+  const { routes, setNow } = fixture();
+  const threadId = 'thr_1';
+  const input = [{ type: 'text', text: 'исходный ввод' }];
+  await routes.stageTurnInput({ threadId, requestId: 'sent', input });
+  assert.equal(await routes.stageTurnInput({ threadId, requestId: 'retry', retryOfRequestId: 'sent', input }), null);
+  await routes.stageTurnInput({ threadId, requestId: 'refused', input });
+  await routes.rememberRefusedInput(threadId);
+  setNow(NOW + 60 * 60_000);
+  assert.equal(await routes.stageTurnInput({ threadId, requestId: 'late', retryOfRequestId: 'refused', input }), null);
 });
 
 test('события треда для сводки: страницами по 100 (предел BB), только нужные типы', async () => {

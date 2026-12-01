@@ -28,6 +28,7 @@ export interface RelayPorts {
   /** Запустить CLI ступени: строки stdout — в onLine. */
   start(route: Extract<RoutedTurn, { action: 'run' }>, args: string[], onLine: (line: string) => void): StageChild;
   routeTurn(): Promise<RoutedTurn>;
+  rememberRefusedInput?(): Promise<void>;
   /** Перед запуском CLI на ступени хода: посев сессии `adopt --native`. */
   prepareSession?(route: Extract<RoutedTurn, { action: 'run' }>): void | Promise<void>;
   /** Записал ли CLI файл сессии (для `--resume` на новой ступени). Нет порта — считается записанным. */
@@ -337,6 +338,7 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
     if (!sawUser && !isUser) { preamble.push(line); child.write(line); continue; }
     if (isUser && !turnActive && pendingRefusal) {
       // Первое сообщение: каскад уже ответил отказом с автоповтором (процесс CLI здесь — только для начала сессии).
+      if (pendingRefusal.kind !== 'answer') await ports.rememberRefusedInput?.();
       const lines = syntheticRefusal(pendingRefusal.kind, pendingRefusal.message, sessionId, ports.now());
       pendingRefusal = null;
       sawUser = true;
@@ -363,6 +365,9 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
           next = { action: 'refuse', retryable: true, message, notes: [{ kind: 'problem', message: message.slice(0, 300) }] };
         }
         await ports.feed(next.notes);
+        if (next.action === 'refuse' && next.retryAs !== 'answer') {
+          await ports.rememberRefusedInput?.();
+        }
         if (next.action === 'refuse' && next.retryAs) {
           // Штатный автоповтор: ответ мосту на это сообщение без запуска хода, сессия живёт.
           const lines = syntheticRefusal(next.retryAs, next.message, sessionId, ports.now());

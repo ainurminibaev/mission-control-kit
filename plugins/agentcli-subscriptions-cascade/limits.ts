@@ -310,7 +310,10 @@ export class LimitMonitor {
       this.pending.set(key, job);
     }
     const reading = await job;
-    this.store(stage, reading, Date.now());
+    // Источник не ответил в бюджете: последнее показание остаётся доступным до позднего ответа.
+    if (reading.kind !== 'unknown' || reading.reason !== 'timeout' || !this.current(stage)) {
+      this.store(stage, reading, Date.now());
+    }
     return this.current(stage);
   }
 

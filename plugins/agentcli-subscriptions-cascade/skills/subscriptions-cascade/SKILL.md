@@ -303,6 +303,9 @@ description: Configure, diagnose or use the «Каскад подписок» pl
    `BB_CASCADE_PROFILE` в окружении он работает так же.
    - `{"match":{profileId,label,model,effort,spawn}}` — запусти
      `bb thread spawn --parent-self <spawn…> --prompt …`, передав `spawn` дословно.
+     Для `pin:…` в аргументах есть `--machine <hostId ступени>`. Если родитель
+     в git worktree на другой машине, а ступень на опоре, `resolve` добавляет
+     `--new-environment worktree` для отдельной папки подтреда на опоре.
      `effort` — это effort родителя (его последний ход) или явный из просьбы
      (`high`, `xhigh`, `low`, «подумай как следует»). `model` — модель CLI, на
      которой пойдёт ход (по таблице моделей каскада), для справки.

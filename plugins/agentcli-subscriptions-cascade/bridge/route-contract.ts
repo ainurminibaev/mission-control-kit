@@ -69,6 +69,8 @@ export const routeTurnInputSchema = z.object({
   probe: z.boolean().default(false),
   /** Старт app-server Codex. Вложения копирует syncTurn перед настоящим ходом. */
   deferAttachments: z.boolean().optional(),
+  /** Ответ «Обновить лимиты и повторить» для этого же хода. */
+  refreshQuota: z.boolean().optional(),
   /** Папка, в которой мост запустил CLI. */
   cwd: z.string().min(1),
   /**
@@ -216,7 +218,7 @@ export const answerConfirmationInputSchema = z.object({
   stepId: z.string().min(1),
   turnKey: z.string().min(1).max(160).nullable().default(null),
   /** Ответ карточки; dismissed — закрыта без выбора (ход ждёт, ничего не запоминаем). */
-  action: z.enum(['go', 'skip', 'wait', 'cancel', 'dismissed']),
+  action: z.enum(['go', 'skip', 'wait', 'cancel', 'refresh', 'dismissed']),
   scope: z.enum(['turn', 'thread', 'forever']).nullable().default(null),
   /** Граница тредового согласия (из карточки). */
   threadUntil: z.number().nullable().default(null),
@@ -225,7 +227,7 @@ export type AnswerConfirmationInput = z.input<typeof answerConfirmationInputSche
 
 export const answerConfirmationOutputSchema = z.object({
   /** continue — снова routeTurn; refuse — ход не идёт (message, retryable). */
-  next: z.enum(['continue', 'refuse']),
+  next: z.enum(['continue', 'refresh', 'refuse']),
   message: z.string().default(''),
   retryable: z.boolean().default(false),
   /** 0.4.8: отказ в форме лимита/перегрузки — штатный автоповтор BB, а не ошибка (код 75). */
@@ -258,7 +260,9 @@ export const handoffBriefInputSchema = z.object({
   currentRequestId: z.string().nullable().default(null),
   /** Текст текущего ввода: «Please continue.» автоповтора — тогда в сводку идёт исходная просьба. */
   currentText: z.string().max(20_000).nullable().default(null),
+  replayedRequestId: z.string().nullable().optional(),
 });
+export type HandoffBriefInput = z.input<typeof handoffBriefInputSchema>;
 export const handoffBriefOutputSchema = z.object({
   /** Блок для начала хода; пусто — добавлять нечего. */
   text: z.string(),
@@ -331,7 +335,19 @@ export const routeTurnAsyncOutputSchema = z.union([routeTurnPendingSchema, route
 export const syncTurnOutputSchema = z.object({ ok: z.boolean(), message: z.string(), cwd: z.string().nullable(), notes: z.array(routeNoteSchema), retryAs: z.enum(['limit']).nullable().optional() });
 export const syncTurnAsyncOutputSchema = z.union([routeTurnPendingSchema, syncTurnOutputSchema]);
 
+const turnInputItems = z.array(z.record(z.string(), z.unknown()));
+export const stageTurnInputSchema = z.object({
+  threadId: z.string().min(1),
+  requestId: z.string().min(1),
+  retryOfRequestId: z.string().nullable().default(null),
+  input: turnInputItems,
+});
+export type StageTurnInput = z.input<typeof stageTurnInputSchema>;
+export const replayTurnInputSchema = z.object({ requestId: z.string(), input: turnInputItems });
+
 export const executorRpcContract = defineRpcContract({
+  stageTurnInput: { input: stageTurnInputSchema, output: replayTurnInputSchema.nullable() },
+  rememberRefusedInput: { input: z.object({ threadId: z.string().min(1) }), output: z.object({ ok: z.boolean() }) },
   routeTurn: { input: routeTurnInputSchema, output: routeTurnAsyncOutputSchema },
   /** Решение по билету `routeTurn` (ждёт до ~20 с): готово — решение, иначе снова pending. */
   routeTurnResult: { input: z.object({ ticket: z.string().min(1) }), output: routeTurnAsyncOutputSchema },

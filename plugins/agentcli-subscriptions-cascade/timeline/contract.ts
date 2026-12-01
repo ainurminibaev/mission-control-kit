@@ -198,6 +198,7 @@ export type ConfirmRequestInput = z.input<typeof confirmRequestSchema>;
 export const confirmAnswerSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('go'), scope: consentScopeSchema, ...proposal }),
   z.object({ action: z.literal('skip'), ...proposal }),
+  z.object({ action: z.literal('refresh'), ...proposal }),
   z.object({ action: z.literal('wait'), ...proposal }),
   z.object({ action: z.literal('cancel'), ...proposal }),
 ]);

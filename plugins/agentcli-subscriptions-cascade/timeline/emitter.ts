@@ -68,7 +68,7 @@ type Settled<R> =
 
 export type ConfirmationDecision =
   | { action: 'go'; scope: 'turn' | 'thread' | 'forever'; request: ConfirmRequest }
-  | { action: 'skip' | 'wait' | 'cancel'; request: ConfirmRequest }
+  | { action: 'skip' | 'wait' | 'cancel' | 'refresh'; request: ConfirmRequest }
   | Settled<ConfirmRequest>;
 
 export type DecisionResult = { action: DecisionActionId; request: DecisionRequest } | Settled<DecisionRequest>;

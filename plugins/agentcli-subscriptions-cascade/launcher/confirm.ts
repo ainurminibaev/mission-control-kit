@@ -14,13 +14,13 @@ import type { AnswerConfirmationOutput, ConfirmPrompt, RouteNote, RouteTurnOutpu
 /** Ответ моста на карточку. unavailable — карточку показать нельзя (нет моста или потока). */
 export type BridgeAnswer =
   | { action: 'go'; scope: 'turn' | 'thread' | 'forever' }
-  | { action: 'skip' | 'wait' | 'cancel' | 'dismissed' }
+  | { action: 'skip' | 'wait' | 'cancel' | 'refresh' | 'dismissed' }
   | { action: 'unavailable'; reason: string };
 
 export interface ConfirmPorts {
-  routeTurn(turnKey: string): Promise<RouteTurnOutput>;
+  routeTurn(turnKey: string, refreshQuota: boolean): Promise<RouteTurnOutput>;
   ask(prompt: ConfirmPrompt, turnKey: string): Promise<BridgeAnswer>;
-  answer(input: { stepId: string; turnKey: string; action: 'go' | 'skip' | 'wait' | 'cancel' | 'dismissed'; scope: 'turn' | 'thread' | 'forever' | null; threadUntil: number | null }): Promise<AnswerConfirmationOutput>;
+  answer(input: { stepId: string; turnKey: string; action: 'go' | 'skip' | 'wait' | 'cancel' | 'refresh' | 'dismissed'; scope: 'turn' | 'thread' | 'forever' | null; threadUntil: number | null }): Promise<AnswerConfirmationOutput>;
   feed(notes: readonly RouteNote[]): Promise<void>;
   log(line: string): void;
 }
@@ -29,8 +29,9 @@ export interface ConfirmPorts {
 export const MAX_CARDS_PER_TURN = 8;
 
 export async function resolveRoute(ports: ConfirmPorts, turnKey: string): Promise<RoutedTurn> {
+  let refreshQuota = false;
   for (let card = 0; card < MAX_CARDS_PER_TURN; card += 1) {
-    const route = await ports.routeTurn(turnKey);
+    const route = await ports.routeTurn(turnKey, refreshQuota);
     if (route.action !== 'confirm') return route;
     await ports.feed(route.notes);
     const prompt = route.prompt;
@@ -46,6 +47,7 @@ export async function resolveRoute(ports: ConfirmPorts, turnKey: string): Promis
       scope: answer.action === 'go' ? answer.scope : null, threadUntil: prompt.threadUntil,
     });
     if (out.next === 'refuse') return { action: 'refuse', retryable: out.retryable, ...(out.retryAs ? { retryAs: out.retryAs } : {}), message: out.message, notes: out.notes };
+    refreshQuota = out.next === 'refresh';
     await ports.feed(out.notes);
   }
   const message = 'Слишком много карточек подтверждения в одном ходе — ход не начат.';
@@ -56,6 +58,6 @@ export async function resolveRoute(ports: ConfirmPorts, turnKey: string): Promis
 export function parseBridgeAnswer(value: unknown): BridgeAnswer {
   const v = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
   if (v.action === 'go' && (v.scope === 'turn' || v.scope === 'thread' || v.scope === 'forever')) return { action: 'go', scope: v.scope };
-  if (v.action === 'skip' || v.action === 'wait' || v.action === 'cancel' || v.action === 'dismissed') return { action: v.action };
+  if (v.action === 'skip' || v.action === 'wait' || v.action === 'cancel' || v.action === 'refresh' || v.action === 'dismissed') return { action: v.action };
   return { action: 'unavailable', reason: typeof v.reason === 'string' ? v.reason.slice(0, 200) : 'ответ моста не разобран' };
 }
