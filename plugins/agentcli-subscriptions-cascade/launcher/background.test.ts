@@ -93,6 +93,34 @@ test('сообщение пользователя во время хода CLI �
   assert.equal(h.finished(), 2);
 });
 
+// 0.4.22: сообщение ждёт конца хода CLI, а ход CLI ждёт ответа моста на can_use_tool —
+// ответ моста должен дойти до CLI мимо ждущего сообщения (иначе взаимная блокировка до сторожа).
+test('пока сообщение ждёт хода CLI, ответ моста на запрос разрешения доходит до CLI', async () => {
+  const h = harness(40);
+  h.stdin.write('{"type":"user","message":{"content":"ход 1"}}\n');
+  await tick(10);
+  h.emit({ type: 'system', subtype: 'task_started', task_id: 'c1', is_backgrounded: true });
+  h.emit({ type: 'result', subtype: 'success', is_error: false });
+  await tick(10);
+  h.emit({ type: 'system', subtype: 'task_notification', task_id: 'c1', status: 'completed' });
+  h.emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_w', name: 'Write', input: {} }] } });
+  h.emit({ type: 'control_request', request_id: 'perm-w', request: { subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'toolu_w' } });
+  h.stdin.write('{"type":"user","message":{"content":"ход 2"}}\n');
+  h.stdin.write('{"type":"control_response","response":{"request_id":"perm-w","subtype":"success","response":{"behavior":"allow"}}}\n');
+  await tick(20);
+  assert.ok(h.received.some(l => l.includes('perm-w') && l.includes('allow')), 'разрешение дошло до CLI, хотя ход 2 ждёт');
+  assert.ok(!h.received.some(l => l.includes('ход 2')), 'ход 2 всё ещё ждёт конца хода CLI');
+  h.emit({ type: 'result', subtype: 'success', is_error: false });
+  await tick(20);
+  assert.ok(h.received.some(l => l.includes('ход 2')), 'после хода CLI — ход 2');
+  const order = h.received.filter(l => l.includes('perm-w') || l.includes('ход 2'));
+  assert.ok(order[0]!.includes('perm-w'), 'разрешение раньше хода 2');
+  h.emit({ type: 'result', subtype: 'success', is_error: false });
+  h.stdin.end();
+  await h.relay;
+  assert.equal(h.finished(), 2);
+});
+
 test('без фоновых задач CLI на чужой ступени отпускается как прежде', async () => {
   const h = harness(30);
   h.stdin.write('{"type":"user","message":{"content":"ход"}}\n');

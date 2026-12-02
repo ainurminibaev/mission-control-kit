@@ -332,8 +332,34 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
     return true;
   }
 
-  const input = createInterface({ input: ports.stdin, crlfDelay: Infinity });
-  for await (const line of input) {
+  // 0.4.22: строки моста читаются в очередь постоянно. Пока сообщение пользователя ждёт
+  // конца хода CLI по фоновой задаче, служебные строки (ответ на can_use_tool, interrupt)
+  // идут в CLI мимо очереди: ход CLI сам ждёт этого ответа. Раньше чтение stdin стояло —
+  // взаимная блокировка до сторожа хода (10 мин).
+  const reader = createInterface({ input: ports.stdin, crlfDelay: Infinity });
+  const queue: string[] = [];
+  let inputEnded = false;
+  let wakeReader: (() => void) | null = null;
+  let bypass = false;
+  const passThrough = (line: string) => {
+    if (childExit) { ports.log(`drop line for dead stage CLI: ${line.slice(0, 120)}`); return; }
+    child.write(line);
+  };
+  reader.on('line', line => {
+    if (bypass && parse(line)?.type !== 'user') { passThrough(line); return; }
+    queue.push(line);
+    wakeReader?.();
+  });
+  reader.on('close', () => { inputEnded = true; wakeReader?.(); });
+  async function* lines(): AsyncGenerator<string> {
+    for (;;) {
+      if (queue.length > 0) { yield queue.shift()!; continue; }
+      if (inputEnded) return;
+      await new Promise<void>(resolve => { wakeReader = resolve; });
+      wakeReader = null;
+    }
+  }
+  for await (const line of lines()) {
     const message = parse(line);
     const isUser = message?.type === 'user';
     if (!sawUser && !isUser) { preamble.push(line); child.write(line); continue; }
@@ -350,7 +376,15 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
       // CLI ещё ведёт свой ход по фоновой задаче: сообщение — после него, на той же ступени
       // (смена ступени посреди хода CLI оборвала бы его). Не дольше сторожа хода.
       ports.log('сообщение ждёт конца хода CLI по фоновой задаче');
-      await Promise.race([selfTurnWait, new Promise<void>(resolve => { const t = setTimeout(resolve, idleMs); (t as { unref?: () => void }).unref?.(); })]);
+      bypass = true;
+      // Служебные строки, пришедшие раньше, но стоящие в очереди за этим сообщением, — сразу в CLI.
+      for (let i = 0; i < queue.length;) {
+        if (parse(queue[i]!)?.type === 'user') { i += 1; continue; }
+        passThrough(queue.splice(i, 1)[0]!);
+      }
+      try {
+        await Promise.race([selfTurnWait, new Promise<void>(resolve => { const t = setTimeout(resolve, idleMs); (t as { unref?: () => void }).unref?.(); })]);
+      } finally { bypass = false; }
     }
     if (isUser && !turnActive) {
       clearRelease();
