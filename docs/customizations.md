@@ -4063,6 +4063,8 @@ proxy-manager 0.3.6: свой значок «Прокси».
   `sync/route-047.test.ts`, `profiles.test.ts`, `server.test.ts` и
   `bridge/route-jobs.test.ts`. Установка и проверка версии — шаг
   `subscriptions-cascade-0-4-7`, откат — тег `agentcli-subscriptions-cascade/v0.4.6`.
+  Ревью: все метки ввода (в середине текста, несколько, в сообщении с картинкой)
+  вырезаются и подтверждаются; `expandReceipt`, тест `launcher/input-receipt.test.ts`.
 
 Опирается на BB 0.50.1: плоский каталог моделей (резервный список ≤ 64), `threads.spawn({ pluginMetadata,
 environment: reuse })`, `threads.getPluginMetadata`, `providerThreadId` в событиях треда,

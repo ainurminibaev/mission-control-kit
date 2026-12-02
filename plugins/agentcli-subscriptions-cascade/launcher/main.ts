@@ -26,6 +26,7 @@ import { resolveRealExecutable, runLocal } from './local.ts';
 import { RemoteRunError, runRemote } from './remote.ts';
 import { lineSink, runSessionRelay, syntheticRefusal, type StageChild } from './session-relay.ts';
 import { httpTerminalApi } from './terminal-api.ts';
+import { expandReceipt } from './input-receipt.ts';
 
 export const LAUNCHER_ENV = {
   main: 'CASCADE_LAUNCHER_MAIN',
@@ -199,9 +200,12 @@ async function rememberRefusedInput(io: LauncherIo, threadId: string): Promise<v
 }
 
 /** Решение хода с карточками подтверждения (launcher/confirm.ts). */
-async function confirmTurnInput(io: LauncherIo, threadId: string, receipt: string): Promise<void> {
-  const confirm = () => callServer(io, 'confirmTurnInput', { threadId, receipt }, 3_000);
-  await confirm().catch(confirm).catch(error => logLine(io, `confirmTurnInput failed: ${String(error)}`));
+async function confirmTurnInput(io: LauncherIo, threadId: string, carrier: string): Promise<void> {
+  // 0.4.21: одна запись может подтверждать несколько квитанций (метки текущего ввода и блока).
+  for (const receipt of expandReceipt(carrier)) {
+    const confirm = () => callServer(io, 'confirmTurnInput', { threadId, receipt }, 3_000);
+    await confirm().catch(confirm).catch(error => logLine(io, `confirmTurnInput failed: ${String(error)}`));
+  }
 }
 
 function routeWithConfirm(io: LauncherIo, threadId: string, input: { provider: NativeProvider; requestedModel: string | null; probe: boolean; deferAttachments?: boolean }): Promise<RoutedTurn> {
