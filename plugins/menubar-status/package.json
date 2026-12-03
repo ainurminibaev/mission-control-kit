@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-menubar-status",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "type": "module",
   "engines": {
     "bb": ">=0.49",

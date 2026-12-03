@@ -318,6 +318,15 @@ def attention(data, rows, fresh=()):
     return items
 
 
+# Attention kinds that describe something still not done on this installation.
+UNDONE = {'needs-configuration', 'dependency', 'untested'}
+
+
+def needs_action(item):
+    """Listed in a report: new with this release or not done here yet; the rest are standing reminders."""
+    return bool(item.get('new')) or item.get('type') in UNDONE
+
+
 def summary(data, rows, hooks, fresh=()):
     left = [row['id'] for row in rows if row['state'] not in DONE]
     left += [f'{name}: {hook["hook"]}' for name, results in hooks.items() for hook in results if not hook['ok']]

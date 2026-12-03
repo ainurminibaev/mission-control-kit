@@ -634,7 +634,8 @@ def bundle_record(report):
     if configured:
         parts.append('configured: ' + ', '.join(configured))
     if report['attention']:
-        parts.append(f'attention: {len(report["attention"])} (personal sign-in, settings, other machines)')
+        todo = sum(1 for item in report['attention'] if bundle_module().needs_action(item))
+        parts.append(f'attention: {todo} new or not done; {len(report["attention"]) - todo} standing reminders unchanged')
     detail = '; '.join(parts)
     checks = {'bundle': {'components': {row['id']: {'state': row['state'], 'version': row.get('version')}
                                         for row in report['components']},
@@ -1278,6 +1279,59 @@ def command_require_plugin(args, root):
     return {'plugin': args.plugin, 'version': plugin['version'], 'enabled': plugin['enabled']}
 
 
+def waiting_steps_for(root, plugin_id):
+    """Ids of unreleased steps that act on this plugin (track B: it ships with a bb-config release)."""
+    found = []
+    for name, step in next_steps(root).items():
+        argv = [str(part) for key in ('applies', 'apply', 'verify') for part in step.get(key, [])]
+        if step.get('plugin') == plugin_id or step.get('component') == plugin_id or plugin_id in argv:
+            found.append(name)
+    return found
+
+
+def command_plugin_check(args, root):
+    """Track A: may this plugin's committed version be published as tag <id>/vX.Y.Z alone?
+
+    Yes when only the plugin code changed: its version is newer than every
+    published tag, the sources are committed and no waiting step acts on it.
+    BB then shows the update itself (Settings → Updates, `bb plugin outdated`).
+    """
+    plugin_id = args.plugin
+    directory = f'plugins/{plugin_id}'
+    package = root / directory / 'package.json'
+    if not STEP_ID.match(plugin_id) or not package.is_file():
+        raise UpdateError(f'{directory}/package.json is missing')
+    version = json.loads(package.read_text())['version']
+    problems = []
+    if not PLUGIN_VERSION.fullmatch(version):
+        problems.append(f'{directory}: version {version!r} is not X.Y.Z')
+    if git(root, 'status', '--porcelain', '--', directory):
+        problems.append(f'{directory} has uncommitted changes; a tag ships committed sources only')
+    committed = git(root, 'show', f'HEAD:{directory}/package.json', check=False)
+    if committed.returncode != 0 or json.loads(committed.stdout)['version'] != version:
+        problems.append(f'{directory}/package.json: commit the version {version}')
+    tags = [line.rsplit('/v', 1)[1] for line in git(root, 'tag', '-l', f'{plugin_id}/v*').splitlines()]
+    published = [tag for tag in tags if PLUGIN_VERSION.fullmatch(tag)]
+    newest = max(published, key=version_tuple) if published else None
+    if f'{version}' in published:
+        problems.append(f'{plugin_id}/v{version} already exists; bump the version')
+    elif newest and PLUGIN_VERSION.fullmatch(version) and version_tuple(version) < version_tuple(newest):
+        problems.append(f'{version} is older than the published {plugin_id}/v{newest}')
+    if newest and PLUGIN_VERSION.fullmatch(version) and version_tuple(version)[0] > version_tuple(newest)[0]:
+        problems.append(f'{version} is a new major: BB will not offer it inside the saved range; '
+                        'publish it with a bb-config release (track B) and a step that moves the range')
+    steps = waiting_steps_for(root, plugin_id)
+    if steps:
+        problems.append(f'waiting steps act on {plugin_id}: {", ".join(steps)}; this version ships with a '
+                        'bb-config release (track B), its tag is published by that release')
+    if problems:
+        raise UpdateError('\n'.join(problems))
+    tag = f'{plugin_id}/v{version}'
+    return {'plugin': plugin_id, 'version': version, 'previous': newest, 'tag': tag,
+            'publish': [f'git tag {tag} HEAD', f'git push origin {tag}'],
+            'note': 'The commit must be in main. No bb-config release, no step: BB offers the update itself.'}
+
+
 def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--installation', type=Path, help='existing bb-config checkout when bootstrapping a new runner')
@@ -1337,6 +1391,7 @@ def main(argv=None, root=ROOT):
     command.add_argument('--steps', help='comma-separated ids from docs/releases/next/ (default: all)')
     command = add('validate', command_validate)
     command.add_argument('release', nargs='?')
+    add('plugin-check', command_plugin_check).add_argument('plugin')
     command = add('require-plugin', command_require_plugin)
     command.add_argument('plugin')
     command.add_argument('--min')

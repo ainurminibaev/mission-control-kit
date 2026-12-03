@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-offline-quiet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Hides BB's offline warning for machines you chose to be quiet about",
   "engines": {

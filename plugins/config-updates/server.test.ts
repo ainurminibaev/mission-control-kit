@@ -284,3 +284,33 @@ test("findRoot: the configured checkout wins; a missing one falls back", async (
   assert.notEqual(findRoot(join(dir, "missing"), null), join(dir, "missing"));
 });
 
+
+test("a release with no steps for this installation: no card, no notice, no thread", async () => {
+  const { announcedTag } = await import("./releases.ts");
+  const s = setup({ installed: "v1.0.0" }); s.state.acceptable = true; await plugin(s.bb);
+  const status: UpdateStatus = await s.rpc("check");
+  assert.equal(status.installed, "v1.1.0"); assert.equal(status.installedAuto, true);
+  assert.deepEqual(status.pending, []); // the settings card shows no available release
+  assert.equal(announcedTag(status), undefined); // the notice (popup) is not shown
+  assert.equal(status.job, null);
+  assert.equal(s.state.spawned.length, 0); // no update thread
+  assert.equal(announcedTag({ error: null, pending: [{ tag: "v1.2.0" }] }), "v1.2.0");
+  assert.equal(announcedTag({ error: "offline", pending: [{ tag: "v1.2.0" }] }), undefined);
+  await s.harness.lifecycle.dispose();
+});
+
+test("the run report lists new and undone attention; standing reminders become one line", async () => {
+  const { summarize } = await import("./server.ts");
+  const { steadyLine } = await import("./releases.ts");
+  const answer = { steps: [], remaining: [], attention: [
+    { component: "config-updates", type: "setting", text: "checkout is a project", new: false },
+    { component: "bb-config", type: "machine", text: "codex defaults on every machine", new: false },
+    { component: "codex-realtime", type: "auth", text: "codex login", new: true },
+    { component: "telegram", type: "needs-configuration", text: "bot token", new: false },
+    { component: "x", type: "untested", text: "x 2.0 newer than 1.9", new: false }] };
+  const job = summarize("v1.5.0", 1, 0, answer, null);
+  assert.deepEqual(job.attention.map((item) => item.component), ["codex-realtime", "telegram", "x"]);
+  assert.equal(job.steady, 2);
+  assert.equal(steadyLine(2), "2 постоянных напоминаний без изменений.");
+  assert.equal(steadyLine(21), "21 постоянное напоминание без изменений.");
+});

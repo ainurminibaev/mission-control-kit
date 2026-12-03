@@ -49,7 +49,10 @@ const JobSchema = z.object({
   code: z.number().nullable(),
   steps: z.object({ applied: z.number(), existing: z.number(), other: z.number() }),
   installed: z.array(z.string()), updated: z.array(z.string()),
-  attention: z.array(AttentionSchema), remaining: z.number(), error: z.string().nullable(),
+  attention: z.array(AttentionSchema),
+  /** Standing reminders that did not change with this release: counted, not listed. */
+  steady: z.number().default(0),
+  remaining: z.number(), error: z.string().nullable(),
 });
 export type UpdateJob = z.infer<typeof JobSchema>;
 const ComponentSchema = z.object({ id: z.string(), name: z.string(), description: z.string(), link: z.string(),
@@ -141,10 +144,18 @@ export function scriptAnswer(error: unknown): { code: number; answer: unknown } 
   return { code: typeof failure.code === "number" ? failure.code : 1, answer: null };
 }
 
+/** Kinds of attention that describe something still not done on this installation. */
+const UNDONE = new Set(["needs-configuration", "dependency", "untested"]);
+
+/** Listed in the report: new with this release, or not done here yet. Everything else is a standing reminder. */
+export function needsAction(item: { type: string; new?: boolean }): boolean {
+  return item.new === true || UNDONE.has(item.type);
+}
+
 /** The job summary from the JSON of `updates.py apply`. */
 export function summarize(tag: string, startedAt: number, code: number, answer: unknown, error: string | null): UpdateJob {
   const result = (answer ?? {}) as { steps?: { status: string; how?: string; detail?: string; step: string }[];
-    attention?: { component: string; type: string; text: string }[]; remaining?: unknown[] };
+    attention?: { component: string; type: string; text: string; new?: boolean }[]; remaining?: unknown[] };
   const steps = result.steps ?? [];
   const bundle = steps.find((step) => step.step.endsWith("/bundle"))?.detail ?? "";
   const listed = (state: string) => (new RegExp(`(?:^|; )${state}: ([^;]+)`).exec(bundle)?.[1] ?? "").split(", ").filter(Boolean);
@@ -153,7 +164,8 @@ export function summarize(tag: string, startedAt: number, code: number, answer: 
     steps: { applied: steps.filter((s) => s.how === "applied").length, existing: steps.filter((s) => s.how === "existing").length,
       other: steps.filter((s) => s.status !== "verified").length },
     installed: listed("installed"), updated: listed("updated"),
-    attention: (result.attention ?? []).map(({ component, type, text }) => ({ component, type, text })),
+    attention: (result.attention ?? []).filter(needsAction).map(({ component, type, text }) => ({ component, type, text })),
+    steady: (result.attention ?? []).filter((item) => !needsAction(item)).length,
     remaining: result.remaining?.length ?? 0,
     error: error ?? (!answer ? "updates.py apply не вернул результат"
       : code !== 0 && !(result.remaining?.length) ? `updates.py apply завершился с кодом ${code}: подробности в .local/updates/button-run.last.json` : null),
@@ -390,7 +402,7 @@ export default async function configUpdates(bb: BbPluginApi) {
     const args = ["apply", target.tag, "--commit", status.commit, "--repository", status.repository, "--yes",
       ...(skip.length ? ["--skip", skip.join(",")] : [])];
     await publish({ ...status, job: { state: "running", tag: target.tag, startedAt, finishedAt: null, code: null,
-      steps: { applied: 0, existing: 0, other: 0 }, installed: [], updated: [], attention: [], remaining: 0, error: null } });
+      steps: { applied: 0, existing: 0, other: 0 }, installed: [], updated: [], attention: [], steady: 0, remaining: 0, error: null } });
     const file = resultFile();
     mkdirSync(dirname(file), { recursive: true });
     rmSync(file, { force: true });

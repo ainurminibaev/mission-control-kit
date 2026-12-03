@@ -97,18 +97,53 @@ def read(path, plugin_id):
     if not path.exists():
         return None
     record = json.loads(path.read_text(encoding='utf-8'))
-    if (record['id'] != plugin_id or record['target'] != target(record['version'])
+    if (record['id'] != plugin_id or record['target'] not in targets(record['version'])
             or not record['path'].startswith('path:')
             or record['phase'] not in {'applying', 'migrated', 'rolling-back', 'rolled-back'}):
         raise MigrationError('Unexpected migration journal contents')
     return record
 
 
+CARET = re.compile(r'\^(\d+)\.(\d+)\.(\d+)')
+TRACKING = re.compile(r'>=(\d+)\.(\d+)\.(\d+) <(\d+)\.0\.0')
+
+
+def tracking_range(version):
+    """Every compatible release up to the next major: `>=X.Y.Z <X+1.0.0`.
+
+    BB's caret on 0.x (`^0.2.0`) admits patches only, so a new 0.x minor would
+    wait for a manual range change; this range lets BB's own update take it.
+    """
+    match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', version.split('-')[0])
+    if not match:
+        raise MigrationError(f'Expected a stable plugin version, got {version!r}')
+    return f'>={match[1]}.{match[2]}.{match[3]} <{int(match[1]) + 1}.0.0'
+
+
+def range_bounds(version_range):
+    """(lowest, first excluded) versions of a caret or tracking range, or None."""
+    caret = CARET.fullmatch(version_range)
+    if caret:
+        major, minor, patch = (int(n) for n in caret.groups())
+        return (major, minor, patch), ((major + 1, 0, 0) if major else (0, minor + 1, 0))
+    tracking = TRACKING.fullmatch(version_range)
+    if tracking:
+        return tuple(int(n) for n in tracking.groups()[:3]), (int(tracking[4]), 0, 0)
+    return None
+
+
 def target(version):
     match = VERSION.fullmatch(version)
     if not match:
         raise MigrationError(f'Expected a stable plugin version, got {version!r}')
-    return f'{REPOSITORY}@^{match[1]}.{match[2]}.0'
+    return f'{REPOSITORY}@semver:{tracking_range(f"{match[1]}.{match[2]}.0")}'
+
+
+
+def targets(version):
+    """This version's target and the caret target journals written before tracking ranges hold."""
+    match = VERSION.fullmatch(version)
+    return {target(version), f'{REPOSITORY}@^{match[1]}.{match[2]}.0'} if match else set()
 
 
 def is_git(plugin_id, source, expected=None):
@@ -116,12 +151,16 @@ def is_git(plugin_id, source, expected=None):
         return False
     spec = bb('plugin', 'source', plugin_id)
     version_range = spec.get('range', '')
-    if not re.fullmatch(r'\^\d+\.\d+\.0', version_range):
+    if not range_bounds(version_range):
         return False
     prefix = f'{plugin_id}/'
-    if expected and expected != f'{REPOSITORY}@{version_range}':
+    # A journal written before tracking ranges expects the old caret; the range
+    # may have been widened since (plugin_ranges.py) and is still this migration.
+    if (expected and expected not in {f'{REPOSITORY}@{version_range}', f'{REPOSITORY}@semver:{version_range}'}
+            and not TRACKING.fullmatch(version_range)):
         return False
-    return (spec['requested'] in {f'{REPOSITORY}@{version_range}', f'{REPOSITORY}@semver:{prefix}:{version_range}'}
+    return (spec['requested'] in {f'{REPOSITORY}@{version_range}', f'{REPOSITORY}@semver:{version_range}',
+                                  f'{REPOSITORY}@semver:{prefix}:{version_range}'}
             and spec.get('tagPrefix') == prefix and spec.get('subdirectory') == f'plugins/{plugin_id}')
 
 
@@ -274,8 +313,8 @@ def wait_for_install():
 
 
 def newest_tag(plugin_id, version_range):
-    """Highest `<id>/vX.Y.Z` tag inside a caret range `^X.Y.0`, as BB would pick it."""
-    major, minor = (int(n) for n in re.fullmatch(r'\^(\d+)\.(\d+)\.0', version_range).groups())
+    """Highest `<id>/vX.Y.Z` tag inside a caret or tracking range, as BB would pick it."""
+    low, high = range_bounds(version_range)
     url = REPOSITORY.removeprefix('git:')
     out = subprocess.run(['git', 'ls-remote', '--tags', url, f'refs/tags/{plugin_id}/v*'],
                          capture_output=True, text=True, timeout=60)
@@ -287,7 +326,7 @@ def newest_tag(plugin_id, version_range):
         if not m:
             continue
         v = tuple(int(n) for n in m.groups())
-        ok = v[0] == major and (v[1] > minor or v[1] == minor) if major > 0 else (v[0] == 0 and v[1] == minor)
+        ok = low <= v < high
         if ok and (best is None or v > best):
             best = v
     if best is None:
@@ -402,7 +441,7 @@ def apply(plugin_id, journal, record, allow_remove):
     if new_record:
         save(journal, record)
         print(f'{plugin_id}: saved the original source and settings in {journal}', flush=True)
-    prebuild(plugin_id, record['target'].rsplit('@', 1)[1])
+    prebuild(plugin_id, record['target'].rsplit('@', 1)[1].removeprefix('semver:'))
     carry_save(plugin_id)
 
     try:

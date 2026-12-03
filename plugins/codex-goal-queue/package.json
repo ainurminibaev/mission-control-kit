@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-codex-goal-queue",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "type": "module",
   "engines": {

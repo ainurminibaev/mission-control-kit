@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract, UpdatePlan, UpdateStatus } from "./server";
+import { announcedTag, steadyLine } from "./releases";
 
 const REMIND_MS = 24 * 3_600_000;
 const SEEN_KEY = "config-updates:toast";
@@ -120,6 +121,7 @@ function Job({ status, start }: { status: UpdateStatus; start: () => void }) {
     {!done && <p className="text-xs">{job.error ?? `Осталось шагов: ${job.remaining}.`}</p>}
     {job.attention.length > 0 && <div className="text-xs"><p className="font-medium">Сделайте сами</p>
       <ul className="list-disc space-y-1 pl-4">{job.attention.map((item, index) => <li key={index}><b>{item.component}</b>: {item.text}</li>)}</ul></div>}
+    {(job.steady ?? 0) > 0 && <p className="text-xs text-muted-foreground">{steadyLine(job.steady)}</p>}
     {!done && <button type="button" className={button} onClick={start}>Разобраться с ИИ</button>}
   </div>;
 }
@@ -127,7 +129,7 @@ function Job({ status, start }: { status: UpdateStatus; start: () => void }) {
 /** Announces an available release at most once a day per version and browser. */
 function Notice() {
   const { status, start } = useUpdates();
-  const tag = status?.error ? undefined : status?.pending.at(-1)?.tag;
+  const tag = status ? announcedTag(status) : undefined;
   useEffect(() => {
     if (!tag) {
       toast.dismiss(NOTICE_ID);

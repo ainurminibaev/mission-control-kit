@@ -85,3 +85,15 @@ export function buildPrompt(args: {
     "В конце сообщи по компонентам и машинам: что уже было, что установлено или обновлено сейчас, что осталось и почему. Отдельно и явно перечисли пункты `attention`: личные входы (авторизация), настройки и действия на других машинах — сам их не выполняй без пользователя.",
   ].join("\n");
 }
+
+/** The release the notice announces: the newest one still to apply. None after a failed check or when
+ * every newer release was accepted without an agent (nothing to do here: no card, no notice, no thread). */
+export function announcedTag(status: { error: string | null; pending: { tag: string }[] }): string | undefined {
+  return status.error ? undefined : status.pending.at(-1)?.tag;
+}
+
+/** One line for the standing reminders that did not change with this release. */
+export function steadyLine(count: number): string {
+  const tail = count % 10 === 1 && count % 100 !== 11 ? "постоянное напоминание" : "постоянных напоминаний";
+  return `${count} ${tail} без изменений.`;
+}

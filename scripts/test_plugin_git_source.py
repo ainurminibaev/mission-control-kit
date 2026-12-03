@@ -24,7 +24,8 @@ class GitSourceTests(unittest.TestCase):
         (self.directory / 'package.json').write_text('{"version":"0.1.0"}', encoding='utf-8')
         self.path = f'path:{self.directory}'
         self.target = migration.target('0.1.0')
-        self.git = f'{migration.REPOSITORY}@semver:{self.plugin_id}/:^0.1.0'
+        self.range = '>=0.1.0 <1.0.0'
+        self.git = f'{migration.REPOSITORY}@semver:{self.plugin_id}/:>=0.1.0 <1.0.0'
         self.journal = root / 'migration.json'
         self.source = self.path
         self.version = '0.1.0'
@@ -69,7 +70,7 @@ class GitSourceTests(unittest.TestCase):
                      }] if self.source else []
             return {'plugins': rows}
         if command == 'source':
-            return {'requested': self.git, 'range': '^0.1.0', 'tagPrefix': f'{self.plugin_id}/',
+            return {'requested': self.git, 'range': self.range, 'tagPrefix': f'{self.plugin_id}/',
                     'subdirectory': f'plugins/{self.plugin_id}'}
         if command == 'config':
             if len(args) > 1:
@@ -126,6 +127,27 @@ class GitSourceTests(unittest.TestCase):
         self.assertTrue(all(command[0] in {'list', 'source', 'config'} and len(command) < 3
                             for command in self.commands))
         self.assertEqual(migration.check(self.plugin_id, self.journal), 0)
+
+    def test_caret_journal_still_verifies_after_the_range_is_widened(self):
+        # Migrated before tracking ranges: the journal holds the caret target and
+        # BB the caret range; plugin_ranges.py later widens the saved range.
+        self.apply(allow_remove=True)
+        record = self.record()
+        record['target'] = f'{migration.REPOSITORY}@^0.1.0'
+        migration.save(self.journal, record)
+        for version_range in ('^0.1.0', '>=0.1.2 <1.0.0'):
+            self.range = version_range
+            self.git = self.source = f'{migration.REPOSITORY}@semver:{self.plugin_id}/:{version_range}'
+            self.assertEqual(migration.check(self.plugin_id, self.journal), 0, version_range)
+
+    def test_tracking_range_and_bounds(self):
+        self.assertEqual(migration.tracking_range('0.4.23'), '>=0.4.23 <1.0.0')
+        self.assertEqual(migration.tracking_range('1.2.3'), '>=1.2.3 <2.0.0')
+        self.assertEqual(migration.range_bounds('^0.4.0'), ((0, 4, 0), (0, 5, 0)))
+        self.assertEqual(migration.range_bounds('^1.2.0'), ((1, 2, 0), (2, 0, 0)))
+        self.assertEqual(migration.range_bounds('>=0.4.1 <1.0.0'), ((0, 4, 1), (1, 0, 0)))
+        self.assertEqual(migration.range_bounds('^0.3.3'), ((0, 3, 3), (0, 4, 0)))
+        self.assertIsNone(migration.range_bounds('latest'))
 
     def test_retry_after_removal_uses_original_journal(self):
         with self.assertRaises(migration.SourceConflict):
@@ -201,7 +223,7 @@ class GitSourceTests(unittest.TestCase):
 
     def test_build_is_checked_before_removal(self):
         self.apply(allow_remove=True)
-        self.assertEqual(self.prebuilt, [(self.plugin_id, '^0.1.0')])
+        self.assertEqual(self.prebuilt, [(self.plugin_id, '>=0.1.0 <1.0.0')])
         build_at = next(i for i, c in enumerate(self.commands) if c[0] == 'remove')
         self.assertGreater(build_at, 0)
 

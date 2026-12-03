@@ -142,6 +142,38 @@ class UpdatesTests(unittest.TestCase):
         checkout = updates.release_tree(self.repo.root, second)
         self.assertEqual(self.repo.git(checkout, 'tag'), 'v1.1.0')
 
+    def test_plugin_check_allows_a_tag_alone_only_for_a_plugin_without_waiting_steps(self):
+        """Track A: only plugin code changed → tag <id>/vX.Y.Z, no bb-config release and no step."""
+        author = self.repo.author
+        plugin = author / 'plugins/demo'
+        plugin.mkdir(parents=True)
+
+        def version(value):
+            (plugin / 'package.json').write_text(json.dumps({'name': 'demo', 'version': value}))
+            (plugin / 'package-lock.json').write_text(json.dumps({'version': value}))
+
+        version('0.1.0')
+        self.repo.commit('demo 0.1.0')
+        self.repo.git(author, 'tag', 'demo/v0.1.0')
+        self.assertIn('already exists', self.call('plugin-check', 'demo', root=author)[1])
+        version('0.2.0')
+        self.assertIn('uncommitted changes', self.call('plugin-check', 'demo', root=author)[1])
+        self.repo.commit('demo 0.2.0')
+        code, answer = self.call('plugin-check', 'demo', root=author)
+        self.assertEqual(code, 0, answer)
+        self.assertEqual((answer['tag'], answer['previous']), ('demo/v0.2.0', '0.1.0'))
+        # A version that needs a step ships with a bb-config release (track B).
+        waiting = author / 'docs/releases/next'
+        waiting.mkdir(parents=True)
+        (waiting / 'demo-0-2-0.json').write_text(json.dumps(step('demo-0-2-0') | {'component': 'demo'}))
+        (waiting / 'demo-0-2-0.md').write_text('`demo-0-2-0`\n')
+        self.assertIn('waiting steps act on demo: demo-0-2-0', self.call('plugin-check', 'demo', root=author)[1])
+        for name in ('demo-0-2-0.json', 'demo-0-2-0.md'):
+            (waiting / name).unlink()
+        version('1.0.0')
+        self.repo.commit('demo 1.0.0')
+        self.assertIn('new major', self.call('plugin-check', 'demo', root=author)[1])
+
     def test_bundle_runs_first_so_older_steps_see_installed_components(self):
         """The v1.3.1 regression: a step for a missing plugin was recorded not-applicable."""
         applies = HAS + ['{root}/../../bundled']  # the component the old step needs

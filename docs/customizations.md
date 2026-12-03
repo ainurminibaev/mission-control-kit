@@ -3475,6 +3475,40 @@ Realtime 2.1 по подписке) и голос Codex Live `codexLiveVoice = "
   Работа с плагином из Git: правка → версия в `package.json` → коммит в main
   → тег `<id>/vX.Y.Z` → `bb plugin update <id>`.
   Тесты: `python3 -m unittest discover -s scripts -p test_plugin_git_source.py`.
+- **Две дорожки обновлений (03.12.2026, BB 0.50.x).** Дорожка A «Плагин»:
+  изменился только код собственного плагина из Git-тегов → версия, коммит в
+  main, `python3 scripts/updates.py plugin-check <id>` (версия новее тегов, не
+  новая мажорная, исходники закоммичены, ожидающих шагов для плагина нет) → тег
+  `<id>/vX.Y.Z`; обновление показывает и ставит BB, без выпуска набора и треда.
+  Дорожка B «Шаг» — выпуск набора, как раньше. Диапазон собственных плагинов —
+  `>=X.Y.Z <N+1.0.0` (`plugin_git_source.tracking_range`): каретка BB на 0.x
+  пропускала только патчи. Новые переводы на Git сразу ставят его
+  (`plugin_git_source.py`, старые журналы с `^` принимаются), сдвиг диапазона в
+  `plugin_git_update.py` — тоже. Старые установки переводит шаг `plugin-ranges`
+  (`scripts/plugin_ranges.py --applicable|--check|--apply`) штатным
+  `bb plugin update <id> --range '>=<версия> <1.0.0'`; BB меняет диапазон только
+  вместе с обновлением на более новый тег («admits no release newer … the range
+  was not changed»), поэтому выпуск дал служебный патч-тег без изменения кода
+  26 плагинам (пилот — subthread-autocollapse 0.1.2: диапазон сохранён,
+  нестандартное значение настройки пережило обновление). Плагин без более
+  нового тега ждёт своего следующего тега. Исключение — Каскад подписок: его
+  `package.json` ведёт другая задача, диапазон `^0.4.0` остаётся до его
+  следующего выпуска (`EXCEPTIONS` в `plugin_ranges.py`). Удаление и повторная
+  установка ради диапазона не применяются. Шаг `plugin-updates-experiment`
+  (`scripts/plugin_updates_experiment.py`) включает штатное уведомление BB —
+  эксперимент `pluginUpdates` (Settings → Updates, значок); BB без него —
+  сообщение, не ошибка. Своей проверки по расписанию нет. Config Updates 0.4.0:
+  в отчёте кнопки — только новые (`new`) и не сделанные здесь пункты `attention`
+  (`needs-configuration`, `dependency`, `untested`), остальное — строка «N
+  постоянных напоминаний без изменений» (`needsAction`, `steadyLine`; то же в
+  сводке `bundle` у `updates.py`); выпуск без дела для установки принимается без
+  агента — ни «Доступно», ни уведомления, ни треда (тест в `server.test.ts`).
+  Защита версии, которой нужен шаг: `engines` BB её не даёт (только версии BB и
+  SDK), поэтому — тег только с выпуском, терпимость плагина до шага, шаг по
+  фактическому состоянию, отказ `plugin-check` при ожидающем шаге. Тесты:
+  `test_plugin_ranges.py`, `test_plugin_updates_experiment.py`,
+  `test_plugin_git_source.py`, `test_plugin_git_update.py`, `test_updates.py`
+  (`plugin-check`), `npm test` в `plugins/config-updates`.
 
 ## Настройки звонка Voice Mode 0.2.8
 

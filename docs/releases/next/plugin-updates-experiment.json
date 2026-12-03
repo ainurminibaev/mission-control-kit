@@ -1,0 +1,19 @@
+{
+  "id": "plugin-updates-experiment",
+  "title": "Штатное уведомление BB об обновлениях плагинов (эксперимент pluginUpdates)",
+  "component": "bb-config",
+  "where": "server",
+  "kind": "command",
+  "apply": [
+    "{python}",
+    "scripts/plugin_updates_experiment.py",
+    "--apply"
+  ],
+  "verify": [
+    "{python}",
+    "scripts/plugin_updates_experiment.py",
+    "--check"
+  ],
+  "rerun": "Безопасно: включённый эксперимент только проверяется; BB без такого эксперимента — сообщение, не ошибка.",
+  "rollback": "bb settings experiment pluginUpdates false — уведомление и значок пропадут, обновления останутся в bb plugin outdated."
+}

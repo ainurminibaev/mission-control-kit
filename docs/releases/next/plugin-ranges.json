@@ -1,0 +1,24 @@
+{
+  "id": "plugin-ranges",
+  "title": "Собственные плагины из Git-тегов — диапазон >=X.Y.Z <1.0.0: новые миноры ставит штатное обновление BB",
+  "component": "bb-config",
+  "where": "server",
+  "kind": "command",
+  "applies": [
+    "{python}",
+    "scripts/plugin_ranges.py",
+    "--applicable"
+  ],
+  "apply": [
+    "{python}",
+    "scripts/plugin_ranges.py",
+    "--apply"
+  ],
+  "verify": [
+    "{python}",
+    "scripts/plugin_ranges.py",
+    "--check"
+  ],
+  "rerun": "Безопасно: переведённые плагины и плагины без более нового тега только проверяются; повтор доделывает остальное.",
+  "rollback": "Вернуть прежний диапазон одного плагина: bb plugin update <id> --range '^0.Y.0' при наличии более новой версии внутри него; иначе диапазон остаётся, на работу плагина он не влияет."
+}
