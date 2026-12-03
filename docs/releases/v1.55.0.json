@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.55.0",
+  "title": "Thread Description 0.1.2: бэкап и восстановление описаний",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "thread-description-0-1-2",
+      "title": "Thread Description 0.1.2 — бэкап и восстановление описаний: export и import",
+      "component": "thread-description",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "thread-description",
+        "0.1.2"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "thread-description",
+        "0.1.2"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "thread-description",
+        "0.1.2"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег thread-description/v0.1.1."
+    }
+  ]
+}
