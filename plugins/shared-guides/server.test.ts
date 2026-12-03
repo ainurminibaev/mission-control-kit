@@ -31,15 +31,17 @@ test("configured map: both blocks, short map block with name and place", async (
   const map = text.slice(text.indexOf("[infrastructure map]"));
   assert.ok(map.includes("«Карта» (на сервере: /x)"));
   assert.ok(map.includes("машины-и-доступы.md"));
+  assert.ok(map.includes("INFRASTRUCTURE.md"));
+  assert.ok(map.includes("map/README.md"));
   assert.ok(map.includes("навык infrastructure-map"));
   assert.ok(map.endsWith("[/infrastructure map]"));
-  assert.ok(map.length <= 420, `map block is ${map.length} chars`);
+  assert.ok(map.length <= 520, `map block is ${map.length} chars`);
 });
 
 test("setting change applies to the next thread; clearing removes the block", async () => {
   const h = await load({ mapProject: "", mapLocation: "" });
   h.update({ mapProject: "Карта", mapLocation: "" });
-  assert.ok(h.text()!.includes("проекте BB «Карта», файл"));
+  assert.ok(h.text()!.includes("проекте BB «Карта»: карта"));
   assert.ok(!h.text()!.includes("()"));
   h.update({ mapProject: "  ", mapLocation: "x" });
   assert.equal(h.text(), PROJECT_MEMORY);

@@ -5,6 +5,8 @@ import {
   AUTO_FIELDS, applyAuto, applyManual, describePull, diffManifests, emptyEntry, eventSummary, hydrate, otherCopies, pushHistory, renameCategory, needsDescription, search, syncEvent, unlock, verdict, worktreeLine, worktreeState, formatBytes, neighbourNote, isolationRule, landText,
   type AutoField, type CopyDiff, type Entry, type Link, type Manifest, type Patch, type PullResult, type Scan, type SourceView, type Status, type SyncEvent, type WorktreeView, type Isolation, type LandResult,
 } from './core';
+import { ASK_INFRA, INFRA_TEMPLATE, statusText } from './infra';
+import { build, publish, summaryText, MAP_FILES, type InfraBuild, type InfraDeps, type MapTarget, type PublishResult } from './infra-collect';
 
 const SYNC_RULE = 'Project Catalog — синхронизация папки. При первом сообщении треда плагин сам делает git fetch и подтягивает свежее, только если папка чистая, ветка просто отстала и в папке не работает другой тред; итог — ниже, если он успел. Инструмент project_sync (или `bb catalog pull`) повторяет это вручную, например после долгой работы. Если сказано о незакоммиченных правках, расхождении веток или неотправленных коммитах — не исправляй это сам без просьбы пользователя: учти в работе и коротко скажи пользователю.';
 
@@ -42,10 +44,32 @@ export default function projectCatalog(bb: BbPluginApi) {
       type: 'boolean', label: 'Удалять записи BB о worktree, папки которых нет', default: false,
       description: 'Выключено: такие записи только показываются в «Worktree». Отключённый диск тоже выглядит как «папки нет».',
     },
+    infraMapProject: {
+      type: 'project', label: 'Карта инфраструктуры: проект, куда писать карту', default: '',
+      description: 'Карта пишется в его основную копию, в подпапку ниже. Пусто — карта только собирается (bb catalog infrastructure), но никуда не пишется.',
+    },
+    infraMapDir: { type: 'string', label: 'Карта инфраструктуры: подпапка в проекте карты', default: 'map' },
+    infraManualFile: {
+      type: 'string', label: 'Карта инфраструктуры: ручной файл доступов между машинами (путь от корня проекта карты)', default: 'машины-и-доступы.md',
+      description: 'Сборщик ссылается на него и отмечает плагины на нескольких машинах, о которых в нём ничего нет. Пусто — без ручного файла.',
+    },
+    infraIntervalMinutes: { type: 'number', label: 'Карта инфраструктуры: пересобирать раз в N минут (0 — только по команде)', default: 60 },
+    infraAutoCommit: {
+      type: 'boolean', label: 'Карта инфраструктуры: коммитить изменения карты', default: false,
+      description: 'Только если проект карты — git-репозиторий; коммитятся только файлы карты, без push.',
+    },
+    infraAsk: {
+      type: 'boolean', label: 'Просить агента описать инфраструктуру проекта (INFRASTRUCTURE.md)', default: true,
+      description: 'Один раз на проект с кодом, где файла нет: строка в инструкциях первого треда.',
+    },
   });
   let autoPull = 'auto';
   let cleanupMissing = false;
-  const applySettings = (v: { autoPull: string; cleanupMissingWorktrees: boolean }) => { autoPull = v.autoPull; cleanupMissing = v.cleanupMissingWorktrees; };
+  let infraConf = { project: '', dir: 'map', manual: 'машины-и-доступы.md', interval: 60, autoCommit: false, ask: true };
+  const applySettings = (v: { autoPull: string; cleanupMissingWorktrees: boolean; infraMapProject: string; infraMapDir: string; infraManualFile: string; infraIntervalMinutes: number; infraAutoCommit: boolean; infraAsk: boolean }) => {
+    autoPull = v.autoPull; cleanupMissing = v.cleanupMissingWorktrees;
+    infraConf = { project: (v.infraMapProject ?? '').trim(), dir: (v.infraMapDir ?? '').trim() || 'map', manual: (v.infraManualFile ?? '').trim(), interval: Number(v.infraIntervalMinutes) || 0, autoCommit: Boolean(v.infraAutoCommit), ask: v.infraAsk !== false };
+  };
   void settings.get().then(applySettings).catch(() => undefined);
   settings.onChange(next => applySettings(next));
 
@@ -556,7 +580,9 @@ export default function projectCatalog(bb: BbPluginApi) {
   bb.agents.configure(ctx => {
     if (ctx.project.kind !== 'standard') return { tools: [], skills: [] };
     const started = startSync.get(ctx.thread.id)?.text;
-    const syncRule = started ? `${SYNC_RULE}\n\nИтог при старте треда:\n${started}` : SYNC_RULE;
+    const baseRule = started ? `${SYNC_RULE}\n\nИтог при старте треда:\n${started}` : SYNC_RULE;
+    const ask = infraAsk(ctx.project.id);
+    const syncRule = ask ? `${baseRule}\n\n${ask}` : baseRule;
     const reason = needsDescription(entries.get(ctx.project.id), docHashes.get(ctx.project.id) ?? null, Date.now());
     if (!reason) return { tools: ['project_sync', 'project_isolate', 'project_land'], skills: [], instructions: syncRule };
     const known = categories().slice(0, 14).map(([name]) => name).join(', ');
@@ -594,6 +620,111 @@ export default function projectCatalog(bb: BbPluginApi) {
       catch (error) { bb.log.warn(`Project Catalog: could not remove ${item.environmentId}: ${String(error)}`); }
     }
   });
+
+  // ---------- Infrastructure map: INFRASTRUCTURE.md of every project + BB itself ----------
+  // In-process SDK calls and one host call per machine; no `bb` processes.
+  type InfraMark = { state: string; code: boolean };
+  let infraMarks: Record<string, InfraMark> = {};
+  let infraAsked = new Set<string>();
+  let infraLast: { build: InfraBuild; published: PublishResult | null } | null = null;
+  let infraRunning: Promise<{ build: InfraBuild; published: PublishResult | null }> | null = null;
+  const infraReady = (async () => {
+    infraMarks = (await bb.storage.kv.get<Record<string, InfraMark>>('meta:infraMarks')) ?? {};
+    infraAsked = new Set((await bb.storage.kv.get<string[]>('meta:infraAsked')) ?? []);
+  })().catch(() => undefined);
+
+  const rows = <T,>(value: unknown, key: string) => (Array.isArray(value) ? value : ((value as Record<string, unknown> | null)?.[key] ?? [])) as T[];
+  async function mapTarget(): Promise<MapTarget | null> {
+    if (!infraConf.project) return null;
+    const project = await bb.sdk.projects.get({ projectId: infraConf.project });
+    const source = [...project.sources].filter(item => item.type === 'local_path' && item.hostId && item.path).sort((a, b) => Number(b.isDefault) - Number(a.isDefault))[0];
+    return source ? { hostId: source.hostId!, root: source.path!, dir: infraConf.dir, manualFile: infraConf.manual || null, autoCommit: infraConf.autoCommit } : null;
+  }
+  const infraDeps: InfraDeps = {
+    now: () => Date.now(),
+    async projects() {
+      return (await bb.sdk.projects.list()).filter(project => project.kind === 'standard').map(project => ({
+        id: project.id, name: project.name, remote: project.gitRemoteUrl ?? null,
+        sources: project.sources.filter(source => source.type === 'local_path' && source.hostId && source.path).map(source => ({ hostId: source.hostId!, path: source.path!, isDefault: source.isDefault })),
+      }));
+    },
+    async hosts() {
+      return (await bb.sdk.hosts.list()).map(item => {
+        const raw = item as unknown as { route?: { displayName?: string } | null; machineProviderId?: string | null };
+        return { id: item.id, name: item.name, connected: item.status === 'connected', relay: raw.route?.displayName ?? null, manual: raw.machineProviderId === 'manual' };
+      });
+    },
+    async readInfra(hostId, targets) { return (await host.call('infra', { targets }, { hostId, timeoutMs: 120_000 })).results; },
+    async agents(hostId) {
+      const list = await bb.sdk.providers.list({ hostId });
+      return rows<{ id: string; available?: boolean }>(list, 'providers').filter(item => item.available !== false).map(item => item.id).sort();
+    },
+    async plugins() {
+      return rows<Record<string, unknown>>(await bb.sdk.plugins.list(), 'plugins').map(item => ({
+        id: String(item.id), name: String(item.name ?? item.id), version: typeof item.version === 'string' ? item.version : null, enabled: item.enabled === true,
+        provenance: String(item.provenance ?? ''), source: String(item.sourceDisplay ?? item.source ?? ''), raw: typeof item.source === 'string' ? item.source : '', hasSettings: item.hasSettings === true,
+      }));
+    },
+    async pluginSettings(pluginId) {
+      const result = await bb.sdk.plugins.getSettings({ pluginId }) as unknown as { schema?: Record<string, { secret?: boolean }>; values?: Record<string, unknown> };
+      return { schema: result.schema ?? {}, values: result.values ?? {} };
+    },
+    async catalog() {
+      try {
+        const registry = await bb.sdk.plugins.callRpc({ pluginId: 'tool-catalog', method: 'registry', input: null, outputSchema: z.any() }) as { sources?: Record<string, unknown>[] };
+        if (!Array.isArray(registry?.sources)) return null;
+        return registry.sources.filter(item => item.kind !== 'bbplugin').map(item => ({
+          id: String(item.id ?? ''), project: String(item.project ?? '—'), host: String(item.host ?? '—'), file: String(item.file ?? '—'), status: String(item.status ?? '—'),
+          tools: Number(item.toolCount ?? 0) || 0,
+        }));
+      } catch { return null; }
+    },
+    async bundleMap() {
+      const self = rows<Record<string, unknown>>(await bb.sdk.plugins.list(), 'plugins').find(item => item.id === 'project-catalog');
+      const repo = /git · (https:\/\/github\.com\/[^\s]+?)(?:\.git)?(?:\s|$)/.exec(String(self?.sourceDisplay ?? ''))?.[1];
+      return repo ? `${repo}/blob/main/docs/map.md` : null;
+    },
+    mapTarget,
+    async mapRead(target, files) { return host.call('mapRead', { root: target.root, dir: target.dir, files, manualFile: target.manualFile }, { hostId: target.hostId, timeoutMs: 60_000 }); },
+    async mapWrite(target, files, message) { return host.call('mapWrite', { root: target.root, dir: target.dir, files, commit: target.autoCommit, message }, { hostId: target.hostId, timeoutMs: 120_000 }); },
+    warn: message => bb.log.warn(`Project Catalog: ${message}`),
+  };
+  async function runInfra(write: boolean) {
+    if (infraRunning) return infraRunning;
+    infraRunning = (async () => {
+      await infraReady;
+      const result = await build(infraDeps);
+      let published: PublishResult | null = null;
+      if (write) {
+        try { published = await publish(infraDeps, result); }
+        catch (error) { published = { written: [], committed: false, skipped: null, error: String(error instanceof Error ? error.message : error).slice(0, 200) }; }
+      }
+      // Machines that were offline keep their previous mark: «missing» is only learned from a real read.
+      const marks = { ...infraMarks };
+      for (const item of result.projects) if (item.state === 'ok' || item.state === 'missing' || item.state === 'no-folder') marks[item.id] = { state: item.state, code: item.code };
+      infraMarks = marks;
+      await bb.storage.kv.set('meta:infraMarks', marks);
+      await bb.storage.kv.set('meta:infraAt', result.at);
+      infraLast = { build: result, published };
+      return infraLast;
+    })().finally(() => { infraRunning = null; });
+    return infraRunning;
+  }
+  bb.background.schedule('infra', '*/10 * * * *', async () => {
+    if (infraConf.interval <= 0) return;
+    const last = (await bb.storage.kv.get<number>('meta:infraAt')) ?? 0;
+    if (Date.now() - last < infraConf.interval * 60_000 - 30_000) return;
+    const done = await runInfra(true);
+    if (done.published?.error) bb.log.warn(`Project Catalog: infrastructure map: ${done.published.error}`);
+  });
+  function infraAsk(projectId: string): string | null {
+    if (!infraConf.ask || infraAsked.has(projectId)) return null;
+    const mark = infraMarks[projectId];
+    if (!mark || mark.state !== 'missing' || !mark.code) return null;
+    infraAsked.add(projectId);
+    void bb.storage.kv.set('meta:infraAsked', [...infraAsked]).catch(() => undefined);
+    return ASK_INFRA;
+  }
 
   // ---------- CLI: compact text for agents, --json for scripts ----------
   const mark: Record<string, string> = { ok: '', info: '', unknown: '?', attention: '!', risk: '!!' };
@@ -833,6 +964,28 @@ export default function projectCatalog(bb: BbPluginApi) {
           const now = Date.now();
           return text([`Worktree: ${list.length}${total ? `, всего ${formatBytes(total)}` : ''}. BB удаляет копию через 5 минут после архивации последнего её треда.`,
             ...list.map(item => `${target ? '' : `[${names.get(item.projectId) ?? item.projectId}] `}${worktreeLine(item, now)}`)].join('\n'));
+        },
+      }),
+      infrastructure: cliCommand({
+        summary: 'Карта инфраструктуры: что где развёрнуто по INFRASTRUCTURE.md проектов и что знает BB; --refresh собирает и пишет карту сейчас',
+        options: {
+          refresh: { type: 'boolean', description: 'Собрать заново и записать карту (только при изменениях)' },
+          template: { type: 'boolean', description: 'Вывести шаблон INFRASTRUCTURE.md' },
+          json: jsonFlag,
+        },
+        async run(input) {
+          if (input.options.template) return text(INFRA_TEMPLATE);
+          const done = input.options.refresh || !infraLast ? await runInfra(true) : infraLast;
+          if (input.options.json) {
+            return json({
+              at: done.build.at, published: done.published,
+              projects: done.build.projects.map(item => ({ id: item.id, name: item.name, state: item.state, status: statusText(item, done.build.at), host: item.host, path: item.path, secret: item.parsed?.secret ?? false, deployed: item.parsed?.deployed ?? [] })),
+              machines: done.build.bb.hosts, plugins: done.build.bb.plugins.filter(plugin => plugin.enabled).map(plugin => ({ id: plugin.id, version: plugin.version, source: plugin.source, machines: plugin.machines })),
+              catalogSources: done.build.bb.catalog?.length ?? null,
+            });
+          }
+          const when = new Date(done.build.at).toISOString().slice(0, 16).replace('T', ' ');
+          return text(`Сборка ${when} UTC.\n${summaryText(done.build, done.published)}\nФайлы карты: ${Object.values(MAP_FILES).join(', ')}.`);
         },
       }),
       history: cliCommand({

@@ -66,6 +66,25 @@ export const hostContract = defineRpcContract({
     input: z.object({ path: z.string().min(1), apply: z.boolean() }),
     output: pullResultSchema,
   },
+  // Infrastructure map: reads only INFRASTRUCTURE.md and git dates of deploy-like files.
+  infra: {
+    input: z.object({ targets: z.array(z.object({ id: z.string(), path: z.string().min(1) })).max(100) }),
+    output: z.object({ results: z.array(z.object({
+      id: z.string(), exists: z.boolean(), folder: z.boolean(), text: z.string().nullable(), fileTime: z.number().nullable(),
+      deployChangedAt: z.number().nullable(), code: z.boolean(), error: z.string().nullable(),
+    })) }),
+    experimental_retryable: true,
+  },
+  mapRead: {
+    input: z.object({ root: z.string().min(1), dir: z.string().min(1), files: z.array(z.string().min(1)).max(10), manualFile: z.string().nullable() }),
+    output: z.object({ exists: z.boolean(), git: z.boolean(), manualText: z.string().nullable(), current: z.record(z.string(), z.string().nullable()) }),
+    experimental_retryable: true,
+  },
+  // Writes only the map's own files under root/dir; commits only them.
+  mapWrite: {
+    input: z.object({ root: z.string().min(1), dir: z.string().min(1), files: z.array(z.object({ name: z.string().min(1), content: z.string() })).max(10), commit: z.boolean(), message: z.string() }),
+    output: z.object({ written: z.array(z.string()), committed: z.boolean(), error: z.string().nullable() }),
+  },
 });
 
 const autoField = z.enum(AUTO_FIELDS);

@@ -16,7 +16,7 @@ export function infrastructureMap({ mapProject, mapLocation }: MapSettings): str
   if (!name) return null;
   const place = (mapLocation ?? "").trim();
   return `[infrastructure map]
-Машины, серверы и доступы описаны в проекте BB «${name}»${place ? ` (${place})` : ""}, файл машины-и-доступы.md. Ищешь доступ или не можешь попасть на сервер — сначала туда. Выдал, перевыпустил или отозвал доступ — запиши там же. Секретов там нет. Подробности — навык infrastructure-map.
+Машины, серверы и доступы — в проекте BB «${name}»${place ? ` (${place})` : ""}: карта map/README.md собирается сама из INFRASTRUCTURE.md проектов и того, что знает BB; машины-и-доступы.md — доступы между машинами BB. Ищешь доступ — сначала туда. Меняешь сервер, деплой, доступ или MCP проекта — правь его INFRASTRUCTURE.md; доступ между машинами BB — машины-и-доступы.md. Без секретов. Подробности — навык infrastructure-map.
 [/infrastructure map]`;
 }
 

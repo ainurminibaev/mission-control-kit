@@ -32,10 +32,10 @@ bb-config — единая точка входа во всю кастомиза�
 | `[browser relay]` | Custom instructions | Chrome пользователя только через `bb browser-relay` |
 | `[subthreads]` | Custom instructions | подтреды через каскад, модели, архивирование, ступени выбора инструмента |
 | `[project memory]` | `shared-guides` («Общие правила для агентов») | что помнить о проекте — в файлах проекта; навык `project-memory` |
-| `[infrastructure map]` | `shared-guides`, если задана настройка `mapProject` | где карта машин и доступов; навык `infrastructure-map` |
+| `[infrastructure map]` | `shared-guides`, если задана настройка `mapProject` | где собранная карта и ручной файл доступов, что править при смене сервера/деплоя/доступа/MCP; навык `infrastructure-map` |
 | Git Thread Provenance | `git-thread-provenance` (bb-config) | трейлер `BB-Thread:` в коммитах и PR |
 | Лимиты | `limit-guard` (bb-config) | работа у порога лимита подписки |
-| Project Catalog | `project-catalog` (bb-config) | синхронизация папки проекта при первом сообщении |
+| Project Catalog | `project-catalog` (bb-config) | синхронизация папки проекта при первом сообщении; один раз на проект с кодом без `INFRASTRUCTURE.md` — просьба составить его (`infraAsk`) |
 | Project Logo | `project-logo` (bb-config) | автоматический значок проекта |
 | Image Gen | `image-gen` (bb-config) | генерация картинок без новых тредов |
 | Local Transcribe | `local-transcribe` (свой репозиторий) | расшифровка записей на исполнителях |
@@ -71,5 +71,5 @@ bb-config — единая точка входа во всю кастомиза�
 | Каталог инструментов (`bb tools`, `tool_search`) | внешние инструменты (MCP) с любой машины BB | сканирует `.mcp.json`, `.codex/config.toml`, `.bb/tool-sources.json` проектов раз в 10 минут, списки инструментов — раз в 6 часов, вручную — `bb tools refresh`; проектный источник виден только своему проекту, пока его не открыли через share/grant |
 | Каталог проектов (`bb catalog`) | найти проект по смыслу, описание, копии на машинах | автоописание агентом, правка `bb catalog set` |
 | База знаний (`kb_search`, `kb_add`) | личные сохранённые материалы: рилсы, репозитории, гайды | `kb_add`, отдельный приватный репозиторий |
-| Карта инфраструктуры (навык `infrastructure-map`) | машины, серверы, кто куда ходит, учётки сервисов; без секретов | отдельный приватный проект; место — блок `[infrastructure map]` |
+| Карта инфраструктуры (навык `infrastructure-map`) | что где развёрнуто (prod/dev), откуда взято, кто куда ходит, машины и плагины BB; без секретов | собирается сама (`project-catalog`, `bb catalog infrastructure`) из `INFRASTRUCTURE.md` проектов в `map/` приватного проекта карты; вручную — только `машины-и-доступы.md` (доступы между машинами BB); место — блок `[infrastructure map]` |
 | Список агентов (`bb agent-roster`) | роли агентов и оркестраторов, их треды | `bb agent-roster add/update` по просьбе владельца |

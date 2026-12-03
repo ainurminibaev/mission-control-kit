@@ -158,3 +158,30 @@ landed or removed. Ignored files the main folder lacks (for example `.local/`)
 keep the copy: move or delete them first. Conflicts are reported and change nothing. A
 read-only task needs no copy. Settings: `bb plugin config project-catalog set
 autoPull auto|check|off`, `cleanupMissingWorktrees true|false`.
+
+## Infrastructure map
+
+Every project may have `INFRASTRUCTURE.md` in its root (format and rules —
+skill `infrastructure-map`). The plugin reads it from each project's main copy
+on a timer (setting, default 60 minutes; in-process, no `bb` processes) and
+writes the map into the project set in its settings: `map/README.md`,
+`map/bb.md` (machines, plugins with source, version and machines they run on,
+tool catalog sources, access gaps) and `map/projects.md` (summary: prod/dev
+where, source, description present/missing/stale; sections per project).
+Files are written only when content changed; a commit (only the map files, no
+push) happens when `infraAutoCommit` is on and the folder is a git repository.
+
+```bash
+bb catalog infrastructure              # last pass: counts, unread machines, write result
+bb catalog infrastructure --refresh    # collect now and write the map if it changed
+bb catalog infrastructure --json       # per project state and deployed rows; machines; plugins
+bb catalog infrastructure --template   # INFRASTRUCTURE.md template
+```
+
+Only `INFRASTRUCTURE.md` and BB lists are read; values of secret plugin
+settings are never read. Lines that look like keys, tokens or passwords are not
+copied and the project gets «возможный секрет в описании».
+
+A project with code but without `INFRASTRUCTURE.md` gets, once, a line in the
+instructions of a thread asking to compose it from what is already in the
+project (setting `infraAsk`). The plugin remembers it asked.
