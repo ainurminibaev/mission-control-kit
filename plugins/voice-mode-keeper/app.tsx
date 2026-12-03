@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { definePluginApp, useRpc, useRealtime } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract, KeeperStatus } from "./server";
@@ -14,12 +14,19 @@ function useStatus() {
 
 function Notice() {
   const status = useStatus();
+  // Show each warning once per message: the service republishes the same
+  // status every loop, and re-toasting it looked like a crash every 30 s.
+  const shown = useRef(new Map<string, string>());
   useEffect(() => {
-    if (status?.state === "attention") toast.warning(status.message, { id: "voice-mode-compatibility", duration: 15_000 });
-    else toast.dismiss("voice-mode-compatibility");
-    for (const kept of status?.kept ?? []) {
-      if (kept.state === "attention") toast.warning(kept.message, { id: `kept-${kept.plugin}`, duration: 15_000 });
-      else toast.dismiss(`kept-${kept.plugin}`);
+    const notices: [string, string, boolean][] = [
+      ["voice-mode-compatibility", status?.message ?? "", status?.state === "attention"],
+      ...(status?.kept ?? []).map((kept): [string, string, boolean] => [`kept-${kept.plugin}`, kept.message, kept.state === "attention"]),
+    ];
+    for (const [id, message, warn] of notices) {
+      if (!warn) { toast.dismiss(id); shown.current.delete(id); continue; }
+      if (shown.current.get(id) === message) continue;
+      shown.current.set(id, message);
+      toast.warning(message, { id, duration: 15_000 });
     }
   }, [status]);
   return null;

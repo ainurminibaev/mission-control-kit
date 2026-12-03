@@ -43,10 +43,10 @@ plugin. `npm ci` installs the pinned validation toolchain. No manual reapply
 is needed for compatible updates. Inspect `bb plugin rpc call
 voice-mode-keeper status --json` and the settings page for the current state.
 
-On a different server, configure the path to its official CLI once:
-`bb plugin config voice-mode-keeper set cliPath "$(command -v bb)"`.
-The current server's path is stored only in the private settings snapshot.
-This is needed because a BB service's PATH need not include the CLI. It is
+Keeper finds the bb CLI itself: the optional `cliPath` setting is used while
+the file exists; otherwise `BB_CLI`, then `bb` on the plugin process's PATH
+(BB puts its running version there). A saved path under `app-versions/<old>`
+goes stale after a BB update, so leave the setting empty. It is
 unrelated to the voice provider's authorization; no credentials are accessed.
 
 Keeper can retire a rule once the exact catalog release contains the complete

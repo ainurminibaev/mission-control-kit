@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { delimiter, dirname, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
@@ -109,10 +109,20 @@ async function runWorker(script: string, cliPath: string, serverUrl: string, sig
   });
 }
 
+// The bb CLI lives under a versioned app directory that BB removes after an
+// update, so a saved absolute path goes stale. The setting is only an override:
+// a missing file falls back to BB_CLI and then to `bb` on the host's PATH,
+// which BB points at the running version.
+export function resolveCli(configured: string, env: NodeJS.ProcessEnv = process.env): string {
+  const candidates = [configured.trim(), env.BB_CLI ?? "",
+    ...(env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, "bb"))];
+  return candidates.find((path) => path && existsSync(path)) ?? "";
+}
+
 export default async function keeper(bb: BbPluginApi) {
   const settings = bb.settings.define({
-    cliPath: { type: "string", label: "BB CLI executable", default: process.env.BB_CLI ?? "",
-      description: "Absolute path to the official bb CLI on this server; set during installation." },
+    cliPath: { type: "string", label: "BB CLI executable", default: "",
+      description: "Optional absolute path to the bb CLI. Empty or missing: the running BB's CLI is used." },
     forceRules: { type: "string", label: "Автоотключённые правила, которым разрешено работать", default: "",
       description: "ID через запятую, например tokenomics. Пока ID в этом списке, правило работает без автоотключения." },
     retirementNoticeThread: { type: "string", label: "Тред для уведомлений об автоотключении", default: "",
@@ -151,9 +161,10 @@ export default async function keeper(bb: BbPluginApi) {
             const jobs = await bb.sdk.plugins.experimental_updateJobs.list();
             const busy = jobs.some((job) => job.pluginId === "voice-mode" && (job.state === "queued" || job.state === "running"));
             if (!busy) {
-              const { cliPath, pythonPath } = await settings.get();
+              const { cliPath: configuredCli, pythonPath } = await settings.get();
               runtime.python = pythonPath.trim();
-              if (!cliPath || !existsSync(cliPath)) throw new Error("BB CLI executable unavailable");
+              const cliPath = resolveCli(configuredCli);
+              if (!cliPath) throw new Error("BB CLI executable unavailable");
               const signature = `${plugin.rootDir}|${plugin.version}|${plugin.app?.bundle?.hash ?? ""}|${policy}|${cliPath}`;
               if (signature !== observed) {
                 await publish(INITIAL);
@@ -198,10 +209,11 @@ export default async function keeper(bb: BbPluginApi) {
           const busy = jobs.some((job) => KEPT_PLUGINS.includes(job.pluginId) && (job.state === "queued" || job.state === "running"));
           const signature = plugins.filter((p) => KEPT_PLUGINS.includes(p.id))
             .map((p) => `${p.id}|${p.enabled}|${p.rootDir}|${p.version}|${p.app?.bundle?.hash ?? ""}`).join(";");
-          const { cliPath, pythonPath, forceRules, retirementNoticeThread } = await settings.get();
+          const { cliPath: configuredCli, pythonPath, forceRules, retirementNoticeThread } = await settings.get();
+          const cliPath = resolveCli(configuredCli);
           const options = JSON.stringify([forceRules, retirementNoticeThread]);
           runtime.python = pythonPath.trim();
-          if (!busy && cliPath && existsSync(cliPath)
+          if (!busy && cliPath
             && (signature !== keptObserved || options !== keptOptions || Date.now() - keptCheckedAt > KEPT_RECHECK_MS)) {
             const rows = await runPatchKeeper(cliPath, bb.server.loopbackBaseUrl, forceRules, retirementNoticeThread, signal);
             keptCheckedAt = Date.now();

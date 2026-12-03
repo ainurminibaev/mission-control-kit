@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-voice-mode-keeper",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "type": "module",
   "engines": {
     "bb": ">=0.49",
