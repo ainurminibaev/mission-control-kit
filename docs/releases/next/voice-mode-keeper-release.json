@@ -1,0 +1,22 @@
+{
+  "id": "voice-mode-keeper-release",
+  "title": "Plugin Keeper снова ставится из папки выпуска набора (из Git-тега он не видит свои исходники)",
+  "component": "voice-mode-keeper",
+  "where": "server",
+  "kind": "command",
+  "apply": [
+    "{python}",
+    "scripts/plugin_git_source.py",
+    "--to-release",
+    "--allow-remove",
+    "voice-mode-keeper"
+  ],
+  "verify": [
+    "{python}",
+    "scripts/plugin_git_source.py",
+    "--release-check",
+    "voice-mode-keeper"
+  ],
+  "rerun": "Безопасно: Keeper из папки выпуска или checkout только проверяется; прерванный перенос берёт настройки из своего журнала.",
+  "rollback": "Не нужен: так Keeper стоял до перевода на Git. Из Git-тега он не запускается (нет соседних исходников)."
+}

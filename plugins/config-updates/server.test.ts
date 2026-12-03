@@ -188,6 +188,8 @@ test("the schedule checks, and the prompt carries missed releases and a partial 
     local: { installed: null, run: null, partial: { release: "v1.1.0", remaining: [{ step: "v1.1.0/x", machine: "host_b" }] } } });
   assert.match(prompt, /v1\.0\.0, v1\.1\.0/); assert.match(prompt, /частичным/); assert.match(prompt, /не определена/);
   assert.match(prompt, /restore\.py/);
+  // Only new and undone attention is listed; standing reminders become one line.
+  assert.match(prompt, /new: true/); assert.match(prompt, /постоянных напоминаний без изменений/);
   await s.harness.lifecycle.dispose();
 });
 

@@ -28,6 +28,8 @@ from plugin_git_source import REPOSITORY, range_bounds, tracking_range
 # next release (another task owns their package.json).
 EXCEPTIONS = {
     'agentcli-subscriptions-cascade': 'Каскад подписок: диапазон перейдёт с его следующим выпуском',
+    # Works only from a release folder (plugin_git_source.RELEASE_ONLY): track B.
+    'voice-mode-keeper': 'Plugin Keeper ставится из папки выпуска набора (шаг voice-mode-keeper-release)',
 }
 NOTHING_NEWER = 'admits no release newer'
 

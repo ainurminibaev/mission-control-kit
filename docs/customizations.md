@@ -3509,6 +3509,17 @@ Realtime 2.1 по подписке) и голос Codex Live `codexLiveVoice = "
   `test_plugin_ranges.py`, `test_plugin_updates_experiment.py`,
   `test_plugin_git_source.py`, `test_plugin_git_update.py`, `test_updates.py`
   (`plugin-check`), `npm test` в `plugins/config-updates`.
+  Plugin Keeper (v1.64.1): служебный тег 0.2.14 упал при запуске — BB 0.50.x
+  при установке из Git-тега разворачивает только папку плагина (кэш 26.11 ещё
+  содержал всё дерево), а Keeper читает `plugins/voice-mode`, патчи
+  `plugins/*-compat` и `scripts/` рядом с собой. Keeper возвращён к установке из
+  папки выпуска (`plugin_git_source.py --to-release --allow-remove`, шаг
+  `voice-mode-keeper-release`; настройки и секреты переносятся), внесён в
+  `RELEASE_ONLY` (не переводится на Git) и в исключения `plugin_ranges.py`.
+  Тег `voice-mode-keeper/v0.2.14` оставлен: опубликованные теги не удаляются и
+  не перемещаются; Keeper из папки выпуска его не видит. Config Updates 0.4.1:
+  задание агенту тоже перечисляет только новые и невыполненные пункты
+  `attention`.
 
 ## Настройки звонка Voice Mode 0.2.8
 

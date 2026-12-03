@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move a running bb-config release plugin to its versioned Git source."""
+"""Move a running bb-config release plugin to its versioned Git source, or back (--to-release)."""
 import argparse
 import json
 import os
@@ -18,6 +18,12 @@ REPOSITORY = 'git:https://github.com/ainurminibaev/bb-config.git'
 PLUGIN_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 VERSION = re.compile(r'(\d+)\.(\d+)\.\d+')
 ACTIVE_JOB = {'queued', 'running', 'pending'}
+# Plugins that work only from a bb-config release folder or checkout: they read
+# sources next to their own folder (Plugin Keeper: plugins/voice-mode, the
+# plugins/*-compat patches, scripts/), and a Git install has only its own folder
+# (BB checks out just the plugin's subdirectory). They are never moved to Git;
+# --to-release brings one back.
+RELEASE_ONLY = {'voice-mode-keeper'}
 
 
 class MigrationError(RuntimeError):
@@ -405,6 +411,9 @@ def rollback(plugin_id, journal, record, allow_remove):
 
 
 def apply(plugin_id, journal, record, allow_remove):
+    if plugin_id in RELEASE_ONLY:
+        print(f'{plugin_id}: runs from a bb-config release folder; not moved to Git')
+        return
     row = plugin(plugin_id)
     if record and record['phase'] == 'rolling-back':
         rollback(plugin_id, journal, record, allow_remove)
@@ -464,6 +473,9 @@ def apply(plugin_id, journal, record, allow_remove):
 
 
 def check(plugin_id, journal, applicable=False):
+    if plugin_id in RELEASE_ONLY:
+        print(f'{plugin_id}: runs from a bb-config release folder; not moved to Git')
+        return 1 if applicable else 0
     row = plugin(plugin_id)
     record = read(journal, plugin_id)
     if not row:
@@ -486,9 +498,77 @@ def check(plugin_id, journal, applicable=False):
     return 0 if applicable else 1
 
 
+def build_release_plugin(directory):
+    """Install dependencies (with the dev toolchain the plugin may use) and build, as the bundle does."""
+    cli = os.environ.get('BB_CLI') or 'bb'
+    for argv in (['npm', '--prefix', str(directory), 'ci', '--include=dev', '--no-audit', '--no-fund'],
+                 [cli, 'plugin', 'build', str(directory)]):
+        out = subprocess.run(compat.argv(argv), capture_output=True, text=True, timeout=900)
+        if out.returncode != 0:
+            raise MigrationError(f'{" ".join(argv[:3])}: {(out.stderr or out.stdout).strip()[-300:]}')
+
+
+def from_release(plugin_id, row, directory):
+    """True when the plugin already runs from a bb-config release folder or checkout."""
+    if row['source'] == f'path:{directory}':
+        return True
+    try:
+        release_path(plugin_id, row)
+        return True
+    except NotApplicable:
+        return False
+
+
+def to_release(plugin_id, directory, journal, check_only=False, allow_remove=False):
+    """Bring a plugin installed from Git tags back to this release's folder, keeping its settings.
+
+    Returns 0 when it runs from a release folder (or checkout), 1 when the move is still needed.
+    The settings read before the removal are kept in the journal, so an interrupted run
+    returns them on the next try.
+    """
+    row = plugin(plugin_id)
+    if not row:
+        raise NotApplicable(f'{plugin_id}: not installed')
+    if from_release(plugin_id, row, directory):
+        print(f'{plugin_id}: runs from {row["source"]}, {row["version"]}, {row["status"]}')
+        if not check_only and journal.exists():
+            journal.unlink()
+        return 0
+    if not row['source'].startswith(f'{REPOSITORY}@'):
+        raise NotApplicable(f'{plugin_id}: installed from {row["source"]} (another source; kept)')
+    if check_only:
+        print(f'{plugin_id}: {row["source"]} → path:{directory} needed')
+        return 1
+    saved = json.loads(journal.read_text(encoding='utf-8')) if journal.exists() else None
+    expected = saved['settings'] if saved else settings(plugin_id)
+    if not saved:
+        save(journal, {'id': plugin_id, 'from': row['source'], 'version': row['version'], 'settings': expected})
+    build_release_plugin(directory)
+    carry_save(plugin_id)
+    install(plugin_id, f'path:{directory}', row['source'], allow_remove)
+    row = plugin(plugin_id)
+    verify_present(row)
+    if row['source'] != f'path:{directory}':
+        raise MigrationError(f'BB did not record the release folder: {row["source"]}')
+    restore_settings(plugin_id, expected)
+    carry_forget(plugin_id)
+    journal.unlink()
+    print(f'{plugin_id}: {row["source"]}, {plugin(plugin_id)["version"]}, running; settings verified')
+    return 0
+
+
 def run_one(action, plugin_id, allow_remove):
     journal = state_dir(ROOT) / 'plugin-git-source' / f'{plugin_id}.json'
     try:
+        if action in {'release-check', 'to-release'}:
+            back = journal.with_name(f'{plugin_id}.to-release.json')
+            back.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with back.with_suffix('.lock').open('a') as lock:
+                compat.lock(lock)
+                if action == 'to-release':
+                    wait_for_install()
+                return to_release(plugin_id, ROOT / 'plugins' / plugin_id, back,
+                                  check_only=action == 'release-check', allow_remove=allow_remove)
         if action in {'applicable', 'check'}:
             return check(plugin_id, journal, applicable=action == 'applicable')
         journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -508,6 +588,8 @@ def run_one(action, plugin_id, allow_remove):
         return 1 if action == 'applicable' else 4
     except NotApplicable as error:
         print(error, file=sys.stderr)
+        if action in {'release-check', 'to-release'}:
+            return 0  # not installed, or from a source the user chose: nothing to bring back
         return 1 if action == 'applicable' else 2
     except SourceConflict as error:
         print(f'{plugin_id}: {error}. Rerun with --allow-remove only if removal is authorized.', file=sys.stderr)
@@ -522,6 +604,8 @@ def run_one(action, plugin_id, allow_remove):
 def skipped(plugin_id):
     """A plugin this step leaves alone: not installed (excluded by the user) or
     installed from a source the user chose (not a bb-config release folder)."""
+    if plugin_id in RELEASE_ONLY:
+        return True
     row = plugin(plugin_id)
     if row is None:
         return read(state_dir(ROOT) / 'plugin-git-source' / f'{plugin_id}.json', plugin_id) is None
@@ -537,7 +621,7 @@ def skipped(plugin_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    for action in ('applicable', 'check', 'apply', 'rollback'):
+    for action in ('applicable', 'check', 'apply', 'rollback', 'release-check', 'to-release'):
         mode.add_argument(f'--{action}', dest='action', action='store_const', const=action)
     parser.add_argument('--allow-remove', action='store_true',
                         help='allow BB to remove a plugin if a direct source change is refused')
@@ -546,8 +630,8 @@ def main():
     for plugin_id in args.ids:
         if not PLUGIN_ID.fullmatch(plugin_id):
             parser.error(f'expected a BB plugin id, got {plugin_id!r}')
-    if len(args.ids) == 1:
-        return run_one(args.action, args.ids[0], args.allow_remove)
+    if len(args.ids) == 1 or args.action in {'release-check', 'to-release'}:
+        return max(run_one(args.action, plugin_id, args.allow_remove) for plugin_id in args.ids)
     # Several plugins: one at a time, in order; stop at the first failure so a
     # problem is looked at before the next plugin is removed.
     codes = []

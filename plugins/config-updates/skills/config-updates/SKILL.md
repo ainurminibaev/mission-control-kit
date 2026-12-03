@@ -22,7 +22,9 @@ description: Check for published releases of the BB customizations repository, s
   агента: ни «Доступно», ни уведомления, ни треда.
 - Наши плагины сохраняются в BB с диапазоном `>=X.Y.Z <N+1.0.0`
   (`scripts/plugin_ranges.py --check`). Исключение — Каскад подписок: старый
-  `^0.x` до его следующего выпуска.
+  `^0.x` до его следующего выпуска. Plugin Keeper ставится из папки выпуска
+  набора (не из Git-тега) и обновляется только выпусками; вернуть его из Git —
+  `python3 scripts/plugin_git_source.py --to-release --allow-remove voice-mode-keeper`.
 
 ## Команды
 

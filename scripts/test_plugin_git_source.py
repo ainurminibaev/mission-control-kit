@@ -140,6 +140,30 @@ class GitSourceTests(unittest.TestCase):
             self.git = self.source = f'{migration.REPOSITORY}@semver:{self.plugin_id}/:{version_range}'
             self.assertEqual(migration.check(self.plugin_id, self.journal), 0, version_range)
 
+    def test_to_release_brings_a_git_install_back_with_its_settings(self):
+        self.source, self.allow_replace = self.git, False
+        back = self.journal.with_name('back.json')
+        with patch.object(migration, 'build_release_plugin', lambda directory: self.commands.append(('build', directory))):
+            self.assertEqual(migration.to_release(self.plugin_id, self.directory, back, check_only=True), 1)
+            with self.assertRaises(migration.SourceConflict):
+                migration.to_release(self.plugin_id, self.directory, back)  # removal needs consent
+            self.assertEqual(self.source, self.git)
+            self.assertEqual(migration.to_release(self.plugin_id, self.directory, back, allow_remove=True), 0)
+        self.assertEqual((self.source, self.values), (self.path, self.initial))
+        self.assertIn(('remove', self.plugin_id), self.commands)
+        self.assertIn(('build', self.directory), self.commands)
+        self.assertFalse(back.exists())
+        self.assertEqual(migration.to_release(self.plugin_id, self.directory, back, check_only=True), 0)
+
+    def test_release_only_plugins_are_never_moved_to_git(self):
+        with patch.object(migration, 'RELEASE_ONLY', {self.plugin_id}):
+            self.assertEqual(migration.check(self.plugin_id, self.journal), 0)
+            self.assertEqual(migration.check(self.plugin_id, self.journal, applicable=True), 1)
+            self.apply(allow_remove=True)
+            self.assertTrue(migration.skipped(self.plugin_id))
+        self.assertEqual(self.source, self.path)
+        self.assertNotIn(('remove', self.plugin_id), self.commands)
+
     def test_tracking_range_and_bounds(self):
         self.assertEqual(migration.tracking_range('0.4.23'), '>=0.4.23 <1.0.0')
         self.assertEqual(migration.tracking_range('1.2.3'), '>=1.2.3 <2.0.0')
