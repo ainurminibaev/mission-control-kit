@@ -1303,6 +1303,10 @@ def command_plugin_check(args, root):
         raise UpdateError(f'{directory}/package.json is missing')
     version = json.loads(package.read_text())['version']
     problems = []
+    from plugin_git_source import RELEASE_ONLY
+    if plugin_id in RELEASE_ONLY:
+        problems.append(f'{plugin_id} installs from the bb-config release folder, not from a Git tag: '
+                        'publish it with a bb-config release (track B); the bundle step moves it')
     if not PLUGIN_VERSION.fullmatch(version):
         problems.append(f'{directory}: version {version!r} is not X.Y.Z')
     if git(root, 'status', '--porcelain', '--', directory):

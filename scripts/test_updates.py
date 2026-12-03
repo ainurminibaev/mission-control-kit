@@ -174,6 +174,15 @@ class UpdatesTests(unittest.TestCase):
         self.repo.commit('demo 1.0.0')
         self.assertIn('new major', self.call('plugin-check', 'demo', root=author)[1])
 
+    def test_plugin_check_refuses_a_release_only_plugin(self):
+        """Plugin Keeper needs its sibling sources: never a Git tag alone."""
+        author = self.repo.author
+        plugin = author / 'plugins/voice-mode-keeper'
+        plugin.mkdir(parents=True)
+        (plugin / 'package.json').write_text(json.dumps({'name': 'keeper', 'version': '0.2.15'}))
+        self.repo.commit('keeper 0.2.15')
+        self.assertIn('release folder', self.call('plugin-check', 'voice-mode-keeper', root=author)[1])
+
     def test_bundle_runs_first_so_older_steps_see_installed_components(self):
         """The v1.3.1 regression: a step for a missing plugin was recorded not-applicable."""
         applies = HAS + ['{root}/../../bundled']  # the component the old step needs
