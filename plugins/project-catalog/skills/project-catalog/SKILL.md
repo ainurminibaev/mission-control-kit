@@ -186,6 +186,28 @@ Only `INFRASTRUCTURE.md` and BB lists are read; values of secret plugin
 settings are never read. Lines that look like keys, tokens or passwords are not
 copied and the project gets «возможный секрет в описании».
 
+### Schedules, agent layer and roles in the map
+
+Each pass also reads (one host call per connected machine, read only):
+schedules — user crontab, `/etc/cron.d` and systemd timers not from system
+packages, own launchd agents on macOS (name, schedule, command without
+secret-looking arguments); the agent layer — `~/.claude/CLAUDE.md` and
+`~/.codex/AGENTS.md` (size, date, names of managed blocks, never content),
+global skills (names, link targets), Claude Code plugins and hooks, user-level
+MCP server names (no addresses or keys), `AGENTS.md`/`CLAUDE.md` in folders
+holding several projects (`/srv/projects`). From BB: enabled automations
+(automations plugin overview: name, schedule, project, agent or script, last
+run), plugin settings that look like intervals, agent roles (agent-roster
+`roster_list`, skipped when the plugin is absent). `map/bb.md` gets
+«Расписания и фоновые службы», «Инструкции и навыки агентов по машинам» and
+«Агенты»; `map/projects.md` gets «Расписания и агенты проектов» and the
+optional `INFRASTRUCTURE.md` section «Расписания» (what the project itself
+runs on its servers). Origins of skills and files: the manual file's section
+«Происхождение навыков и инструкций» (list items `` `name` — origin ``,
+optionally `` `Machine: path` ``), else a link target, else «руками». The
+roster lives only in agent-roster's storage, so its export is written to
+`private/agent-roster/roster.json` of the map project when it changes.
+
 ### Access audit
 
 `bb catalog infrastructure audit [--json] [--no-notify]` — and, with setting
@@ -204,7 +226,9 @@ fingerprints in the map's manual access file and writes `map/audit.md`
   them checked, none has it;
 - «Машина не на связи — не проверена»;
 - «Вернулся отозванный ключ» — a fingerprint from a section whose heading
-  says «Отозвано» is back on a machine.
+  says «Отозвано» is back on a machine;
+- «Новое расписание на машине» — a cron entry, timer or launchd agent that
+  was not there on the previous audit (the first audit only remembers them).
 
 Keys and hosts the map deliberately does not track go into a section
 «Не ведём в карте»: fingerprints, or comment/host patterns in backticks

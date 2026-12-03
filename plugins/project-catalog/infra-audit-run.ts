@@ -3,6 +3,7 @@
 // notify only when the findings appeared or changed.
 import { audit, notifyText, parseManual, renderAudit, signature, type AuditHost, type AuditResult, type SshFacts } from './infra-audit';
 import type { MapState, MapTarget } from './infra-collect';
+import { newSchedules, scheduleIds, type MachineLayer } from './infra-agents';
 
 export const AUDIT_FILE = 'audit.md';
 
@@ -21,6 +22,10 @@ export type AuditDeps = {
   notifyThread(): Promise<string | null>;
   send(threadId: string, text: string): Promise<void>;
   warn(message: string): void;
+  /** Schedules on a machine (machine layer); absent → schedules are not compared. */
+  machineLayer?(hostId: string): Promise<MachineLayer>;
+  lastSchedules?(): Promise<Record<string, string[]> | null>;
+  saveSchedules?(value: Record<string, string[]>): Promise<void>;
 };
 
 export type AuditRun = {
@@ -40,7 +45,11 @@ export async function runAudit(deps: AuditDeps, options: { notify: boolean }): P
     try { return { ...host, facts: await deps.sshFacts(host.id), error: null }; }
     catch (error) { return { ...host, facts: null, error: String(error instanceof Error ? error.message : error).slice(0, 120) }; }
   }));
-  const result = audit(checked, manual, deps.now());
+  // Schedules that appeared since the last pass; the first pass only remembers them.
+  const layers = deps.machineLayer ? await Promise.all(checked.map(async host => ({ id: host.id, name: host.name, layer: host.facts ? await deps.machineLayer!(host.id).catch(() => null) : null }))) : [];
+  const previousSchedules = deps.lastSchedules ? await deps.lastSchedules().catch(() => null) : null;
+  const extra = newSchedules(previousSchedules, layers).map(({ host, item }) => ({ kind: 'new-schedule' as const, host, what: `${item.kind} \`${item.name}\` — \`${item.schedule}\` → \`${item.command}\` (${item.where})` }));
+  const result = audit(checked, manual, deps.now(), extra);
   const content = renderAudit(result, target?.manualFile ?? null);
 
   const written: AuditRun['written'] = { path: null, committed: false, pushed: false, skipped: null, error: null };
@@ -72,6 +81,7 @@ export async function runAudit(deps: AuditDeps, options: { notify: boolean }): P
     }
     // A failed send is retried next time; everything else remembers the findings.
     if (notified !== 'failed') await deps.saveSignature(sig);
+    if (deps.saveSchedules && layers.length) await deps.saveSchedules(scheduleIds(layers, previousSchedules));
   }
   return { result, manual: Boolean(state?.manualText), written, notified };
 }
@@ -85,7 +95,7 @@ export function auditSummary(run: AuditRun): string {
   const { counts, findings, checked } = run.result;
   const lines = [
     `Сверка доступов: проверено машин ${checked.length}; ${findings.length ? `расхождений ${findings.length}` : 'расхождений нет'}.`,
-    `Нет в карте: ${counts['not-in-map']}; в карте, но на машине нет: ${counts.gone}; не проверено (не на связи): ${counts.unchecked}; вернулся отозванный: ${counts['revoked-back']}.`,
+    `Нет в карте: ${counts['not-in-map']}; в карте, но на машине нет: ${counts.gone}; не проверено (не на связи): ${counts.unchecked}; вернулся отозванный: ${counts['revoked-back']}; новых расписаний: ${counts['new-schedule']}.`,
   ];
   if (!run.manual) lines.push('Ручной файл доступов не прочитан — все ключи считаются «нет в карте».');
   const w = run.written;

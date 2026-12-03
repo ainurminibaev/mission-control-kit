@@ -56,7 +56,7 @@ test('headings: Russian and English synonyms, unknown headings are listed, date 
 
 test('the template parses into every standard section', () => {
   const parsed = parseInfra(INFRA_TEMPLATE);
-  assert.deepEqual(Object.keys(parsed.sections).sort(), ['access', 'deploy', 'deployed', 'memory', 'servers', 'tools', 'updated']);
+  assert.deepEqual(Object.keys(parsed.sections).sort(), ['access', 'deploy', 'deployed', 'memory', 'schedules', 'servers', 'tools', 'updated']);
   assert.equal(parsed.unknown.length, 0);
   assert.equal(readFileSync(new URL('../templates/INFRASTRUCTURE.md', import.meta.url), 'utf8'), INFRA_TEMPLATE);
 });

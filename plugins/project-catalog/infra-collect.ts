@@ -2,6 +2,10 @@
 // Everything BB-specific comes through `InfraDeps`, so the plugin service
 // (SDK) and the dry run (read-only `bb … --json`) share this code.
 import {
+  automationsFrom, intervalsFromSettings, renderAgentLayers, renderProjectExtras, renderRoles, renderSchedules, rolesFrom,
+  type AutomationInfo, type HostLayer, type InstructionFile, type MachineLayer, type PluginInterval, type RoleInfo, type SkillEntry,
+} from './infra-agents';
+import {
   INFRA_FILE, cleanRemote, excludingSettings, machinesFromSettings, parseInfra, renderBb, renderProjects, renderReadme,
   type BbInfo, type CatalogSource, type HostInfo, type PluginInfo, type ProjectInfra,
 } from './infra';
@@ -26,9 +30,68 @@ export type InfraDeps = {
   mapRead(target: MapTarget, files: string[]): Promise<MapState>;
   mapWrite(target: MapTarget, files: { name: string; content: string }[], message: string): Promise<{ written: string[]; committed: boolean; pushed?: boolean; error: string | null }>;
   warn(message: string): void;
+  /** Machine layer (schedules, agent files) of a connected machine; absent in old callers. */
+  machineLayer?(hostId: string, projectRoots: string[]): Promise<MachineLayer>;
+  /** Raw output of the automations plugin overview, or null when unavailable. */
+  automations?(): Promise<unknown | null>;
+  /** Raw output of agent-roster `roster_list`, or null when the plugin is absent. */
+  roster?(): Promise<unknown | null>;
 };
 
 export const MAP_FILES = { readme: 'README.md', bb: 'bb.md', projects: 'projects.md' } as const;
+/** Export of the agent roster (lives only in the plugin's storage), relative to the map project root. */
+export const ROSTER_EXPORT = { dir: 'private/agent-roster', name: 'roster.json' } as const;
+
+export type Layers = { hosts: HostLayer[]; byId: Map<string, MachineLayer | null>; automations: AutomationInfo[] | null; intervals: PluginInterval[]; roles: RoleInfo[] | null; rosterRaw: unknown | null };
+
+/** Folders that hold several projects of a machine (`/srv/projects`): where a shared AGENTS.md may live. */
+export function projectRoots(projects: RawProject[], hostId: string): string[] {
+  const counts = new Map<string, number>();
+  for (const project of projects) for (const source of project.sources) {
+    if (source.hostId !== hostId) continue;
+    const parent = source.path.replace(/\/+$/, '').replace(/\/[^/]+$/, '');
+    if (parent) counts.set(parent, (counts.get(parent) ?? 0) + 1);
+  }
+  return [...counts].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([path]) => path);
+}
+
+export async function gatherLayers(deps: InfraDeps, hosts: Omit<HostInfo, 'agents'>[], projects: RawProject[], intervals: PluginInterval[]): Promise<Layers> {
+  const byId = new Map<string, MachineLayer | null>();
+  const layers: HostLayer[] = !deps.machineLayer ? [] : await Promise.all(hosts.map(async host => {
+    if (!host.connected || !deps.machineLayer) return { name: host.name, connected: host.connected, layer: null, error: null };
+    try { const layer = await deps.machineLayer(host.id, projectRoots(projects, host.id)); byId.set(host.id, layer); return { name: host.name, connected: true, layer, error: null }; }
+    catch (error) { byId.set(host.id, null); return { name: host.name, connected: true, layer: null, error: String(error instanceof Error ? error.message : error).slice(0, 100) }; }
+  }));
+  const names = new Map(projects.map(project => [project.id, project.name]));
+  let automations: AutomationInfo[] | null = null;
+  try { const raw = deps.automations ? await deps.automations() : null; automations = raw ? automationsFrom(raw) : null; } catch { automations = null; }
+  let roles: RoleInfo[] | null = null; let rosterRaw: unknown | null = null;
+  try { rosterRaw = deps.roster ? await deps.roster() : null; roles = rosterRaw ? rolesFrom(rosterRaw, names) : null; } catch { roles = null; rosterRaw = null; }
+  return { hosts: layers, byId, automations, intervals, roles, rosterRaw };
+}
+
+/** Origins of skills and instruction files: from the manual file's section «Происхождение…», else by link target. */
+export function originResolver(manualText: string | null) {
+  const known = new Map<string, string>();
+  let inSection = false;
+  for (const line of (manualText ?? '').split(/\r?\n/)) {
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    if (heading) { inSection = /происхожд|откуда|источник/i.test(heading[1]); continue; }
+    if (!inSection) continue;
+    const item = /^\s*(?:[-*+]|\d+[.)])\s+`([^`]+)`\s*[—–:-]+\s*(.+)$/.exec(line);
+    if (item) known.set(item[1].trim(), item[2].trim());
+  }
+  const lookup = (...keys: string[]) => keys.map(key => known.get(key)).find(Boolean);
+  return {
+    skill(agent: 'claude' | 'codex', host: string, entry: SkillEntry): string {
+      return lookup(`${host}: ${agent}/${entry.name}`, `${agent}/${entry.name}`, entry.name)
+        ?? (entry.link ? `ссылка → \`${entry.link.replace(/^\/(root|home\/[^/]+|Users\/[^/]+)\//, '~/')}\`` : 'руками / источник не записан');
+    },
+    file(host: string, file: InstructionFile): string {
+      return lookup(`${host}: ${file.path}`, file.path) ?? (file.blocks.length ? 'блоки ставят плагины, остальное — руками' : 'руками / источник не записан');
+    },
+  };
+}
 
 export async function gatherProjects(deps: InfraDeps, hosts: Omit<HostInfo, 'agents'>[]): Promise<ProjectInfra[]> {
   const projects = await deps.projects();
@@ -74,7 +137,7 @@ export async function gatherProjects(deps: InfraDeps, hosts: Omit<HostInfo, 'age
   return [...items.values()];
 }
 
-export async function gatherBb(deps: InfraDeps, hosts: Omit<HostInfo, 'agents'>[]): Promise<BbInfo> {
+export async function gatherBb(deps: InfraDeps, hosts: Omit<HostInfo, 'agents'>[], intervals: PluginInterval[] = []): Promise<BbInfo> {
   const [rawPlugins, catalog, target, bundleMap] = await Promise.all([
     deps.plugins(),
     deps.catalog().catch(() => null),
@@ -93,6 +156,7 @@ export async function gatherBb(deps: InfraDeps, hosts: Omit<HostInfo, 'agents'>[
           plugin.secretSettings = [...secret].sort();
           const skipped = new Set([...secret, ...excludingSettings(settings.schema)]);
           plugin.machines = machinesFromSettings(settings.values ?? {}, skipped, hosts);
+          intervals.push(...intervalsFromSettings(raw.id, settings.schema, settings.values ?? {}));
         }
       } catch (error) { deps.warn(`settings of ${raw.id} unreadable: ${String(error)}`); }
     }
@@ -105,19 +169,29 @@ export async function gatherBb(deps: InfraDeps, hosts: Omit<HostInfo, 'agents'>[
   return { hosts: withAgents, plugins, catalog, manualFile: target?.manualFile ?? null, manualText, bundleMap };
 }
 
-export type InfraBuild = { at: number; projects: ProjectInfra[]; bb: BbInfo; files: Record<string, string> };
+export type InfraBuild = { at: number; projects: ProjectInfra[]; bb: BbInfo; layers: Layers | null; files: Record<string, string> };
 
 export async function build(deps: InfraDeps): Promise<InfraBuild> {
   const hosts = await deps.hosts();
-  const [projects, bb] = await Promise.all([gatherProjects(deps, hosts), gatherBb(deps, hosts)]);
+  const intervals: PluginInterval[] = [];
+  const raw = await deps.projects();
+  const projectsDeps: InfraDeps = { ...deps, projects: async () => raw };
+  const [projects, bb] = await Promise.all([gatherProjects(projectsDeps, hosts), gatherBb(deps, hosts, intervals)]);
+  const layers = deps.machineLayer || deps.automations || deps.roster ? await gatherLayers(deps, hosts, raw, intervals) : null;
   const at = deps.now();
   const described = projects.filter(item => item.state === 'ok').length;
+  const join = (base: string, extra: string[]) => extra.length ? `${base.trimEnd()}\n\n${extra.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n` : base;
+  const bbExtra = layers ? [
+    ...renderSchedules(layers.automations, layers.intervals, layers.hosts),
+    ...(deps.machineLayer ? renderAgentLayers(layers.hosts, originResolver(bb.manualText)) : []),
+    ...renderRoles(layers.roles),
+  ] : [];
   return {
-    at, projects, bb,
+    at, projects, bb, layers,
     files: {
       [MAP_FILES.readme]: renderReadme(at, { projects: projects.length, described }),
-      [MAP_FILES.bb]: renderBb(bb),
-      [MAP_FILES.projects]: renderProjects(projects, at),
+      [MAP_FILES.bb]: join(renderBb(bb), bbExtra),
+      [MAP_FILES.projects]: join(renderProjects(projects, at), layers ? renderProjectExtras(raw, layers.automations, layers.roles) : []),
     },
   };
 }
@@ -140,6 +214,19 @@ export async function publish(deps: InfraDeps, result: InfraBuild): Promise<Publ
   const commit = target.autoCommit && state.git;
   const done = await deps.mapWrite({ ...target, autoCommit: commit, autoPush: commit && Boolean(target.autoPush) }, files, `Карта инфраструктуры: сборка (описано проектов ${counts})`);
   return { written: done.written, committed: done.committed, pushed: done.pushed ?? false, skipped: null, error: done.error };
+}
+
+/** Roster export next to the map (only the plugin's storage holds it); written only when it changed. */
+export async function publishRoster(deps: InfraDeps, result: InfraBuild): Promise<{ written: boolean; error: string | null }> {
+  const raw = result.layers?.rosterRaw;
+  const roles = (raw as { roles?: unknown[] } | null)?.roles;
+  if (!Array.isArray(roles)) return { written: false, error: null };
+  const target = await deps.mapTarget();
+  if (!target) return { written: false, error: null };
+  const content = `${JSON.stringify({ source: 'agent-roster roster_list', roles }, null, 2)}\n`;
+  const commit = target.autoCommit;
+  const done = await deps.mapWrite({ ...target, dir: ROSTER_EXPORT.dir, autoCommit: commit, autoPush: commit && Boolean(target.autoPush) }, [{ name: ROSTER_EXPORT.name, content }], 'Выгрузка списка агентов (agent-roster)');
+  return { written: done.written.length > 0, error: done.error };
 }
 
 /** Text answer of `bb catalog infrastructure`. */

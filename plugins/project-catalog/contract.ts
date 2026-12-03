@@ -95,6 +95,12 @@ export const hostContract = defineRpcContract({
     }),
     experimental_retryable: true,
   },
+  // Machine layer of the map: schedules and agent instructions/skills. Names, sizes and dates only.
+  machineLayer: {
+    input: z.object({ projectRoots: z.array(z.string().min(1)).max(10) }),
+    output: z.any(),
+    experimental_retryable: true,
+  },
 });
 
 const autoField = z.enum(AUTO_FIELDS);

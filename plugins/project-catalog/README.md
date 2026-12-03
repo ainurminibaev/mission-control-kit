@@ -16,7 +16,7 @@ machine, agent and the tab read the same cards.
   project's `INFRASTRUCTURE.md` and what BB knows (machines, plugins, tool
   catalog) and writes `map/README.md`, `map/bb.md`, `map/projects.md` into the
   project chosen in settings, only when they change; optional commit of those
-  files only and optional push. `bb catalog infrastructure [--refresh] [--json] [--template]`. **Access audit** (`infraAuditDays`, off by default; `bb catalog infrastructure audit`): SSH key fingerprints on connected machines (`*.pub`, `authorized_keys`, `~/.ssh/config` hosts; never private keys) against the map's manual access file → `map/audit.md`; notifies a thread only when differences change. A
+  files only and optional push. `bb catalog infrastructure [--refresh] [--json] [--template]`. **Schedules and agent layer**: BB automations, plugin intervals, cron/systemd/launchd on machines; agent instruction files, global skills, Claude Code plugins/hooks, user MCP names, agent roles → sections of `map/bb.md` and `map/projects.md` (names, sizes, dates — no contents). **Access audit** (`infraAuditDays`, off by default; `bb catalog infrastructure audit`): SSH key fingerprints on connected machines (`*.pub`, `authorized_keys`, `~/.ssh/config` hosts; never private keys) against the map's manual access file → `map/audit.md`; notifies a thread only when differences change. A
   project with code but no description is asked once to write one.
 - **Tab.** Search (a Russian spelling finds a Latin name), category chips,
   filters by machine and state, cards grouped by category, and a card page with

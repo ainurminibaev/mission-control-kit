@@ -6,7 +6,8 @@ import {
   type AutoField, type CopyDiff, type Entry, type Link, type Manifest, type Patch, type PullResult, type Scan, type SourceView, type Status, type SyncEvent, type WorktreeView, type Isolation, type LandResult,
 } from './core';
 import { ASK_INFRA, INFRA_TEMPLATE, cleanRemote, statusText } from './infra';
-import { build, publish, summaryText, MAP_FILES, type InfraBuild, type InfraDeps, type MapTarget, type PublishResult } from './infra-collect';
+import type { MachineLayer } from './infra-agents';
+import { build, publish, publishRoster, summaryText, MAP_FILES, type InfraBuild, type InfraDeps, type MapTarget, type PublishResult } from './infra-collect';
 import { AUDIT_FILE, auditSummary, runAudit, type AuditDeps, type AuditRun } from './infra-audit-run';
 
 const SYNC_RULE = 'Project Catalog — синхронизация папки. При первом сообщении треда плагин сам делает git fetch и подтягивает свежее, только если папка чистая, ветка просто отстала и в папке не работает другой тред; итог — ниже, если он успел. Инструмент project_sync (или `bb catalog pull`) повторяет это вручную, например после долгой работы. Если сказано о незакоммиченных правках, расхождении веток или неотправленных коммитах — не исправляй это сам без просьбы пользователя: учти в работе и коротко скажи пользователю.';
@@ -701,6 +702,13 @@ export default function projectCatalog(bb: BbPluginApi) {
     async mapRead(target, files) { return host.call('mapRead', { root: target.root, dir: target.dir, files, manualFile: target.manualFile }, { hostId: target.hostId, timeoutMs: 60_000 }); },
     async mapWrite(target, files, message) { return host.call('mapWrite', { root: target.root, dir: target.dir, files, commit: target.autoCommit, push: Boolean(target.autoPush), message }, { hostId: target.hostId, timeoutMs: 120_000 }); },
     warn: message => bb.log.warn(`Project Catalog: ${message}`),
+    async machineLayer(hostId, projectRoots) { return host.call('machineLayer', { projectRoots }, { hostId, timeoutMs: 60_000 }) as Promise<MachineLayer>; },
+    async automations() {
+      try { return await bb.sdk.plugins.callRpc({ pluginId: 'automations', method: 'automations_overview', input: null, outputSchema: z.any() }); } catch { return null; }
+    },
+    async roster() {
+      try { return await bb.sdk.plugins.callRpc({ pluginId: 'agent-roster', method: 'roster_list', input: null, outputSchema: z.any() }); } catch { return null; }
+    },
   };
   async function runInfra(write: boolean) {
     if (infraRunning) return infraRunning;
@@ -711,6 +719,8 @@ export default function projectCatalog(bb: BbPluginApi) {
       if (write) {
         try { published = await publish(infraDeps, result); }
         catch (error) { published = { written: [], committed: false, skipped: null, error: String(error instanceof Error ? error.message : error).slice(0, 200) }; }
+        try { const roster = await publishRoster(infraDeps, result); if (roster.error) bb.log.warn(`Project Catalog: roster export: ${roster.error}`); }
+        catch (error) { bb.log.warn(`Project Catalog: roster export: ${String(error)}`); }
       }
       // Machines that were offline keep their previous mark: «missing» is only learned from a real read.
       const marks = { ...infraMarks };
@@ -745,6 +755,9 @@ export default function projectCatalog(bb: BbPluginApi) {
     saveSignature: async value => { await bb.storage.kv.set('meta:auditSignature', value); },
     notifyThread: async () => infraConf.auditThread || null,
     async send(threadId, message) { await bb.sdk.threads.send({ threadId, mode: 'auto', input: [{ type: 'text', text: message, mentions: [] }] }); },
+    machineLayer: async hostId => infraDeps.machineLayer!(hostId, []),
+    lastSchedules: async () => (await bb.storage.kv.get<Record<string, string[]>>('meta:auditSchedules')) ?? null,
+    saveSchedules: async value => { await bb.storage.kv.set('meta:auditSchedules', value); },
     warn: message => bb.log.warn(`Project Catalog: ${message}`),
   };
   let auditRunning: Promise<AuditRun> | null = null;

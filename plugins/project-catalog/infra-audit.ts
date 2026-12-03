@@ -149,16 +149,18 @@ export type Finding =
   | { kind: 'not-in-map'; host: string; what: string; fp: string | null; where: string }
   | { kind: 'gone'; host: string; what: string; fp: string }
   | { kind: 'unchecked'; host: string; what: string }
-  | { kind: 'revoked-back'; host: string; what: string; fp: string; where: string };
+  | { kind: 'revoked-back'; host: string; what: string; fp: string; where: string }
+  | { kind: 'new-schedule'; host: string; what: string };
 export type AuditResult = { at: number; findings: Finding[]; checked: string[]; counts: Record<Finding['kind'], number> };
 
 export const FINDING_TITLES: Record<Finding['kind'], string> = {
   'revoked-back': 'Вернулся отозванный ключ',
   'not-in-map': 'На машине есть, в карте нет',
   gone: 'В карте есть, на машине уже нет',
+  'new-schedule': 'Новое расписание на машине (не было в прошлый раз)',
   unchecked: 'Машина не на связи — не проверена',
 };
-const ORDER: Finding['kind'][] = ['revoked-back', 'not-in-map', 'gone', 'unchecked'];
+const ORDER: Finding['kind'][] = ['revoked-back', 'not-in-map', 'gone', 'new-schedule', 'unchecked'];
 
 function describe(key: KeyFact): string {
   return key.kind === 'pub'
@@ -166,8 +168,8 @@ function describe(key: KeyFact): string {
     : `вход в \`${key.file}\`${key.comment ? ` — \`${key.comment}\`` : ' — без пометки'}${key.restricted ? ', с ограничениями' : ''}`;
 }
 
-export function audit(hosts: AuditHost[], manual: ManualAccess, at: number): AuditResult {
-  const findings: Finding[] = [];
+export function audit(hosts: AuditHost[], manual: ManualAccess, at: number, extra: Finding[] = []): AuditResult {
+  const findings: Finding[] = [...extra];
   const present = new Map<string, Set<string>>(); // fp → host ids where it was seen
   const checked: string[] = [];
   for (const host of hosts) {

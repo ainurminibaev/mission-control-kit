@@ -73,7 +73,7 @@ test('audit: new key, gone key, returned revoked key, offline machine', () => {
     { id: 'host_win', name: 'Windows', connected: false, error: null, facts: null },
   ];
   const result = audit(hosts, manual, Date.UTC(2026, 11, 3));
-  assert.deepEqual(result.counts, { 'revoked-back': 1, 'not-in-map': 2, gone: 1, unchecked: 1 });
+  assert.deepEqual(result.counts, { 'revoked-back': 1, 'not-in-map': 2, gone: 1, 'new-schedule': 0, unchecked: 1 });
   const byKind = (kind: string) => result.findings.filter(item => item.kind === kind);
   assert.match(byKind('not-in-map').map(item => item.what).join('\n'), /someone@else[\s\S]*client-x|client-x[\s\S]*someone@else/);
   assert.equal((byKind('gone')[0] as { fp: string }).fp, laptop.fp);

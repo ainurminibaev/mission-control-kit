@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-shared-guides",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "scripts": {
     "test": "node --experimental-strip-types --test *.test.ts"

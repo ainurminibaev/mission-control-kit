@@ -68,7 +68,7 @@ export function safeMapPath(root: string, dir: string, name?: string) {
   if (!isAbsolute(root)) throw new Error('путь проекта карты должен быть абсолютным');
   const rel = normalize(dir);
   if (isAbsolute(rel) || rel.startsWith('..') || rel.includes('/../')) throw new Error('папка карты должна быть внутри проекта');
-  if (name !== undefined && (name.includes('/') || name.includes('\\') || name.startsWith('.') || !name.endsWith('.md'))) throw new Error(`недопустимое имя файла карты: ${name}`);
+  if (name !== undefined && (name.includes('/') || name.includes('\\') || name.startsWith('.') || !/\.(md|json)$/.test(name))) throw new Error(`недопустимое имя файла карты: ${name}`);
   return name === undefined ? join(root, rel) : join(root, rel, name);
 }
 

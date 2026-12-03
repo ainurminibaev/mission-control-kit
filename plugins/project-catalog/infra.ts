@@ -2,9 +2,9 @@
 // Pure functions only (parse, secret filter, render), so tests and the dry run
 // use exactly the code the background service uses.
 
-export type SectionKey = 'deployed' | 'servers' | 'deploy' | 'access' | 'tools' | 'memory' | 'updated';
+export type SectionKey = 'deployed' | 'servers' | 'deploy' | 'access' | 'schedules' | 'tools' | 'memory' | 'updated';
 export const SECTION_TITLES: Record<SectionKey, string> = {
-  deployed: 'Развёрнуто', servers: 'Серверы и окружения', deploy: 'Деплой', access: 'Доступы',
+  deployed: 'Развёрнуто', servers: 'Серверы и окружения', deploy: 'Деплой', access: 'Доступы', schedules: 'Расписания',
   tools: 'Инструменты', memory: 'Память проекта', updated: 'Обновлено',
 };
 const SECTION_NAMES: Record<SectionKey, string[]> = {
@@ -12,6 +12,7 @@ const SECTION_NAMES: Record<SectionKey, string[]> = {
   servers: ['серверы и окружения', 'серверы', 'окружения', 'servers', 'environments', 'servers and environments'],
   deploy: ['деплой', 'выкатка', 'deploy', 'deployment'],
   access: ['доступы', 'доступ', 'access', 'accesses'],
+  schedules: ['расписания', 'расписание', 'по расписанию', 'schedules', 'schedule', 'cron', 'scheduled jobs'],
   tools: ['инструменты', 'tools', 'mcp', 'mcp и инструменты'],
   memory: ['память проекта', 'память', 'memory', 'project memory'],
   updated: ['обновлено', 'updated', 'last updated'],
@@ -42,6 +43,13 @@ export const INFRA_TEMPLATE = `# Инфраструктура: <проект>
 нет
 
 ## Доступы
+
+нет
+
+## Расписания
+
+Необязательно: что проект сам делает по расписанию на своих серверах (cron на
+проде, CI по расписанию, таймеры). Имя, расписание, где работает, что запускает.
 
 нет
 
@@ -257,8 +265,9 @@ export function renderProjects(list: ProjectInfra[], now: number): string {
     if (item.note) out.push(`Внимание: ${item.note}.`);
     if (parsed.unknown.length) out.push(`Другие разделы файла: ${parsed.unknown.join(', ')}`);
     out.push('');
-    for (const key of ['deployed', 'servers', 'deploy', 'access', 'tools', 'memory'] as SectionKey[]) {
+    for (const key of ['deployed', 'servers', 'deploy', 'access', 'schedules', 'tools', 'memory'] as SectionKey[]) {
       const body = parsed.sections[key];
+      if (body === undefined && key === 'schedules') continue; // optional section
       if (body === undefined) { out.push(`### ${SECTION_TITLES[key]}`, '', '_раздела нет в файле_', ''); continue; }
       out.push(`### ${SECTION_TITLES[key]}`, '', isEmptyBody(body) || !body ? 'нет' : demote(clip(body)), '');
     }
