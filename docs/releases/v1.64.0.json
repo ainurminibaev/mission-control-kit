@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.64.0",
+  "title": "Две дорожки обновлений: плагины — штатно через BB, выпуск набора — только для шагов",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "plugin-ranges",
+      "title": "Собственные плагины из Git-тегов — диапазон >=X.Y.Z <1.0.0: новые миноры ставит штатное обновление BB",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_ranges.py",
+        "--applicable"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_ranges.py",
+        "--apply"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_ranges.py",
+        "--check"
+      ],
+      "rerun": "Безопасно: переведённые плагины и плагины без более нового тега только проверяются; повтор доделывает остальное.",
+      "rollback": "Вернуть прежний диапазон одного плагина: bb plugin update <id> --range '^0.Y.0' при наличии более новой версии внутри него; иначе диапазон остаётся, на работу плагина он не влияет."
+    },
+    {
+      "id": "plugin-updates-experiment",
+      "title": "Штатное уведомление BB об обновлениях плагинов (эксперимент pluginUpdates)",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "command",
+      "apply": [
+        "{python}",
+        "scripts/plugin_updates_experiment.py",
+        "--apply"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_updates_experiment.py",
+        "--check"
+      ],
+      "rerun": "Безопасно: включённый эксперимент только проверяется; BB без такого эксперимента — сообщение, не ошибка.",
+      "rollback": "bb settings experiment pluginUpdates false — уведомление и значок пропадут, обновления останутся в bb plugin outdated."
+    }
+  ]
+}
