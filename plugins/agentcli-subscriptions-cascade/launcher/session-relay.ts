@@ -14,6 +14,7 @@ import { PassThrough } from 'node:stream';
 import type { LimitObservation, RouteNote, RoutedTurn } from '../bridge/route-contract.ts';
 import { appendToUserLine } from '../bridge/route-service.ts';
 import { claudeInputReceipt } from './input-receipt.ts';
+import { claudeGoalLine } from './claude-goal.ts';
 import { replaceModel, resumeOrStart } from './cli-args.ts';
 
 export interface StageChild {
@@ -437,7 +438,10 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
       // 0.4.1: ход на чужой машине — строка «где я выполняюсь» в конец сообщения хода.
       if (route.whereNote && !childExit) {
         const input = claudeInputReceipt(message, line);
-        child.write(appendToUserLine(input.line, route.whereNote), input.receipt);
+        const goal = claudeGoalLine(input.line);
+        if (goal.changed) ports.log('/goal с заданием длиннее одной строки или 4000 знаков — передан Claude текстом');
+        // Слеш-команда (`/goal <цель>`) остаётся командой: строка о машине в неё не дописывается.
+        child.write(goal.command ? goal.line : appendToUserLine(goal.line, route.whereNote), input.receipt);
         continue;
       }
     }
@@ -447,7 +451,9 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
       continue;
     }
     const input = isUser ? claudeInputReceipt(message, line) : { line };
-    child.write(input.line, input.receipt);
+    const goal = isUser ? claudeGoalLine(input.line) : { line: input.line, changed: false };
+    if (goal.changed) ports.log('/goal с заданием длиннее одной строки или 4000 знаков — передан Claude текстом');
+    child.write(goal.line, input.receipt);
   }
   clearIdle();
   clearRelease();
