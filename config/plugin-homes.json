@@ -26,7 +26,7 @@
   },
   "image-gen": {
     "home": "bb-config",
-    "note": "own plugin: picture generation for every agent; sources in plugins/image-gen, tags image-gen/vX.Y.Z"
+    "note": "own plugin: picture generation for every agent; sources in plugins/image-gen, tags image-gen/vX.Y.Z; the author's install moved from the old private repository to this one on 2026-12-03 (old repository archived)"
   },
   "knowledge-base": {
     "home": "project",

@@ -55,7 +55,7 @@ bb-config — единая точка входа во всю кастомиза�
 
 | Дом | Что это | Где код | Как ставится |
 |---|---|---|---|
-| Набор bb-config | свои плагины (`config-updates`, `shared-guides`, `project-catalog`, `limit-guard` и др.) | `plugins/<id>/`, теги `<id>/vX.Y.Z` | `scripts/updates.py apply` (шаг `bundle`), состав — [components.md](components.md) |
+| Набор bb-config | свои плагины (`config-updates`, `shared-guides`, `project-catalog`, `limit-guard`, `image-gen`, `thread-description` и др.; у автора стоят из Git-тегов bb-config) | `plugins/<id>/`, теги `<id>/vX.Y.Z` | `scripts/updates.py apply` (шаг `bundle`), состав — [components.md](components.md) |
 | Свои отдельные репозитории (дом — bb-config: манифест и снимок настроек здесь) | `local-transcribe`, `codex-delegation-watch`, `voice-mode` (форк), `kodaforge` (форк) — в наборе; `mac-computer-use`, `browser-relay` — только в манифесте | собственные репозитории (ссылки — `config/bundle.json`, `config/plugins.json`) | Git-источник BB, обновления — `bb plugin update`; восстановление — `restore.py` |
 | Проектные | `agent-roster`, `personal-assistant`, `knowledge-base`, `telegram-projects`, `codex-hook-trust`, `codex-project-trust` и др. | репозиторий своего проекта | команда `install` из `config/plugin-homes.json`; восстановление — их проект |
 | Из каталога BB | `handoff`, `inbox`, `tokenomics`, `codex-realtime` и личный выбор (`usage`, `limits`) | чужие репозитории | `bb plugin install …@bb-community`; правки поверх — Keeper (`plugins/voice-mode-keeper`) |

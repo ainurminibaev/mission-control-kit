@@ -482,6 +482,13 @@
     "source": "builtin:secrets"
   },
   {
+    "id": "image-gen",
+    "version": "0.1.4",
+    "enabled": true,
+    "name": "Image Gen",
+    "source": "path:plugins/image-gen"
+  },
+  {
     "id": "shared-guides",
     "version": "0.1.0",
     "enabled": true,

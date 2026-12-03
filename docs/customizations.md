@@ -2610,6 +2610,9 @@ Shared Guides 0.3.0 (03.12.2026, по просьбе владельца): ото
 `bb plugin remove image-gen` → `bb plugin install 'git:…bb-config.git@^0.1.0' --subdirectory
 plugins/image-gen --tag-prefix image-gen/ --yes` → вернуть настройки (секрет `openaiApiKey`, если
 задан, — заново через настройки плагина). Перед этим — нет ли идущих заданий (`bb image-gen services`: все `busy: false`).
+Установка автора переведена так 03.12.2026: секрета не было, настройки совпали, `bb image-gen
+services` — исполнители готовы; прежний приватный репозиторий заархивирован (`gh repo archive`), код в нём
+совпадал с `plugins/image-gen` 0.1.4.
 
 Что делает: Codex-треды рисуют сами встроенным `image_gen`. Остальные провайдеры получают
 инструменты `image_generate`, `image_edit`, `image_status`, `image_cancel`, `image_retry`,
