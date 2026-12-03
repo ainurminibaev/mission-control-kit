@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.56.0",
+  "title": "Codex Delegation Watch 0.4.0: проверка задания, правила исполнителя, свой репозиторий",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "codex-delegation-watch-0-4-0",
+      "title": "Codex Delegation Watch 0.4.0 из собственного репозитория — проверка задания и правила исполнителя в тредах Codex",
+      "component": "codex-delegation-watch",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_repo_move.py",
+        "applicable",
+        "codex-delegation-watch",
+        "--repository",
+        "https://github.com/ainurminibaev/bb-codex-delegation",
+        "--min",
+        "0.4.0"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_repo_move.py",
+        "apply",
+        "codex-delegation-watch",
+        "--repository",
+        "https://github.com/ainurminibaev/bb-codex-delegation",
+        "--min",
+        "0.4.0"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_repo_move.py",
+        "check",
+        "codex-delegation-watch",
+        "--repository",
+        "https://github.com/ainurminibaev/bb-codex-delegation",
+        "--min",
+        "0.4.0"
+      ],
+      "rerun": "Безопасно: установка из нового репозитория версии 0.4.0+ только проверяется; прерванный перенос продолжается по журналу .local/updates/plugin-repo-move/.",
+      "rollback": "python3 scripts/plugin_repo_move.py rollback codex-delegation-watch --repository https://github.com/ainurminibaev/bb-codex-delegation --min 0.4.0 — возвращает прежний источник и настройки. Только выключить проверку задания: bb codex-watch config set checkBrief false."
+    }
+  ]
+}
