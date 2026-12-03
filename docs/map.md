@@ -27,7 +27,7 @@ bb-config — единая точка входа во всю кастомиза�
 | `[project logos]` | Custom instructions | значок проекта; навык `project-logo` |
 | личный блок о хранении проектов на сервере | Custom instructions (приватный снимок) | где лежат проекты на основном сервере |
 | `[thread transfer]` | Custom instructions | перенос треда с той же моделью и машиной; навык `thread-transfer` |
-| `[codex delegation]` | Custom instructions | поручения Codex с `/goal`; навык `codex-delegation` |
+| `[codex delegation]` | Custom instructions | поручение Codex — строго по навыку `codex-delegation` (плагин `codex-delegation-watch`, свой репозиторий) |
 | `[agent compatibility]` | Custom instructions (текст — `config/agent-compat-instructions.txt`) | правила для Claude и Codex одновременно; навык `agent-compat` |
 | `[browser relay]` | Custom instructions | Chrome пользователя только через `bb browser-relay` |
 | `[subthreads]` | Custom instructions | подтреды через каскад, модели, архивирование, ступени выбора инструмента |
@@ -39,6 +39,7 @@ bb-config — единая точка входа во всю кастомиза�
 | Project Logo | `project-logo` (bb-config) | автоматический значок проекта |
 | Image Gen | `image-gen` (bb-config) | генерация картинок без новых тредов |
 | Local Transcribe | `local-transcribe` (свой репозиторий) | расшифровка записей на исполнителях |
+| Правила исполнителя Codex | `codex-delegation-watch` (свой репозиторий), только треды Codex | план и допущения до кода, согласование отхода, проверки перед «готово», отчёт |
 | Mac Computer Use | `mac-computer-use` (свой репозиторий) | порядок действий на Mac: CLI → Accessibility → AppleScript → экран |
 | Агенты | `agent-roster` (проектный) | список ролей агентов и как им писать |
 | Личный помощник, база знаний | `personal-assistant`, `knowledge-base` (проектные) | связь с владельцем, правила общения; личная база знаний |
@@ -55,7 +56,7 @@ bb-config — единая точка входа во всю кастомиза�
 | Дом | Что это | Где код | Как ставится |
 |---|---|---|---|
 | Набор bb-config | свои плагины (`config-updates`, `shared-guides`, `project-catalog`, `limit-guard` и др.) | `plugins/<id>/`, теги `<id>/vX.Y.Z` | `scripts/updates.py apply` (шаг `bundle`), состав — [components.md](components.md) |
-| Свои отдельные репозитории (дом — bb-config: манифест и снимок настроек здесь) | `local-transcribe`, `voice-mode` (форк), `kodaforge` (форк) — в наборе; `mac-computer-use`, `browser-relay` — только в манифесте | собственные репозитории (ссылки — `config/bundle.json`, `config/plugins.json`) | Git-источник BB, обновления — `bb plugin update`; восстановление — `restore.py` |
+| Свои отдельные репозитории (дом — bb-config: манифест и снимок настроек здесь) | `local-transcribe`, `codex-delegation-watch`, `voice-mode` (форк), `kodaforge` (форк) — в наборе; `mac-computer-use`, `browser-relay` — только в манифесте | собственные репозитории (ссылки — `config/bundle.json`, `config/plugins.json`) | Git-источник BB, обновления — `bb plugin update`; восстановление — `restore.py` |
 | Проектные | `agent-roster`, `personal-assistant`, `knowledge-base`, `telegram-projects`, `codex-hook-trust`, `codex-project-trust` и др. | репозиторий своего проекта | команда `install` из `config/plugin-homes.json`; восстановление — их проект |
 | Из каталога BB | `handoff`, `inbox`, `tokenomics`, `codex-realtime` и личный выбор (`usage`, `limits`) | чужие репозитории | `bb plugin install …@bb-community`; правки поверх — Keeper (`plugins/voice-mode-keeper`) |
 | Встроенные | `custom-instructions`, `connect`, `workflows`, провайдеры и др. | приходят с BB | состояние вкл/выкл — приватный снимок, `restore.py` |

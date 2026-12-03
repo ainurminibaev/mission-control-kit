@@ -239,9 +239,13 @@
   },
   {
    "id": "codex-delegation-watch",
-   "kind": "local",
+   "kind": "git",
    "name": "Codex Delegation Watch",
-   "description": "Следит за делегированными тредами Codex: цель задана первой, проверка каждые 5 минут."
+   "description": "Порядок работы с тредами Codex: надзор за делегированными тредами, проверка задания, правила исполнителя и навык codex-delegation.",
+   "repository": "https://github.com/ainurminibaev/bb-codex-delegation",
+   "source": "git:https://github.com/ainurminibaev/bb-codex-delegation.git@",
+   "install": "git:https://github.com/ainurminibaev/bb-codex-delegation.git@^0.4.0",
+   "min": "0.4.0"
   },
   {
    "id": "codex-goal-queue",

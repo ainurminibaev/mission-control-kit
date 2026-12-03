@@ -2938,19 +2938,34 @@ Codex получили цель (строка `/goal` первой; явная �
   BB: `node codex/install-rules.mjs --check|--apply|--remove` — управляемый
   блок с маркерами в `$CODEX_HOME/AGENTS.md`; на машинах не применялся. Не
   пересекается с `scripts/codex_defaults.py` (тот правит только `config.toml`).
-- Плагин самодостаточен (готовится к отдельному публичному репозиторию): нет
-  импортов из других плагинов и скриптов bb-config, README — установка с нуля,
-  основания — `plugins/codex-delegation-watch/docs/research.md`.
+- С 0.4.0 плагин живёт в собственном публичном репозитории
+  [bb-codex-delegation](https://github.com/ainurminibaev/bb-codex-delegation)
+  (плагин в корне, теги `vX.Y.Z`, GitHub Releases); копия
+  `plugins/codex-delegation-watch` из bb-config убрана, дом — bb-config
+  (`config/plugin-homes.json`), в наборе `kind: git`. Установка:
+  `bb plugin install 'git:https://github.com/ainurminibaev/bb-codex-delegation.git@^0.4.0'`,
+  обновление — `bb plugin update codex-delegation-watch`. Самодостаточен: нет
+  импортов из других плагинов и скриптов bb-config; основания — `docs/research.md`
+  в его репозитории. Работа с ним: правка → версия в `package.json` → коммит →
+  тег `vX.Y.Z` и Release в его репозитории → `bb plugin update`.
+- Перевод уже стоящей установки — `scripts/plugin_repo_move.py
+  applicable|check|apply|rollback <id> --repository <url> --min <версия>`
+  (общий для переезда плагина в свой репозиторий): журнал источника и
+  настроек в `.local/updates/plugin-repo-move/`, секреты — через приватный
+  файл `plugin_git_source.py`, remove → install, сверка сохранённых ключей
+  (новые ключи версии остаются по умолчанию), при сбое — прежний источник и
+  настройки. Данные плагина (список надзора) не переносятся. Тесты:
+  `python3 -m unittest discover -s scripts -p test_plugin_repo_move.py`.
 - Нагрузка: процессов не добавляет (работает внутри BB, `bb` не вызывает);
   +1 SDK-запрос событий за жизнь треда, файл правил читается один раз при
   загрузке. Опора на SDK 0.6.132: `PluginAgentConfigurationContext.provider.id`,
   `thread.parentThreadId`; событие `client/turn/requested` с `data.input[].text`
   и `retryOfRequestId`; паспорт каскада `threadStatus` (терпимо, без каскада —
-  как обычный тред). Тесты: `npm test` (56, в т. ч. `brief.test.ts`,
-  `install-rules.test.ts`), `npm run typecheck`.
-- Выпуск: тег `codex-delegation-watch/v0.4.0` и шаг
-  `docs/releases/next/codex-delegation-watch-0-4-0`. Откат — тег v0.3.0 или
-  `bb codex-watch config set checkBrief false`.
+  как обычный тред). Тесты: `npm test` в его репозитории (56, в т. ч.
+  `brief.test.ts`, `install-rules.test.ts`), `npm run typecheck`.
+- Выпуск: Release v0.4.0 в его репозитории и шаг
+  `docs/releases/next/codex-delegation-watch-0-4-0` (перенос). Откат —
+  `plugin_repo_move.py rollback …` или `bb codex-watch config set checkBrief false`.
 
 ## Codex: команды /goal во время активного хода (18 ноября 2026)
 

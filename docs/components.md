@@ -32,6 +32,7 @@ KodaForge 0.7.101, ChatGPT Realtime 0.1.0; более новая даёт пре
 | `project-machine-setup` | свой плагин | `plugins/project-machine-setup` | — | — |
 | `subthread-autocollapse` | свой плагин | `plugins/subthread-autocollapse` | — | — |
 | `offline-quiet` | свой плагин | `plugins/offline-quiet` | — | — |
+| `codex-delegation-watch` | **собственный репозиторий** | `git:…/ainurminibaev/bb-codex-delegation@^0.4.0`, от 0.4.0 (установка из прежнего источника переводится шагом релиза с сохранением настроек) | — | — |
 | `codex-goal-queue` | свой плагин | `plugins/codex-goal-queue` | — | — |
 | `thread-account-usage` | свой плагин | `plugins/thread-account-usage` | источник usage для `menubar-status` | — |
 | `thread-description` | свой плагин | `plugins/thread-description` | — | — |
