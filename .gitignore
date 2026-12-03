@@ -12,5 +12,5 @@ __pycache__/
 *.pem
 *.key
 auth.json
-.local/
+/.local
 secrets/
