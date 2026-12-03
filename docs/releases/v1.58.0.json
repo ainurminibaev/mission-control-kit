@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.58.0",
+  "title": "Карта инфраструктуры из описаний проектов: Project Catalog 0.9.0, Shared Guides 0.4.0",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "project-catalog-0-9-0",
+      "title": "Project Catalog 0.9.0 — карта инфраструктуры из INFRASTRUCTURE.md проектов",
+      "component": "project-catalog",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "project-catalog",
+        "0.9.0"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "project-catalog",
+        "0.9.0"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "project-catalog",
+        "0.9.0"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег project-catalog/v0.8.0."
+    },
+    {
+      "id": "shared-guides-0-4-0",
+      "title": "Общие правила для агентов 0.4.0 — навык infrastructure-map под собираемую карту",
+      "component": "shared-guides",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "shared-guides",
+        "0.4.0"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "shared-guides",
+        "0.4.0"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "shared-guides",
+        "0.4.0"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег shared-guides/v0.3.0."
+    }
+  ]
+}
