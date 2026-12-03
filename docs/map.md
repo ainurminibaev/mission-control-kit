@@ -1,0 +1,74 @@
+# Что где лежит
+
+bb-config — единая точка входа во всю кастомизацию BB: здесь и сам набор
+(свои плагины, скрипты, настройки), и указатели на всё, что живёт отдельно.
+Состав набора и зависимости — [components.md](components.md), история и
+восстановление каждой доработки — [customizations.md](customizations.md),
+обновления — [updates.md](updates.md).
+
+## Три слоя глазами агента
+
+| Слой | Что туда входит | Где задаётся |
+|---|---|---|
+| **Видит всегда** (каждый тред, каждый ход) | Custom instructions — 8 коротких блоков, лимит поля 4096 знаков; блоки от плагинов (`contributeInstructions` и статические инструкции плагина) — без общего лимита; `AGENTS.md` проекта (BB читает `.bb/AGENTS.md`, Codex — `AGENTS.md`, Claude — `CLAUDE.md` с `@AGENTS.md`) | поле настроек BB (приватный снимок); код плагинов; репозиторий проекта |
+| **Достаёт сам**, когда нужно | навыки (skills), инструменты плагинов и MCP, каталог инструментов, база знаний, карта инфраструктуры, каталог проектов | BB сам объявляет навыки и инструменты установленных плагинов — отдельно описывать их не нужно |
+| **Где хранится и как восстановить** | исходники своих плагинов — `plugins/<id>/`; обезличенные настройки — `config/`; личные — приватный снимок `.local/config/` (`scripts/snapshot.py`); личные заметки — `.local/docs/`; зашифрованная копия личного — `scripts/private_backup.py` | восстановление — `scripts/restore.py`, обновление — `scripts/updates.py apply` |
+
+Правило: в Custom instructions — только «когда и что» одной-двумя строками;
+«как» — в навыке. Не помещается в 4096 — блок добавляет плагин.
+
+## Блоки инструкций
+
+Фактический список из инструкций нового треда (03.12.2026).
+
+| Блок | Кто добавляет | О чём |
+|---|---|---|
+| `[bb-config tracking]` | Custom instructions (текст — `config/tracking-instructions.txt`) | любую кастомизацию BB сохранять в bb-config; навык `bb-config-tracking` |
+| `[project logos]` | Custom instructions | значок проекта; навык `project-logo` |
+| личный блок о хранении проектов на сервере | Custom instructions (приватный снимок) | где лежат проекты на основном сервере |
+| `[thread transfer]` | Custom instructions | перенос треда с той же моделью и машиной; навык `thread-transfer` |
+| `[codex delegation]` | Custom instructions | поручения Codex с `/goal`; навык `codex-delegation` |
+| `[agent compatibility]` | Custom instructions (текст — `config/agent-compat-instructions.txt`) | правила для Claude и Codex одновременно; навык `agent-compat` |
+| `[browser relay]` | Custom instructions | Chrome пользователя только через `bb browser-relay` |
+| `[subthreads]` | Custom instructions | подтреды через каскад, модели, архивирование, ступени выбора инструмента |
+| `[project memory]` | `shared-guides` («Общие правила для агентов») | что помнить о проекте — в файлах проекта; навык `project-memory` |
+| `[infrastructure map]` | `shared-guides`, если задана настройка `mapProject` | где карта машин и доступов; навык `infrastructure-map` |
+| Git Thread Provenance | `git-thread-provenance` (bb-config) | трейлер `BB-Thread:` в коммитах и PR |
+| Лимиты | `limit-guard` (bb-config) | работа у порога лимита подписки |
+| Project Catalog | `project-catalog` (bb-config) | синхронизация папки проекта при первом сообщении |
+| Project Logo | `project-logo` (bb-config) | автоматический значок проекта |
+| Image Gen | `image-gen` (bb-config) | генерация картинок без новых тредов |
+| Local Transcribe | `local-transcribe` (свой репозиторий) | расшифровка записей на исполнителях |
+| Mac Computer Use | `mac-computer-use` (свой репозиторий) | порядок действий на Mac: CLI → Accessibility → AppleScript → экран |
+| Агенты | `agent-roster` (проектный) | список ролей агентов и как им писать |
+| Личный помощник, база знаний | `personal-assistant`, `knowledge-base` (проектные) | связь с владельцем, правила общения; личная база знаний |
+| Каталог инструментов | `tool-catalog` (отдельный) | найти и вызвать внешний инструмент |
+| Присмотр | `thread-watch` (отдельный) | ответ на `[Присмотр]`, постановка присмотра |
+| bb-guide, connect, browser-automation, workflows | встроенные плагины BB | CLI `bb`, публичные ссылки на порты, превью браузера и workflow |
+
+## Плагины по «домам»
+
+Дом каждого плагина — в [`config/plugin-homes.json`](../config/plugin-homes.json)
+(`bb-config`, `project`, `ignore`; без записи — `bb-config`, если плагин в
+манифесте). Проверка: `python3 scripts/plugin_scope.py show <id>`.
+
+| Дом | Что это | Где код | Как ставится |
+|---|---|---|---|
+| Набор bb-config | свои плагины (`config-updates`, `shared-guides`, `project-catalog`, `limit-guard` и др.) | `plugins/<id>/`, теги `<id>/vX.Y.Z` | `scripts/updates.py apply` (шаг `bundle`), состав — [components.md](components.md) |
+| Свои отдельные репозитории (дом — bb-config: манифест и снимок настроек здесь) | `local-transcribe`, `voice-mode` (форк), `kodaforge` (форк) — в наборе; `mac-computer-use`, `browser-relay` — только в манифесте | собственные репозитории (ссылки — `config/bundle.json`, `config/plugins.json`) | Git-источник BB, обновления — `bb plugin update`; восстановление — `restore.py` |
+| Проектные | `agent-roster`, `personal-assistant`, `knowledge-base`, `telegram-projects`, `codex-hook-trust`, `codex-project-trust` и др. | репозиторий своего проекта | команда `install` из `config/plugin-homes.json`; восстановление — их проект |
+| Из каталога BB | `handoff`, `inbox`, `tokenomics`, `codex-realtime` и личный выбор (`usage`, `limits`) | чужие репозитории | `bb plugin install …@bb-community`; правки поверх — Keeper (`plugins/voice-mode-keeper`) |
+| Встроенные | `custom-instructions`, `connect`, `workflows`, провайдеры и др. | приходят с BB | состояние вкл/выкл — приватный снимок, `restore.py` |
+
+Личные адреса, папки и машины здесь не пишутся: см. приватный снимок
+`.local/config/` и `config/plugin-homes.json`.
+
+## Источники знаний
+
+| Источник | Что даёт | Как пополняется |
+|---|---|---|
+| Каталог инструментов (`bb tools`, `tool_search`) | внешние инструменты (MCP) с любой машины BB | сканирует `.mcp.json`, `.codex/config.toml`, `.bb/tool-sources.json` проектов раз в 10 минут, списки инструментов — раз в 6 часов, вручную — `bb tools refresh`; проектный источник виден только своему проекту, пока его не открыли через share/grant |
+| Каталог проектов (`bb catalog`) | найти проект по смыслу, описание, копии на машинах | автоописание агентом, правка `bb catalog set` |
+| База знаний (`kb_search`, `kb_add`) | личные сохранённые материалы: рилсы, репозитории, гайды | `kb_add`, отдельный приватный репозиторий |
+| Карта инфраструктуры (навык `infrastructure-map`) | машины, серверы, кто куда ходит, учётки сервисов; без секретов | отдельный приватный проект; место — блок `[infrastructure map]` |
+| Список агентов (`bb agent-roster`) | роли агентов и оркестраторов, их треды | `bb agent-roster add/update` по просьбе владельца |

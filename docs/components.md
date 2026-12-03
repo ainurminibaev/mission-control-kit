@@ -42,7 +42,7 @@ KodaForge 0.7.101, ChatGPT Realtime 0.1.0; более новая даёт пре
 | `proxy-manager` | свой плагин | `plugins/proxy-manager` | — | прокси и маршруты вручную |
 | `push-button` | свой плагин | `plugins/push-button` | — | — |
 | `web-bb-button` | свой плагин | `plugins/web-bb-button` | — | публичный адрес BB (`webUrl`) |
-| `local-transcribe` | свой плагин (резервная path-копия) | `plugins/local-transcribe`; рабочая установка может идти из собственного Git-репозитория — она сохраняется | — | исполнители `workerHosts`, Python и ffmpeg на них |
+| `local-transcribe` | **собственный репозиторий** | `git:…/ainurminibaev/local-transcribe@^0.2.0`, от 0.2.4 (старая path-установка остаётся как есть) | — | исполнители `workerHosts`, Python и ffmpeg на них |
 | `fresh-thread-hint` | свой плагин | `plugins/fresh-thread-hint` | подсказка продолжить большой давний тред в новом | — |
 | `limit-guard` | свой плагин | `plugins/limit-guard` | режимы у порога лимита подписки | — |
 | `pr-issues` | свой плагин | `plugins/pr-issues` | страница PR и issue на GitHub | `gh` с входом на сервере BB |

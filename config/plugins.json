@@ -35,13 +35,6 @@
     "source": "builtin:composer"
   },
   {
-    "id": "bb--connect-next",
-    "version": "0.1.0",
-    "enabled": false,
-    "name": "bb connect next (beta)",
-    "source": "builtin:connect-next"
-  },
-  {
     "id": "bb--git",
     "version": "0.1.0",
     "enabled": true,
@@ -315,10 +308,10 @@
   },
   {
     "id": "local-transcribe",
-    "version": "0.2.4",
+    "version": "0.2.6",
     "enabled": true,
     "name": "Local Transcribe",
-    "source": "path:plugins/local-transcribe"
+    "source": "git:https://github.com/ainurminibaev/local-transcribe.git@semver:^0.2.0"
   },
   {
     "id": "mac-computer-use",

@@ -341,9 +341,13 @@
   },
   {
    "id": "local-transcribe",
-   "kind": "local",
+   "kind": "git",
    "name": "Local Transcribe",
    "description": "Локальная расшифровка записей и встреч на Mac или Linux.",
+   "repository": "https://github.com/ainurminibaev/local-transcribe",
+   "source": "git:https://github.com/ainurminibaev/local-transcribe.git@",
+   "install": "git:https://github.com/ainurminibaev/local-transcribe.git@^0.2.0",
+   "min": "0.2.4",
    "attention": [
     {
      "type": "machine",
