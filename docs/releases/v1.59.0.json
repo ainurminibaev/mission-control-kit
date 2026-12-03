@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.59.0",
+  "title": "Project Catalog 0.9.1: отправка карты в её репозиторий",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "project-catalog-0-9-1",
+      "title": "Project Catalog 0.9.1 — push карты по желанию, без ложных «машин» из исключающих настроек",
+      "component": "project-catalog",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "project-catalog",
+        "0.9.1"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "project-catalog",
+        "0.9.1"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "project-catalog",
+        "0.9.1"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег project-catalog/v0.9.0."
+    }
+  ]
+}
