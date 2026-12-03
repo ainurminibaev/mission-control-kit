@@ -1,4 +1,5 @@
 import { isCascadeProvider } from "./cascade-passport.ts";
+import { checkBrief, weakBriefText } from "./brief.ts";
 // Pure supervision policy for delegated Codex threads. No BB calls here, so the
 // rules are testable on their own; server.ts gathers facts and applies the result.
 
@@ -28,6 +29,8 @@ export interface Watch {
   lastSummary: string | null;
   /** Thread title at the last check, for the settings screen. */
   title?: string;
+  /** The brief (first messages) was checked once; never checked again. */
+  briefChecked?: boolean;
 }
 
 export interface Snapshot {
@@ -55,6 +58,8 @@ export interface Config {
   maxWatchMs: number;
   /** Ask a child without a Goal to set one, and report a turn that ended without one. */
   checkGoal: boolean;
+  /** Check the child's brief once and tell the parent what it lacks. */
+  checkBrief: boolean;
 }
 
 export const DEFAULTS: Config = {
@@ -67,6 +72,7 @@ export const DEFAULTS: Config = {
   maxNudges: 3,
   maxWatchMs: 3 * 24 * 60 * 60_000,
   checkGoal: true,
+  checkBrief: true,
 };
 
 /** User-facing settings (BB plugin settings and `bb codex-watch config`). */
@@ -77,6 +83,7 @@ export interface Settings {
   intervalMinutes: number;
   maxNudges: number;
   checkGoal: boolean;
+  checkBrief: boolean;
 }
 
 export const SETTING_DEFAULTS: Settings = {
@@ -86,6 +93,7 @@ export const SETTING_DEFAULTS: Settings = {
   intervalMinutes: 5,
   maxNudges: 3,
   checkGoal: true,
+  checkBrief: true,
 };
 
 export const SETTING_LABELS: Record<keyof Settings, string> = {
@@ -95,6 +103,7 @@ export const SETTING_LABELS: Record<keyof Settings, string> = {
   intervalMinutes: "Интервал проверки, минут (1–60)",
   maxNudges: "Максимум подталкиваний на тред (0–10)",
   checkGoal: "Проверять постановку цели",
+  checkBrief: "Проверять задание Codex-ребёнка (цель, контекст, допущения и границы, критерии приёмки)",
 };
 
 export function isSettingKey(key: string): key is keyof Settings {
@@ -108,7 +117,8 @@ export function parseSettingValue<K extends keyof Settings>(key: K, raw: string)
   switch (key) {
     case "enabled":
     case "autoEnroll":
-    case "checkGoal": {
+    case "checkGoal":
+    case "checkBrief": {
       if (["true", "on", "yes", "1", "да", "вкл"].includes(value)) return true as Settings[K];
       if (["false", "off", "no", "0", "нет", "выкл"].includes(value)) return false as Settings[K];
       return fail("ожидается true или false");
@@ -142,6 +152,7 @@ export function configFrom(settings: Settings): Config {
     firstCheckMs: Math.min(DEFAULTS.firstCheckMs, intervalMs),
     maxNudges: settings.maxNudges,
     checkGoal: settings.checkGoal,
+    checkBrief: settings.checkBrief,
   };
 }
 
@@ -374,4 +385,28 @@ function toGoal(value: unknown): Goal | null {
   const objective = Reflect.get(value, "objective");
   if (!STATUSES.includes(status as GoalStatus)) return null;
   return { status: status as GoalStatus, objective: typeof objective === "string" ? objective : "" };
+}
+
+/** What the one-time brief check found: `null` — not yet (nothing to read or the turn has not started). */
+export interface BriefOutcome {
+  /** Text for the parent, or null when nothing is sent. */
+  alert: string | null;
+  summary: string;
+}
+
+/**
+ * Brief check for a watched child, once per thread. `texts` are the user
+ * requests read so far (oldest first). No parent or observe mode — the check
+ * is recorded but nobody is told; a short brief or a complete one is fine.
+ */
+export function briefOutcome(w: Watch, s: Snapshot, cfg: Config, texts: readonly string[] | null): BriefOutcome | null {
+  if (!cfg.checkBrief || w.briefChecked || !s.exists || s.archived) return null;
+  if (w.parentThreadId === null) return { alert: null, summary: "задание не проверено: нет родителя" };
+  if (s.firstTurnStartedAt === null || texts === null || texts.length === 0) return null;
+  const c = checkBrief(texts);
+  if (c.short) return { alert: null, summary: `короткое поручение (${c.length} зн.), задание не проверяется` };
+  if (c.missing.length === 0) return { alert: null, summary: "задание полное" };
+  const summary = `задание слабое: нет ${c.missing.join(", ")}`;
+  if (w.mode !== "supervise") return { alert: null, summary: `${summary} (наблюдение без вмешательства)` };
+  return { alert: weakBriefText(c.missing, s.title, w.threadId), summary };
 }

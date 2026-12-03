@@ -5,6 +5,7 @@ import { rpcContract, type WatchView } from "./contract.ts";
 import {
   SETTING_DEFAULTS,
   SETTING_LABELS,
+  briefOutcome,
   configFrom,
   evaluate,
   isSettingKey,
@@ -19,6 +20,8 @@ import {
   type Watch,
 } from "./policy.ts";
 import { CASCADE_PLUGIN_ID, CASCADE_STATUS_METHOD, isCascadeProvider, passportCache } from "./cascade-passport.ts";
+import { requestTexts } from "./brief.ts";
+import { agentConfiguration, loadRules } from "./agent-rules.ts";
 
 const WATCH = "watch:";
 const SINCE = "meta:since";
@@ -67,6 +70,7 @@ export default function codexDelegationWatch(bb: BbPluginApi) {
       default: SETTING_DEFAULTS.maxNudges,
     },
     checkGoal: { type: "boolean", label: SETTING_LABELS.checkGoal, default: SETTING_DEFAULTS.checkGoal },
+    checkBrief: { type: "boolean", label: SETTING_LABELS.checkBrief, default: SETTING_DEFAULTS.checkBrief },
   });
   const current = async (): Promise<Settings> => {
     const v = obj(await settings.get());
@@ -77,6 +81,7 @@ export default function codexDelegationWatch(bb: BbPluginApi) {
       intervalMinutes: num(v.intervalMinutes) ?? SETTING_DEFAULTS.intervalMinutes,
       maxNudges: num(v.maxNudges) ?? SETTING_DEFAULTS.maxNudges,
       checkGoal: typeof v.checkGoal === "boolean" ? v.checkGoal : SETTING_DEFAULTS.checkGoal,
+      checkBrief: typeof v.checkBrief === "boolean" ? v.checkBrief : SETTING_DEFAULTS.checkBrief,
     };
   };
 
@@ -90,12 +95,28 @@ export default function codexDelegationWatch(bb: BbPluginApi) {
   // Паспорт «Каскада подписок»: только для его тредов. Нет ответа — ступень неизвестна, тред не считается Codex.
   const passportOf = passportCache((threadId, signal) => bb.sdk.plugins.callRpc({
     pluginId: CASCADE_PLUGIN_ID, method: CASCADE_STATUS_METHOD, input: { threadId }, outputSchema: z.unknown(), signal }));
+  // Последняя известная ступень треда каскада — для синхронного bb.agents.configure.
+  const knownStep = new Map<string, string | null>();
   /** Провайдер текущей ступени каскада; у обычного треда — null без обращений к каскаду. */
   const stepOf = async (t: Obj | null): Promise<string | null> => {
     const id = t ? str(t.id) : null;
     if (!t || id === null || !isCascadeProvider(t.providerId)) return null;
-    return (await passportOf({ id, providerId: t.providerId }))?.step?.providerId ?? null;
+    const step = (await passportOf({ id, providerId: t.providerId }))?.step?.providerId ?? null;
+    knownStep.delete(id);
+    knownStep.set(id, step);
+    if (knownStep.size > 500) knownStep.delete(knownStep.keys().next().value!);
+    return step;
   };
+
+  // Навык плагина — всем тредам; правила исполнителя — только тредам Codex (и каскаду на ступени Codex).
+  const rules = loadRules();
+  if (rules === null) bb.log.warn("codex/AGENTS.codex-worker.md не прочитан: правила исполнителя тредам Codex не добавляются");
+  bb.agents.configure((ctx) => {
+    const cascade = isCascadeProvider(ctx.provider.id);
+    // Ступень ещё неизвестна: спросить каскад в фоне — правила появятся со следующей сборкой сессии.
+    if (cascade && !knownStep.has(ctx.thread.id)) void stepOf({ id: ctx.thread.id, providerId: ctx.provider.id }).catch(() => null);
+    return agentConfiguration(ctx, cascade ? knownStep.get(ctx.thread.id) ?? null : null, rules);
+  });
   const load = async (threadId: string) => (await kv.get(WATCH + threadId)) as Watch | null | undefined;
   const save = (w: Watch) => kv.set(WATCH + w.threadId, w);
 
@@ -166,6 +187,12 @@ export default function codexDelegationWatch(bb: BbPluginApi) {
     };
   };
 
+  /** Первые запросы треда (задание и, возможно, его дополнение), старые первыми. */
+  const readRequests = (threadId: string) =>
+    sdk().threads.events.list({ threadId, types: ["client/turn/requested"], order: "asc", limit: "5" })
+      .then((rows) => (Array.isArray(rows) ? rows : []))
+      .catch(() => []);
+
   const sendText = (threadId: string, text: string) =>
     sdk().threads.send({ threadId, mode: "auto", input: [{ type: "text", text }] });
 
@@ -194,6 +221,16 @@ export default function codexDelegationWatch(bb: BbPluginApi) {
     const { decision, idleActiveSince } = evaluate(w, s, cfg);
     if (!act) return { snapshot: s, decision };
     const next: Watch = { ...w, idleActiveSince, lastCheckAt: s.now, lastSummary: decision.summary, title: s.title, nextCheckAt: s.now + cfg.intervalMs };
+    // Задание проверяется один раз: один лишний запрос событий за жизнь треда.
+    if (cfg.checkBrief && !w.briefChecked && s.exists && !s.archived && (w.parentThreadId === null || s.firstTurnStartedAt !== null)) {
+      const texts = w.parentThreadId === null ? null : requestTexts(await readRequests(w.threadId));
+      const brief = briefOutcome(w, s, cfg, texts);
+      if (brief) {
+        next.briefChecked = true;
+        if (brief.alert !== null) await notifyParent(w, brief.alert);
+        bb.log.info(`${w.threadId}: ${brief.summary}`);
+      }
+    }
     switch (decision.kind) {
       case "finish":
         next.done = true;
@@ -474,7 +511,7 @@ export default function codexDelegationWatch(bb: BbPluginApi) {
           },
         }),
         "config set": cliCommand({
-          summary: "Изменить настройку надзора: enabled, autoEnroll, defaultMode, intervalMinutes, maxNudges, checkGoal",
+          summary: "Изменить настройку надзора: enabled, autoEnroll, defaultMode, intervalMinutes, maxNudges, checkGoal, checkBrief",
           positionals: [
             { name: "key", description: "Параметр", required: true },
             { name: "value", description: "Значение (true/false, supervise/observe, число)", required: true },

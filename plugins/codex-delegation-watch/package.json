@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-codex-delegation-watch",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "engines": {
     "bb": ">=0.49",
@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Codex Delegation Watch",
-    "description": "Supervise delegated Codex threads: check that a Goal is set, re-check every 5 minutes, nudge a stalled child a limited number of times and tell the parent about problems.",
+    "description": "Working with Codex threads: supervise delegated children (Goal set, progress, problems to the parent), check the brief once, add executor rules to Codex threads, and the codex-delegation skill.",
     "branding": {
       "icon": "Eye"
     },

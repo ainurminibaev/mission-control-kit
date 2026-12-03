@@ -1,0 +1,30 @@
+{
+  "id": "codex-delegation-watch-0-4-0",
+  "title": "Codex Delegation Watch 0.4.0 — проверка задания Codex-ребёнка и правила исполнителя в тредах Codex",
+  "component": "codex-delegation-watch",
+  "where": "server",
+  "kind": "command",
+  "applies": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "applicable",
+    "codex-delegation-watch",
+    "0.4.0"
+  ],
+  "apply": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "apply",
+    "codex-delegation-watch",
+    "0.4.0"
+  ],
+  "verify": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "check",
+    "codex-delegation-watch",
+    "0.4.0"
+  ],
+  "rerun": "Актуальная работающая версия проходит проверку без установки.",
+  "rollback": "Установите предыдущий тег codex-delegation-watch/v0.3.0; проверку задания можно выключить без отката: bb codex-watch config set checkBrief false."
+}
