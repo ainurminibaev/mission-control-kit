@@ -10,6 +10,7 @@ import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
 import { hostContract } from './contract';
 import { isolationNames } from './core';
 import { gitRunner, mapRead, mapWrite, readInfra } from './infra-host';
+import { sshFacts } from './infra-audit-host';
 import type { GitState, IsolateResult, LandResult, Manifest, PlainState, PullResult, RepoSync, Scan } from './core';
 
 const SKIP = new Set(['.git', 'node_modules', '.venv', 'venv', 'env', '__pycache__', '.mypy_cache', '.pytest_cache', '.ruff_cache', 'dist', 'build', '.next', '.nuxt', '.cache', '.turbo', 'target', '.gradle', '.idea', '.vscode', '.playwright-cli', '.playwright-mcp', 'Pods', 'DerivedData', '.DS_Store', '.Trash', 'tmp', 'logs']);
@@ -396,6 +397,7 @@ export default experimental_defineHostEntry({
     },
     mapRead: async (input, ctx) => mapRead(input, gitRunner(ctx.signal)),
     mapWrite: async (input, ctx) => mapWrite(input, gitRunner(ctx.signal, 30_000)),
+    sshAudit: async () => sshFacts(),
     scan: async ({ targets }, ctx) => {
       const cacheFile = join(ctx.experimental_paths.dataDir, 'hashes.json');
       let cache: HashCache = {};

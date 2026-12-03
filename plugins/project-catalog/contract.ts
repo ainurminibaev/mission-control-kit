@@ -85,6 +85,16 @@ export const hostContract = defineRpcContract({
     input: z.object({ root: z.string().min(1), dir: z.string().min(1), files: z.array(z.object({ name: z.string().min(1), content: z.string() })).max(10), commit: z.boolean(), push: z.boolean().optional(), message: z.string() }),
     output: z.object({ written: z.array(z.string()), committed: z.boolean(), pushed: z.boolean().optional(), error: z.string().nullable() }),
   },
+  // Access audit: fingerprints of *.pub and authorized_keys, Host names of ~/.ssh/config. Never private keys.
+  sshAudit: {
+    input: z.object({}),
+    output: z.object({
+      keys: z.array(z.object({ kind: z.enum(['pub', 'authorized']), user: z.string(), file: z.string(), fp: z.string(), type: z.string(), comment: z.string(), restricted: z.boolean() })),
+      hosts: z.array(z.object({ user: z.string(), name: z.string() })),
+      unreadable: z.array(z.string()),
+    }),
+    experimental_retryable: true,
+  },
 });
 
 const autoField = z.enum(AUTO_FIELDS);

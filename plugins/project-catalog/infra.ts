@@ -391,7 +391,8 @@ export function renderReadme(at: number, counts: { projects: number; described: 
   const time = new Date(at).toISOString().slice(0, 16).replace('T', ' ');
   return ['# Карта инфраструктуры', '', `Собрана автоматически плагином «Каталог проектов» (Project Catalog): ${time} UTC. Руками эти файлы не правят — следующая сборка их перепишет.`, '',
     `- [BB](bb.md) — машины, плагины и где они работают, каталог инструментов, что дописать в доступы.`,
-    `- [Проекты](projects.md) — что где развёрнуто по описаниям \`${INFRA_FILE}\` (описано ${counts.described} из ${counts.projects}).`, '',
+    `- [Проекты](projects.md) — что где развёрнуто по описаниям \`${INFRA_FILE}\` (описано ${counts.described} из ${counts.projects}).`,
+    `- [Сверка доступов](audit.md) — ssh-ключи и входы на машинах против ручного файла (если включена: \`bb catalog infrastructure audit\`).`, '',
     'Источник правды — описания в самих проектах и ручной файл доступов между машинами. Пересобрать: `bb catalog infrastructure --refresh`.', ''].join('\n');
 }
 

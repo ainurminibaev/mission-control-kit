@@ -186,6 +186,40 @@ Only `INFRASTRUCTURE.md` and BB lists are read; values of secret plugin
 settings are never read. Lines that look like keys, tokens or passwords are not
 copied and the project gets «возможный секрет в описании».
 
+### Access audit
+
+`bb catalog infrastructure audit [--json] [--no-notify]` — and, with setting
+`infraAuditDays` > 0, a background pass every N days. On every connected
+machine (one host call each, no `bb` processes) it reads only public
+material: fingerprints of `~/.ssh/*.pub` and of `authorized_keys` lines (with
+their comments) of users it can read, and `Host` names of `~/.ssh/config`.
+Private keys are never opened. It compares them with the `SHA256:…`
+fingerprints in the map's manual access file and writes `map/audit.md`
+(date, per machine, only differences; none — one line):
+
+- «На машине есть, в карте нет» — key, allowed login or ssh host the file
+  does not mention;
+- «В карте есть, на машине уже нет» — a fingerprint from a table row that
+  names BB machines (by the file's machines table with `host_…` ids), all of
+  them checked, none has it;
+- «Машина не на связи — не проверена»;
+- «Вернулся отозванный ключ» — a fingerprint from a section whose heading
+  says «Отозвано» is back on a machine.
+
+Keys and hosts the map deliberately does not track go into a section
+«Не ведём в карте»: fingerprints, or comment/host patterns in backticks
+(`*` — any characters). Unknown headings and formats are tolerated.
+
+Notification: one message to the thread in `infraAuditNotifyThread`, only
+when the differences appeared or changed since the last pass (first line
+«Владельцу в Telegram от BB Infrastructure», up to five lines, link to the
+file). No differences — silent. `--no-notify` neither notifies nor remembers.
+
+```bash
+bb catalog infrastructure audit             # run now, write map/audit.md, notify on change
+bb catalog infrastructure audit --no-notify # same, without notification
+```
+
 A project with code but without `INFRASTRUCTURE.md` gets, once, a line in the
 instructions of a thread asking to compose it from what is already in the
 project (setting `infraAsk`). The plugin remembers it asked.

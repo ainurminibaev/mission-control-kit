@@ -5,8 +5,9 @@ import {
   AUTO_FIELDS, applyAuto, applyManual, describePull, diffManifests, emptyEntry, eventSummary, hydrate, otherCopies, pushHistory, renameCategory, needsDescription, search, syncEvent, unlock, verdict, worktreeLine, worktreeState, formatBytes, neighbourNote, isolationRule, landText,
   type AutoField, type CopyDiff, type Entry, type Link, type Manifest, type Patch, type PullResult, type Scan, type SourceView, type Status, type SyncEvent, type WorktreeView, type Isolation, type LandResult,
 } from './core';
-import { ASK_INFRA, INFRA_TEMPLATE, statusText } from './infra';
+import { ASK_INFRA, INFRA_TEMPLATE, cleanRemote, statusText } from './infra';
 import { build, publish, summaryText, MAP_FILES, type InfraBuild, type InfraDeps, type MapTarget, type PublishResult } from './infra-collect';
+import { AUDIT_FILE, auditSummary, runAudit, type AuditDeps, type AuditRun } from './infra-audit-run';
 
 const SYNC_RULE = 'Project Catalog — синхронизация папки. При первом сообщении треда плагин сам делает git fetch и подтягивает свежее, только если папка чистая, ветка просто отстала и в папке не работает другой тред; итог — ниже, если он успел. Инструмент project_sync (или `bb catalog pull`) повторяет это вручную, например после долгой работы. Если сказано о незакоммиченных правках, расхождении веток или неотправленных коммитах — не исправляй это сам без просьбы пользователя: учти в работе и коротко скажи пользователю.';
 
@@ -62,6 +63,14 @@ export default function projectCatalog(bb: BbPluginApi) {
       type: 'boolean', label: 'Карта инфраструктуры: отправлять коммит карты (git push)', default: false,
       description: 'Только вместе с «коммитить»: обычный push текущей ветки в её upstream, без --force. Не прошёл — коммит остаётся локально, ошибка видна в bb catalog infrastructure.',
     },
+    infraAuditDays: {
+      type: 'number', label: 'Сверка доступов: раз в N дней (0 — выключено)', default: 0,
+      description: 'На машинах на связи читает только отпечатки ~/.ssh/*.pub, authorized_keys и имена хостов ~/.ssh/config и сверяет с ручным файлом карты; пишет map/audit.md.',
+    },
+    infraAuditNotifyThread: {
+      type: 'string', label: 'Сверка доступов: тред для уведомлений (ID)', default: '',
+      description: 'Одно сообщение, только когда расхождения появились или изменились. Пусто — без уведомлений.',
+    },
     infraAsk: {
       type: 'boolean', label: 'Просить агента описать инфраструктуру проекта (INFRASTRUCTURE.md)', default: true,
       description: 'Один раз на проект с кодом, где файла нет: строка в инструкциях первого треда.',
@@ -69,10 +78,10 @@ export default function projectCatalog(bb: BbPluginApi) {
   });
   let autoPull = 'auto';
   let cleanupMissing = false;
-  let infraConf = { project: '', dir: 'map', manual: 'машины-и-доступы.md', interval: 60, autoCommit: false, autoPush: false, ask: true };
-  const applySettings = (v: { autoPull: string; cleanupMissingWorktrees: boolean; infraMapProject: string; infraMapDir: string; infraManualFile: string; infraIntervalMinutes: number; infraAutoCommit: boolean; infraAutoPush: boolean; infraAsk: boolean }) => {
+  let infraConf = { project: '', dir: 'map', manual: 'машины-и-доступы.md', interval: 60, autoCommit: false, autoPush: false, ask: true, auditDays: 0, auditThread: '' };
+  const applySettings = (v: { autoPull: string; cleanupMissingWorktrees: boolean; infraMapProject: string; infraMapDir: string; infraManualFile: string; infraIntervalMinutes: number; infraAutoCommit: boolean; infraAutoPush: boolean; infraAsk: boolean; infraAuditDays: number; infraAuditNotifyThread: string }) => {
     autoPull = v.autoPull; cleanupMissing = v.cleanupMissingWorktrees;
-    infraConf = { project: (v.infraMapProject ?? '').trim(), dir: (v.infraMapDir ?? '').trim() || 'map', manual: (v.infraManualFile ?? '').trim(), interval: Number(v.infraIntervalMinutes) || 0, autoCommit: Boolean(v.infraAutoCommit), autoPush: Boolean(v.infraAutoPush), ask: v.infraAsk !== false };
+    infraConf = { project: (v.infraMapProject ?? '').trim(), dir: (v.infraMapDir ?? '').trim() || 'map', manual: (v.infraManualFile ?? '').trim(), interval: Number(v.infraIntervalMinutes) || 0, autoCommit: Boolean(v.infraAutoCommit), autoPush: Boolean(v.infraAutoPush), ask: v.infraAsk !== false, auditDays: Math.max(0, Number(v.infraAuditDays) || 0), auditThread: (v.infraAuditNotifyThread ?? '').trim() };
   };
   void settings.get().then(applySettings).catch(() => undefined);
   settings.onChange(next => applySettings(next));
@@ -721,6 +730,40 @@ export default function projectCatalog(bb: BbPluginApi) {
     const done = await runInfra(true);
     if (done.published?.error) bb.log.warn(`Project Catalog: infrastructure map: ${done.published.error}`);
   });
+  // ---------- Access audit: ssh fingerprints on machines vs. the manual access file ----------
+  const auditDeps: AuditDeps = {
+    now: () => Date.now(),
+    hosts: () => infraDeps.hosts(),
+    async sshFacts(hostId) { return host.call('sshAudit', {}, { hostId, timeoutMs: 60_000 }); },
+    mapTarget, mapRead: infraDeps.mapRead, mapWrite: infraDeps.mapWrite,
+    async link(target) {
+      const project = infraConf.project ? await bb.sdk.projects.get({ projectId: infraConf.project }) : null;
+      const remote = cleanRemote(project?.gitRemoteUrl ?? null);
+      return remote && /^https:\/\/github\.com\//.test(remote) ? `${remote}/blob/HEAD/${target.dir}/${AUDIT_FILE}` : null;
+    },
+    lastSignature: async () => (await bb.storage.kv.get<string>('meta:auditSignature')) ?? null,
+    saveSignature: async value => { await bb.storage.kv.set('meta:auditSignature', value); },
+    notifyThread: async () => infraConf.auditThread || null,
+    async send(threadId, message) { await bb.sdk.threads.send({ threadId, mode: 'auto', input: [{ type: 'text', text: message, mentions: [] }] }); },
+    warn: message => bb.log.warn(`Project Catalog: ${message}`),
+  };
+  let auditRunning: Promise<AuditRun> | null = null;
+  function runAccessAudit(notify: boolean) {
+    if (auditRunning) return auditRunning;
+    auditRunning = runAudit(auditDeps, { notify }).then(async done => {
+      await bb.storage.kv.set('meta:auditAt', done.result.at);
+      return done;
+    }).finally(() => { auditRunning = null; });
+    return auditRunning;
+  }
+  bb.background.schedule('audit', '23 * * * *', async () => {
+    if (infraConf.auditDays <= 0) return;
+    const last = (await bb.storage.kv.get<number>('meta:auditAt')) ?? 0;
+    if (Date.now() - last < infraConf.auditDays * 86_400_000 - 30 * 60_000) return;
+    const done = await runAccessAudit(true);
+    if (done.written.error) bb.log.warn(`Project Catalog: access audit: ${done.written.error}`);
+  });
+
   function infraAsk(projectId: string): string | null {
     if (!infraConf.ask || infraAsked.has(projectId)) return null;
     const mark = infraMarks[projectId];
@@ -972,13 +1015,21 @@ export default function projectCatalog(bb: BbPluginApi) {
       }),
       infrastructure: cliCommand({
         summary: 'Карта инфраструктуры: что где развёрнуто по INFRASTRUCTURE.md проектов и что знает BB; --refresh собирает и пишет карту сейчас',
+        positionals: [{ name: 'action', description: 'audit — сверка доступов: ssh-ключи на машинах против ручного файла карты' }],
         options: {
           refresh: { type: 'boolean', description: 'Собрать заново и записать карту (только при изменениях)' },
+          'no-notify': { type: 'boolean', description: 'Для audit: не уведомлять и не запоминать результат (следующая сверка сообщит о тех же расхождениях)' },
           template: { type: 'boolean', description: 'Вывести шаблон INFRASTRUCTURE.md' },
           json: jsonFlag,
         },
         async run(input) {
           if (input.options.template) return text(INFRA_TEMPLATE);
+          const action = (input.positionals.action ?? '').trim();
+          if (action && action !== 'audit') throw new PluginCliError(`неизвестное действие: ${action}`, { code: 'bad_action', hint: 'Есть только audit.' });
+          if (action === 'audit') {
+            const done = await runAccessAudit(!input.options['no-notify']);
+            return input.options.json ? json(done) : text(auditSummary(done));
+          }
           const done = input.options.refresh || !infraLast ? await runInfra(true) : infraLast;
           if (input.options.json) {
             return json({
