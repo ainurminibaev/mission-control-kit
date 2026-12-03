@@ -19,6 +19,8 @@ Haiku), нет её — другая доступная на машине. Ка�
 
 Как выбирается модель, настройки и диагностика: `skills/thread-description/SKILL.md`.
 
+Бэкап и восстановление всего хранилища (описания, сводки, статистика): `bb thread-description export --out <файл>` и `import <файл>` — перед переустановкой плагина, которая стирает его данные.
+
 ```bash
 npm ci && npm run typecheck && npm test
 bb plugin build . && bb plugin install .

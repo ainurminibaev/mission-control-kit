@@ -1,11 +1,15 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { PluginCliError, cliCommand, defineCli } from '@get-bb/plugin-sdk';
+import { readFile, writeFile } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
+import { exportDump, importDump, parseDump } from './backup';
 import { rpcContract, type DescriptionView } from './contract';
 import {
   applyReply, bounded, buildPrompt, decide, emptyEntry, extractMessages, lowestEffort, parseReply, pickModel, readEntry,
   type Entry, type Message, type Mode,
 } from './logic';
 
+const PLUGIN_VERSION = '0.1.2';
 const WORKER_TIMEOUT_MS = 3 * 60_000;
 const MAX_QUEUE = 50;
 const WORKER_TITLE = 'Thread description worker';
@@ -345,6 +349,35 @@ export default async function threadDescription(bb: BbPluginApi) {
           }
           lines.push(`Итого за ${days} дн.: генераций ${runs}, токенов ${tokens}.`);
           return { exitCode: 0, stdout: lines.join('\n') };
+        },
+      }),
+      export: cliCommand({
+        summary: 'Полный дамп хранилища плагина (описания, сводки, ручные описания, статистика) в JSON',
+        description: 'Без --out печатает JSON. Файл пишется на машине сервера BB; относительный путь — от текущей папки.',
+        options: { out: { type: 'string', description: 'Файл для дампа' } },
+        async run({ options }, ctx) {
+          const dump = await exportDump(bb.storage.kv, { plugin: bb.pluginId, pluginVersion: PLUGIN_VERSION });
+          const text = `${JSON.stringify(dump, null, 1)}\n`;
+          if (!options.out) return { exitCode: 0, stdout: text };
+          const file = isAbsolute(options.out) ? options.out : resolve(ctx.cwd ?? process.cwd(), options.out);
+          await writeFile(file, text, { mode: 0o600 });
+          const { total, threads, stats, other } = dump.counts;
+          return { exitCode: 0, stdout: `Записано ${total} ключей (треды ${threads}, статистика ${stats}, прочее ${other}) в ${file}` };
+        },
+      }),
+      import: cliCommand({
+        summary: 'Восстановить хранилище из дампа export; существующие ключи не трогает без --overwrite',
+        description: 'Ничего не генерирует: только записывает хранилище. Файл читается на машине сервера BB.',
+        positionals: [{ name: 'file', description: 'Файл дампа', required: true }],
+        options: { overwrite: { type: 'boolean', description: 'Перезаписать уже существующие ключи' } },
+        async run({ positionals, options }, ctx) {
+          const file = isAbsolute(positionals.file) ? positionals.file : resolve(ctx.cwd ?? process.cwd(), positionals.file);
+          let dump;
+          try { dump = parseDump(await readFile(file, 'utf8')); }
+          catch (error) { throw new PluginCliError(`${file}: ${message(error)}`, { code: 'bad_dump' }); }
+          const result = await importDump(bb.storage.kv, dump, { overwrite: options.overwrite === true });
+          for (const key of Object.keys(dump.entries)) if (key.startsWith('d:')) changed(key.slice(2));
+          return { exitCode: 0, stdout: `Записано ${result.written} (треды ${result.threads}, статистика ${result.stats}, прочее ${result.other}), пропущено существующих ${result.skipped}.` };
         },
       }),
       models: cliCommand({

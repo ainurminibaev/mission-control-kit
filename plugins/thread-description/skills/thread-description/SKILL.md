@@ -1,6 +1,6 @@
 ---
 name: thread-description
-description: Read, refresh, set or troubleshoot the description and recap of a BB thread (the icon next to its title and the recap button by the composer) with `bb thread-description`.
+description: Read, refresh, set or troubleshoot the description and recap of a BB thread (the icon next to its title and the recap button by the composer), or back up and restore all stored descriptions, with `bb thread-description`.
 ---
 
 # Thread Description
@@ -11,7 +11,24 @@ bb thread-description refresh --thread <id>   # обновить сейчас (�
 bb thread-description set --thread <id> --text "…"   # ручное описание; пустой текст возвращает авто
 bb thread-description models --thread <id>    # какая модель и машина будут использованы
 bb thread-description stats [--days 7]        # генерации и токены по дням
+bb thread-description export [--out <файл>]   # полный дамп хранилища в JSON
+bb thread-description import <файл> [--overwrite]   # восстановить из дампа
 ```
+
+## Бэкап и перенос
+
+`export` выгружает всё, что плагин хранит: описания и сводки тредов (`d:<id>`),
+ручные описания, статистику по дням (`stats:<дата>`) и ключи, которых эта версия
+ещё не знает. Без `--out` печатает JSON; с `--out` пишет файл (права 600) на
+машине сервера BB. `import` записывает дамп обратно и ничего не генерирует;
+уже существующие ключи оставляет, если не указан `--overwrite`, поэтому повтор
+безопасен.
+
+Переустановка плагина (`bb plugin remove`) стирает его хранилище. Порядок:
+`export --out` → сохранить настройки (`bb plugin config thread-description --json`)
+→ remove → install → вернуть настройки с `enabled false` → `import` → вернуть
+`enabled`. Пока `enabled` выключен, новые генерации не стартуют и не займут
+ключи раньше импорта.
 
 Ручное описание ставь только по просьбе пользователя: автоматика его больше не меняет.
 

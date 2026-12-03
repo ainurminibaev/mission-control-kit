@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-thread-description",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "Keeps a short description and a recap for every BB thread and subthread",
   "engines": {
@@ -21,7 +21,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test logic.test.ts"
+    "test": "node --test logic.test.ts backup.test.ts"
   },
   "dependencies": {
     "zod": "^4.6.5"
