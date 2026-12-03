@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
-  INFRA_TEMPLATE, accessGaps, freshness, looksSecret, machinesFromSettings, parseInfra, renderBb, renderProjects, sectionKey,
+  INFRA_TEMPLATE, accessGaps, excludingSettings, freshness, looksSecret, machinesFromSettings, parseInfra, renderBb, renderProjects, sectionKey,
   type BbInfo, type ProjectInfra,
 } from '../infra';
 import { build, changedFiles, publish, type InfraDeps, type MapTarget } from '../infra-collect';
@@ -173,7 +173,7 @@ test('map writing: only changed files, commit only the map files, refuses paths 
   writeFileSync(join(root, 'other.md'), 'чужая правка');
   const git = gitRunner();
   const first = await mapWrite({ root, dir: 'map', files: [{ name: 'bb.md', content: 'A' }, { name: 'projects.md', content: 'B' }], commit: true, message: 'm1' }, git);
-  assert.deepEqual(first, { written: ['map/bb.md', 'map/projects.md'], committed: true, error: null });
+  assert.deepEqual(first, { written: ['map/bb.md', 'map/projects.md'], committed: true, pushed: false, error: null });
   const second = await mapWrite({ root, dir: 'map', files: [{ name: 'bb.md', content: 'A' }, { name: 'projects.md', content: 'C' }], commit: true, message: 'm2' }, git);
   assert.deepEqual(second.written, ['map/projects.md']);
   const status = execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' });
@@ -248,4 +248,41 @@ test('a machine that does not answer marks its projects unread, the rest still b
   const result = await build(deps);
   assert.equal(result.projects.find(p => p.id === 'a')!.state, 'error');
   assert.match(result.files['projects.md']!, /не прочитано: машина не ответила/);
+});
+
+test('settings that list machines to leave alone do not count as machines the plugin works on', () => {
+  const schema = {
+    machines: { label: 'Не предупреждать, что эти машины офлайн' },
+    quietHosts: { label: 'Hosts' },
+    workerHosts: { label: 'Машины-исполнители' },
+  };
+  assert.deepEqual(excludingSettings(schema).sort(), ['machines', 'quietHosts']);
+  const hosts = [{ id: 'host_w', name: 'Win' }, { id: 'host_m', name: 'Mac' }];
+  const skip = new Set(excludingSettings(schema));
+  assert.deepEqual(machinesFromSettings({ machines: 'Win', quietHosts: 'host_w', workerHosts: 'Mac' }, skip, hosts), ['Mac']);
+});
+
+test('push: only after a commit, to the upstream; a failed push keeps the commit and says so', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'push-'));
+  const remote = join(base, 'remote.git');
+  const root = join(base, 'map');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  for (const [k, v] of [['user.name', 't'], ['user.email', 't@t']]) execFileSync('git', ['-C', root, 'config', k!, v!]);
+  writeFileSync(join(root, 'x.md'), 'x');
+  execFileSync('git', ['-C', root, 'add', 'x.md']);
+  execFileSync('git', ['-C', root, 'commit', '-qm', 'init']);
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', remote]);
+  execFileSync('git', ['-C', root, 'push', '-q', '-u', 'origin', 'main']);
+  const git = gitRunner();
+  const done = await mapWrite({ root, dir: 'map', files: [{ name: 'bb.md', content: 'A' }], commit: true, push: true, message: 'm' }, git);
+  assert.deepEqual(done, { written: ['map/bb.md'], committed: true, pushed: true, error: null });
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'log', '-1', '--format=%s', 'main'], { encoding: 'utf8' }).trim(), 'm');
+  execFileSync('git', ['-C', root, 'remote', 'set-url', 'origin', join(base, 'missing.git')]);
+  const failed = await mapWrite({ root, dir: 'map', files: [{ name: 'bb.md', content: 'B' }], commit: true, push: true, message: 'm2' }, git);
+  assert.equal(failed.committed, true);
+  assert.equal(failed.pushed, false);
+  assert.match(failed.error!, /git push не прошёл/);
+  const noPush = await mapWrite({ root, dir: 'map', files: [{ name: 'bb.md', content: 'C' }], commit: true, message: 'm3' }, git);
+  assert.equal(noPush.pushed, false);
 });

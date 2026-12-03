@@ -1734,6 +1734,16 @@ README плагина. Карточки хранятся в хранилище �
   `set infraAutoCommit true` (или `restore.py --apply` из снимка), затем
   `bb catalog infrastructure --refresh`.
 
+Project Catalog 0.9.1 (03.12.2026): настройка `infraAutoPush` (по умолчанию
+выключена) — после коммита карты обычный `git push` текущей ветки в её
+upstream, без `--force`; не прошёл — коммит остаётся локально, ошибка видна в
+`bb catalog infrastructure`. Настройки плагинов, которые по ключу или подписи
+перечисляют машины, которые надо оставить в покое (quiet/hide/ignore, «не
+предупреждать», «скрыть»…), больше не считаются машинами, где плагин работает:
+так из списка «проверить и дописать» ушло ложное срабатывание `offline-quiet`.
+Опора: `plugins.getSettings` — `schema.*.label`. Тесты — `tests/infra.test.ts`.
+Шаг — `project-catalog-0-9-1`. У автора: `infraAutoPush` = true.
+
 ## Limit Guard — работа не теряется при исчерпании лимита
 
 Плагин `limit-guard` (19.11.2026, переработан по проектному ревью Fable в

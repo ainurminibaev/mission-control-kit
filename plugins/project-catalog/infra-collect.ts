@@ -2,14 +2,14 @@
 // Everything BB-specific comes through `InfraDeps`, so the plugin service
 // (SDK) and the dry run (read-only `bb … --json`) share this code.
 import {
-  INFRA_FILE, cleanRemote, machinesFromSettings, parseInfra, renderBb, renderProjects, renderReadme,
+  INFRA_FILE, cleanRemote, excludingSettings, machinesFromSettings, parseInfra, renderBb, renderProjects, renderReadme,
   type BbInfo, type CatalogSource, type HostInfo, type PluginInfo, type ProjectInfra,
 } from './infra';
 
 export type InfraRead = { id: string; exists: boolean; folder: boolean; text: string | null; fileTime: number | null; deployChangedAt: number | null; code: boolean; error: string | null };
 export type RawProject = { id: string; name: string; remote: string | null; sources: { hostId: string; path: string; isDefault: boolean }[] };
 export type RawPlugin = { id: string; name: string; version: string | null; enabled: boolean; provenance: string; source: string; raw?: string; hasSettings: boolean };
-export type MapTarget = { hostId: string; root: string; dir: string; manualFile: string | null; autoCommit: boolean };
+export type MapTarget = { hostId: string; root: string; dir: string; manualFile: string | null; autoCommit: boolean; autoPush?: boolean };
 export type MapState = { exists: boolean; git: boolean; manualText: string | null; current: Record<string, string | null> };
 
 export type InfraDeps = {
@@ -19,12 +19,12 @@ export type InfraDeps = {
   readInfra(hostId: string, targets: { id: string; path: string }[]): Promise<InfraRead[]>;
   agents(hostId: string): Promise<string[] | null>;
   plugins(): Promise<RawPlugin[]>;
-  pluginSettings(id: string): Promise<{ schema: Record<string, { secret?: boolean }>; values: Record<string, unknown> } | null>;
+  pluginSettings(id: string): Promise<{ schema: Record<string, { secret?: boolean; label?: string; description?: string }>; values: Record<string, unknown> } | null>;
   catalog(): Promise<CatalogSource[] | null>;
   bundleMap(): Promise<string | null>;
   mapTarget(): Promise<MapTarget | null>;
   mapRead(target: MapTarget, files: string[]): Promise<MapState>;
-  mapWrite(target: MapTarget, files: { name: string; content: string }[], message: string): Promise<{ written: string[]; committed: boolean; error: string | null }>;
+  mapWrite(target: MapTarget, files: { name: string; content: string }[], message: string): Promise<{ written: string[]; committed: boolean; pushed?: boolean; error: string | null }>;
   warn(message: string): void;
 };
 
@@ -91,7 +91,8 @@ export async function gatherBb(deps: InfraDeps, hosts: Omit<HostInfo, 'agents'>[
         if (settings) {
           const secret = new Set(Object.entries(settings.schema).filter(([, field]) => field?.secret).map(([key]) => key));
           plugin.secretSettings = [...secret].sort();
-          plugin.machines = machinesFromSettings(settings.values ?? {}, secret, hosts);
+          const skipped = new Set([...secret, ...excludingSettings(settings.schema)]);
+          plugin.machines = machinesFromSettings(settings.values ?? {}, skipped, hosts);
         }
       } catch (error) { deps.warn(`settings of ${raw.id} unreadable: ${String(error)}`); }
     }
@@ -127,7 +128,7 @@ export function changedFiles(current: Record<string, string | null>, next: Recor
   return content ? Object.entries(next).map(([name, text]) => ({ name, content: text })) : [];
 }
 
-export type PublishResult = { written: string[]; committed: boolean; skipped: string | null; error: string | null };
+export type PublishResult = { written: string[]; committed: boolean; pushed?: boolean; skipped: string | null; error: string | null };
 export async function publish(deps: InfraDeps, result: InfraBuild): Promise<PublishResult> {
   const target = await deps.mapTarget();
   if (!target) return { written: [], committed: false, skipped: 'место карты не задано (настройка «Карта инфраструктуры: проект»)', error: null };
@@ -136,8 +137,9 @@ export async function publish(deps: InfraDeps, result: InfraBuild): Promise<Publ
   const files = changedFiles(state.current, result.files);
   if (!files.length) return { written: [], committed: false, skipped: 'без изменений', error: null };
   const counts = `${result.projects.filter(item => item.state === 'ok').length}/${result.projects.length}`;
-  const done = await deps.mapWrite({ ...target, autoCommit: target.autoCommit && state.git }, files, `Карта инфраструктуры: сборка (описано проектов ${counts})`);
-  return { written: done.written, committed: done.committed, skipped: null, error: done.error };
+  const commit = target.autoCommit && state.git;
+  const done = await deps.mapWrite({ ...target, autoCommit: commit, autoPush: commit && Boolean(target.autoPush) }, files, `Карта инфраструктуры: сборка (описано проектов ${counts})`);
+  return { written: done.written, committed: done.committed, pushed: done.pushed ?? false, skipped: null, error: done.error };
 }
 
 /** Text answer of `bb catalog infrastructure`. */
@@ -149,6 +151,6 @@ export function summaryText(result: InfraBuild, published: PublishResult | null)
   const secret = result.projects.filter(item => item.parsed?.secret);
   if (secret.length) lines.push(`⚠ Возможный секрет в описании: ${secret.map(item => item.name).join(', ')} — строки не перенесены в карту.`);
   if (by('offline').length) lines.push(`Не прочитано: ${by('offline').map(item => `${item.name} (${item.host})`).join(', ')}`);
-  if (published) lines.push(published.error ? `Запись карты: ошибка — ${published.error}` : published.skipped ? `Запись карты: ${published.skipped}.` : `Записано: ${published.written.join(', ')}${published.committed ? '; закоммичено' : ''}.`);
+  if (published) lines.push(published.error ? `Запись карты: ошибка — ${published.error}` : published.skipped ? `Запись карты: ${published.skipped}.` : `Записано: ${published.written.join(', ')}${published.committed ? '; закоммичено' : ''}${published.pushed ? '; отправлено' : ''}.`);
   return lines.join('\n');
 }

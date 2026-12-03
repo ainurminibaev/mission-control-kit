@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-project-catalog",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "type": "module",
   "engines": {
     "bb": ">=0.49",

@@ -82,8 +82,8 @@ export const hostContract = defineRpcContract({
   },
   // Writes only the map's own files under root/dir; commits only them.
   mapWrite: {
-    input: z.object({ root: z.string().min(1), dir: z.string().min(1), files: z.array(z.object({ name: z.string().min(1), content: z.string() })).max(10), commit: z.boolean(), message: z.string() }),
-    output: z.object({ written: z.array(z.string()), committed: z.boolean(), error: z.string().nullable() }),
+    input: z.object({ root: z.string().min(1), dir: z.string().min(1), files: z.array(z.object({ name: z.string().min(1), content: z.string() })).max(10), commit: z.boolean(), push: z.boolean().optional(), message: z.string() }),
+    output: z.object({ written: z.array(z.string()), committed: z.boolean(), pushed: z.boolean().optional(), error: z.string().nullable() }),
   },
 });
 

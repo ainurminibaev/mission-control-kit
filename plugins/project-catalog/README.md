@@ -16,7 +16,7 @@ machine, agent and the tab read the same cards.
   project's `INFRASTRUCTURE.md` and what BB knows (machines, plugins, tool
   catalog) and writes `map/README.md`, `map/bb.md`, `map/projects.md` into the
   project chosen in settings, only when they change; optional commit of those
-  files only. `bb catalog infrastructure [--refresh] [--json] [--template]`. A
+  files only and optional push. `bb catalog infrastructure [--refresh] [--json] [--template]`. A
   project with code but no description is asked once to write one.
 - **Tab.** Search (a Russian spelling finds a Latin name), category chips,
   filters by machine and state, cards grouped by category, and a card page with

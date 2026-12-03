@@ -88,7 +88,7 @@ export async function mapRead(input: { root: string; dir: string; files: string[
   return { exists, git: isGit, manualText, current };
 }
 
-export async function mapWrite(input: { root: string; dir: string; files: { name: string; content: string }[]; commit: boolean; message: string }, git: Git) {
+export async function mapWrite(input: { root: string; dir: string; files: { name: string; content: string }[]; commit: boolean; push?: boolean; message: string }, git: Git) {
   const written: string[] = [];
   try {
     await mkdir(safeMapPath(input.root, input.dir), { recursive: true });
@@ -104,7 +104,11 @@ export async function mapWrite(input: { root: string; dir: string; files: { name
     // Only the map's own files: other work in this repository stays untouched.
     if ((await git(input.root, ['add', '--', ...written])) === null) return { written, committed: false, error: 'git add не прошёл' };
     const done = await git(input.root, ['commit', '--quiet', '-m', input.message, '--', ...written]);
-    return { written, committed: done !== null, error: done === null ? 'git commit не прошёл (нет имени автора в git config?)' : null };
+    if (done === null) return { written, committed: false, pushed: false, error: 'git commit не прошёл (нет имени автора в git config?)' };
+    if (!input.push) return { written, committed: true, pushed: false, error: null };
+    // Plain push of the current branch to its upstream: never forced, never another branch.
+    const pushed = await git(input.root, ['push', '--quiet']);
+    return { written, committed: true, pushed: pushed !== null, error: pushed === null ? 'git push не прошёл (нет upstream, доступа или ветка разошлась) — коммит остался локально' : null };
   } catch (error) {
     return { written, committed: false, error: String((error as Error).message).slice(0, 200) };
   }

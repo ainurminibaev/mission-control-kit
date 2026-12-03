@@ -168,8 +168,12 @@ writes the map into the project set in its settings: `map/README.md`,
 `map/bb.md` (machines, plugins with source, version and machines they run on,
 tool catalog sources, access gaps) and `map/projects.md` (summary: prod/dev
 where, source, description present/missing/stale; sections per project).
-Files are written only when content changed; a commit (only the map files, no
-push) happens when `infraAutoCommit` is on and the folder is a git repository.
+Files are written only when content changed; a commit (only the map files)
+happens when `infraAutoCommit` is on and the folder is a git repository; with
+`infraAutoPush` also on, the commit is pushed (plain `git push` to the
+upstream, never forced; a failed push keeps the commit and shows the error).
+Settings that list machines to leave alone (quiet, hide, ignore — by key or
+label) do not count as machines a plugin works on.
 
 ```bash
 bb catalog infrastructure              # last pass: counts, unread machines, write result

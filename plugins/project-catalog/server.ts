@@ -58,6 +58,10 @@ export default function projectCatalog(bb: BbPluginApi) {
       type: 'boolean', label: 'Карта инфраструктуры: коммитить изменения карты', default: false,
       description: 'Только если проект карты — git-репозиторий; коммитятся только файлы карты, без push.',
     },
+    infraAutoPush: {
+      type: 'boolean', label: 'Карта инфраструктуры: отправлять коммит карты (git push)', default: false,
+      description: 'Только вместе с «коммитить»: обычный push текущей ветки в её upstream, без --force. Не прошёл — коммит остаётся локально, ошибка видна в bb catalog infrastructure.',
+    },
     infraAsk: {
       type: 'boolean', label: 'Просить агента описать инфраструктуру проекта (INFRASTRUCTURE.md)', default: true,
       description: 'Один раз на проект с кодом, где файла нет: строка в инструкциях первого треда.',
@@ -65,10 +69,10 @@ export default function projectCatalog(bb: BbPluginApi) {
   });
   let autoPull = 'auto';
   let cleanupMissing = false;
-  let infraConf = { project: '', dir: 'map', manual: 'машины-и-доступы.md', interval: 60, autoCommit: false, ask: true };
-  const applySettings = (v: { autoPull: string; cleanupMissingWorktrees: boolean; infraMapProject: string; infraMapDir: string; infraManualFile: string; infraIntervalMinutes: number; infraAutoCommit: boolean; infraAsk: boolean }) => {
+  let infraConf = { project: '', dir: 'map', manual: 'машины-и-доступы.md', interval: 60, autoCommit: false, autoPush: false, ask: true };
+  const applySettings = (v: { autoPull: string; cleanupMissingWorktrees: boolean; infraMapProject: string; infraMapDir: string; infraManualFile: string; infraIntervalMinutes: number; infraAutoCommit: boolean; infraAutoPush: boolean; infraAsk: boolean }) => {
     autoPull = v.autoPull; cleanupMissing = v.cleanupMissingWorktrees;
-    infraConf = { project: (v.infraMapProject ?? '').trim(), dir: (v.infraMapDir ?? '').trim() || 'map', manual: (v.infraManualFile ?? '').trim(), interval: Number(v.infraIntervalMinutes) || 0, autoCommit: Boolean(v.infraAutoCommit), ask: v.infraAsk !== false };
+    infraConf = { project: (v.infraMapProject ?? '').trim(), dir: (v.infraMapDir ?? '').trim() || 'map', manual: (v.infraManualFile ?? '').trim(), interval: Number(v.infraIntervalMinutes) || 0, autoCommit: Boolean(v.infraAutoCommit), autoPush: Boolean(v.infraAutoPush), ask: v.infraAsk !== false };
   };
   void settings.get().then(applySettings).catch(() => undefined);
   settings.onChange(next => applySettings(next));
@@ -638,7 +642,7 @@ export default function projectCatalog(bb: BbPluginApi) {
     if (!infraConf.project) return null;
     const project = await bb.sdk.projects.get({ projectId: infraConf.project });
     const source = [...project.sources].filter(item => item.type === 'local_path' && item.hostId && item.path).sort((a, b) => Number(b.isDefault) - Number(a.isDefault))[0];
-    return source ? { hostId: source.hostId!, root: source.path!, dir: infraConf.dir, manualFile: infraConf.manual || null, autoCommit: infraConf.autoCommit } : null;
+    return source ? { hostId: source.hostId!, root: source.path!, dir: infraConf.dir, manualFile: infraConf.manual || null, autoCommit: infraConf.autoCommit, autoPush: infraConf.autoPush } : null;
   }
   const infraDeps: InfraDeps = {
     now: () => Date.now(),
@@ -666,7 +670,7 @@ export default function projectCatalog(bb: BbPluginApi) {
       }));
     },
     async pluginSettings(pluginId) {
-      const result = await bb.sdk.plugins.getSettings({ pluginId }) as unknown as { schema?: Record<string, { secret?: boolean }>; values?: Record<string, unknown> };
+      const result = await bb.sdk.plugins.getSettings({ pluginId }) as unknown as { schema?: Record<string, { secret?: boolean; label?: string; description?: string }>; values?: Record<string, unknown> };
       return { schema: result.schema ?? {}, values: result.values ?? {} };
     },
     async catalog() {
@@ -686,7 +690,7 @@ export default function projectCatalog(bb: BbPluginApi) {
     },
     mapTarget,
     async mapRead(target, files) { return host.call('mapRead', { root: target.root, dir: target.dir, files, manualFile: target.manualFile }, { hostId: target.hostId, timeoutMs: 60_000 }); },
-    async mapWrite(target, files, message) { return host.call('mapWrite', { root: target.root, dir: target.dir, files, commit: target.autoCommit, message }, { hostId: target.hostId, timeoutMs: 120_000 }); },
+    async mapWrite(target, files, message) { return host.call('mapWrite', { root: target.root, dir: target.dir, files, commit: target.autoCommit, push: Boolean(target.autoPush), message }, { hostId: target.hostId, timeoutMs: 120_000 }); },
     warn: message => bb.log.warn(`Project Catalog: ${message}`),
   };
   async function runInfra(write: boolean) {

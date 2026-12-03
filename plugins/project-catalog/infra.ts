@@ -288,6 +288,12 @@ export type BbInfo = {
 
 const HOST_KEY = /host|machine|worker|executor|mac\b|^mac|device|runner|node/i;
 /** Machines a plugin works on, read tolerantly from settings: host ids anywhere, host names under host-like keys. */
+/** Settings that list machines to leave alone (quiet, hide, ignore…), not machines the plugin works on. */
+const EXCLUDING = /quiet|hide|hidden|mute|ignore|exclude|skip|silen|blocklist|deny|не предупрежд|скры|игнор|исключ|не показ|без предупрежд/i;
+export function excludingSettings(schema: Record<string, { label?: string; description?: string } | undefined>): string[] {
+  return Object.entries(schema).filter(([key, field]) => EXCLUDING.test(key) || EXCLUDING.test(field?.label ?? '')).map(([key]) => key);
+}
+
 export function machinesFromSettings(values: Record<string, unknown>, secret: Set<string>, hosts: { id: string; name: string }[]): string[] {
   const byId = new Map(hosts.map(host => [host.id, host.name]));
   const byName = new Map(hosts.map(host => [host.name.toLowerCase(), host.name]));

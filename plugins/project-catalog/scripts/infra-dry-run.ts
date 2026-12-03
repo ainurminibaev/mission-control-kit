@@ -2,7 +2,7 @@
 // the same build/publish code, fed by read-only `bb … --json` calls.
 //
 //   node --import ./tests/register.mjs scripts/infra-dry-run.ts --local-host <имя машины, где запущен> \
-//     [--map <абсолютная папка проекта карты>] [--dir map] [--manual машины-и-доступы.md] [--commit]
+//     [--map <абсолютная папка проекта карты>] [--dir map] [--manual машины-и-доступы.md] [--commit] [--push]
 //
 // Without --map it only prints the summary. Projects on the local machine are
 // read from disk (with git dates); on other connected machines through
@@ -74,10 +74,10 @@ const deps: InfraDeps = {
     return repo ? `${repo}/blob/main/docs/map.md` : null;
   },
   async mapTarget(): Promise<MapTarget | null> {
-    return mapRoot ? { hostId: String(local.id), root: mapRoot, dir: opt('dir') ?? 'map', manualFile: opt('manual') ?? 'машины-и-доступы.md', autoCommit: args.includes('--commit') } : null;
+    return mapRoot ? { hostId: String(local.id), root: mapRoot, dir: opt('dir') ?? 'map', manualFile: opt('manual') ?? 'машины-и-доступы.md', autoCommit: args.includes('--commit'), autoPush: args.includes('--push') } : null;
   },
   async mapRead(target, files) { return mapRead({ root: target.root, dir: target.dir, files, manualFile: target.manualFile }, git); },
-  async mapWrite(target, files, message) { return mapWrite({ root: target.root, dir: target.dir, files, commit: target.autoCommit, message }, gitRunner(undefined, 30_000)); },
+  async mapWrite(target, files, message) { return mapWrite({ root: target.root, dir: target.dir, files, commit: target.autoCommit, push: Boolean(target.autoPush), message }, gitRunner(undefined, 30_000)); },
   warn: message => console.error(`warn: ${message}`),
 };
 
