@@ -59,6 +59,9 @@ test('manual file: known keys with machines, revoked, skip list, unknown heading
   assert.ok(manual.skipFp.has(skip.fp));
   assert.deepEqual(manual.skipPatterns, ['*@work-*', 'client-*']);
   assert.equal(parseManual('совсем другой формат без таблиц').known.size, 0);
+  // Prose of the section may quote `*` or commands: not patterns. A bare `*` in a list is not a pattern either.
+  const prose = parseManual(`## Не ведём в карте\n\nОтпечаток или шаблон в обратных кавычках (\`*\` — любые символы), \`bb catalog infrastructure audit\`.\n\n- \`*\`\n- \`*@mac-*\` — работа вне BB\n`);
+  assert.deepEqual(prose.skipPatterns, ['*@mac-*']);
 });
 
 test('audit: new key, gone key, returned revoked key, offline machine', () => {

@@ -100,10 +100,11 @@ export function parseManual(text: string | null): ManualAccess {
     if (section === 'revoked') { for (const fp of fps) result.revoked.add(fp); continue; }
     if (section === 'skip') {
       for (const fp of fps) result.skipFp.add(fp);
+      // Patterns only from list items and table rows: prose explaining the section may quote `*` or commands.
+      if (!/^\s*([-*+]|\d+[.)])\s|^\s*\|/.test(line)) continue;
       for (const quoted of line.match(/`[^`]+`/g) ?? []) {
         const value = quoted.slice(1, -1).trim();
-        if (value && !FP_RE.test(value) && !value.startsWith('SHA256:')) result.skipPatterns.push(value);
-        FP_RE.lastIndex = 0;
+        if (value && !/\s/.test(value) && !value.startsWith('SHA256:') && value.replace(/\*/g, '').length >= 2) result.skipPatterns.push(value);
       }
       continue;
     }
