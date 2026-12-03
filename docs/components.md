@@ -28,6 +28,7 @@ KodaForge 0.7.101, ChatGPT Realtime 0.1.0; более новая даёт пре
 | `machine-tabs` | свой плагин | `plugins/machine-tabs` | для `project-logo`, `project-catalog` | — |
 | `project-logo` | свой плагин | `plugins/project-logo` | зависит от `machine-tabs` | — |
 | `project-catalog` | свой плагин | `plugins/project-catalog` | зависит от `machine-tabs` | — |
+| `shared-guides` («Общие правила для агентов») | свой плагин | `plugins/shared-guides` | навыки за блоками общих инструкций; блоки `[project memory]` и `[infrastructure map]` для каждого треда | настройки `mapProject`, `mapLocation` (карта инфраструктуры) |
 | `project-machine-setup` | свой плагин | `plugins/project-machine-setup` | — | — |
 | `subthread-autocollapse` | свой плагин | `plugins/subthread-autocollapse` | — | — |
 | `offline-quiet` | свой плагин | `plugins/offline-quiet` | — | — |

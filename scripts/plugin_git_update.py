@@ -36,4 +36,8 @@ if ready(plugin):
 if args.action == "check":
     raise SystemExit(1)
 subprocess.run(["bb", "plugin", "update", args.plugin, "--yes"], check=True)
+if not ready(installed()):
+    # A 0.x caret range (^0.2.0) never admits the next minor (0.3.0): widen the
+    # saved range in place; BB keeps settings and secrets and refuses downgrades.
+    subprocess.run(["bb", "plugin", "update", args.plugin, "--range", "^" + args.version, "--yes"], check=True)
 raise SystemExit(0 if ready(installed()) else args.plugin + " did not reach " + args.version)
