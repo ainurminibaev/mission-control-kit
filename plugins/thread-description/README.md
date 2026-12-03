@@ -21,7 +21,7 @@ excerpts of the conversation go to that provider.
 
 Model choice, settings and troubleshooting: `skills/thread-description/SKILL.md`.
 
-Backup and restore of everything stored (descriptions, recaps, statistics): `bb thread-description export --out <file>` and `import <file>` — before reinstalling the plugin, which wipes its data.
+Backup and restore of everything stored (descriptions, recaps, statistics): `bb thread-description export --out <file>` and `import <file>` — before reinstalling the plugin. On the BB version checked the storage survived `bb plugin remove`, but do not rely on it: export before a reinstall anyway.
 
 ```bash
 npm ci && npm run typecheck && npm test

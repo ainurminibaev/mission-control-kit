@@ -9,7 +9,7 @@ import {
   type Entry, type Message, type Mode,
 } from './logic';
 
-const PLUGIN_VERSION = '0.1.2';
+const PLUGIN_VERSION = '0.1.3';
 const WORKER_TIMEOUT_MS = 3 * 60_000;
 const MAX_QUEUE = 50;
 const WORKER_TITLE = 'Thread description worker';

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-thread-description",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "Keeps a short description and a recap for every BB thread and subthread",
   "engines": {

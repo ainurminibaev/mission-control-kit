@@ -2605,8 +2605,11 @@ Shared Guides 0.3.0 (03.12.2026, по просьбе владельца): ото
 этого репозитория, теги `image-gen/vX.Y.Z`; дом — bb-config (`config/plugin-homes.json`).
 В наборе (`config/bundle.json`) он необязательный: ставится по выбору
 (`scripts/bundle.py choose --take image-gen`), потому что требует входа Codex. Прежний
-приватный репозиторий `bb-plugin-image-gen` — старый источник; установка автора может ещё
-стоять из него, перевод — `scripts/plugin_git_source.py --apply image-gen` из релиза.
+приватный репозиторий `bb-plugin-image-gen` — старый источник. `scripts/plugin_git_source.py`
+его не переводит (он переносит только `path:`-установки); перевод с чужого Git-источника —
+`bb plugin remove image-gen` → `bb plugin install 'git:…bb-config.git@^0.1.0' --subdirectory
+plugins/image-gen --tag-prefix image-gen/ --yes` → вернуть настройки (секрет `openaiApiKey`, если
+задан, — заново через настройки плагина). Перед этим — нет ли идущих заданий (`bb image-gen services`: все `busy: false`).
 
 Что делает: Codex-треды рисуют сами встроенным `image_gen`. Остальные провайдеры получают
 инструменты `image_generate`, `image_edit`, `image_status`, `image_cancel`, `image_retry`,
