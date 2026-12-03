@@ -101,7 +101,9 @@ export type Decision =
        skipped: readonly string[] } & Target)
   | { kind: 'wait'; until: number; stepId: string | null; waitingSince: number; reason: 'exhausted' | 'unknown' | 'busy';
       /** reason busy: сколько ходов уже идёт на ступени. */
-      running?: number }
+      running?: number;
+      /** 0.4.23: reason unknown — машина ступени не на связи (не квота). */
+      offline?: boolean }
   | { kind: 'ask-owner'; reason: 'wait-too-long' | 'no-reset-known'; earliestReset: number | null }
   | { kind: 'unavailable'; reason: 'no-steps' | 'profile-disabled' | 'unknown-profile' | 'unknown-model' };
 
@@ -337,6 +339,9 @@ export function selectStep(input: SelectInput): Decision {
   return { kind: 'run', fromStepId: thread.currentStepId, switched, returning, pendingReturn, ...target(chosen) };
 }
 
+/** 0.4.23: перепроверка машины ступени, которая не на связи. */
+export const OFFLINE_RECHECK_MINUTES = 1;
+
 /** Пауза перепроверки занятой ступени. */
 export const BUSY_RECHECK_MS = 5_000;
 
@@ -356,9 +361,13 @@ function waitOrAsk(all: readonly Candidate[], input: SelectInput): Decision {
     return { kind: 'ask-owner', reason: 'wait-too-long', earliestReset: first.health.resetsAt };
   }
   // Сброс неизвестен, но есть ступени с неизвестной квотой — перепроверить через recheckMinutes.
-  if (all.some(c => c.health.available && c.health.unknown)) {
-    const until = now + config.policies.recheckMinutes * 60_000;
-    if (until - since <= limitMs) return { kind: 'wait', until, stepId: null, waitingSince: since, reason: 'unknown' };
+  // 0.4.23: машина ступени не на связи, а квота не исчерпана (BB только что перезапустился,
+  // демон машины ещё подключается) — тоже не вопрос владельцу: перепроверка через минуту.
+  const offline = all.some(c => !c.health.available && c.health.unknown && !c.health.exhausted);
+  if (offline || all.some(c => c.health.available && c.health.unknown)) {
+    const minutes = offline ? Math.min(config.policies.recheckMinutes, OFFLINE_RECHECK_MINUTES) : config.policies.recheckMinutes;
+    const until = now + minutes * 60_000;
+    if (until - since <= limitMs) return { kind: 'wait', until, stepId: null, waitingSince: since, reason: 'unknown', ...(offline ? { offline: true } : {}) };
   }
   return { kind: 'ask-owner', reason: 'no-reset-known', earliestReset: null };
 }

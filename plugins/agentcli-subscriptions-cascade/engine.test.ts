@@ -222,3 +222,15 @@ test('S4: возврат на приоритетную ступень — тол
     thread: { ...input({}).thread, currentStepId: MAC_GW, switchedAt: NOW - 40 * 60_000 } });
   assert.equal(unknown.kind === 'run' && unknown.stepId, MAC_GW);
 });
+
+test('0.4.23: машины ступеней не на связи (BB перезапустился) — перепроверка через минуту, не вопрос владельцу', () => {
+  // Форма из limits.ts: машина не на связи — available: false, unknown: true.
+  const down: StepHealth = { available: false, exhausted: false, unknown: true, resetsAt: null, reason: 'машина не на связи' };
+  const all = Object.fromEntries([TRU_MAX, MAC_GW, UA_PRO, MAC_CODEX, UA_CODEX].map(id => [id, down]));
+  assert.deepEqual(selectStep(input(all)), { kind: 'wait', until: NOW + 60_000, stepId: null, waitingSince: NOW, reason: 'unknown', offline: true });
+  const mixed = { ...allClaudeOut(null), [MAC_CODEX]: exhausted(null), [UA_CODEX]: down };
+  assert.equal((d => d.kind === 'wait' && d.offline)(selectStep(input(mixed))), true, 'остальное исчерпано без срока, одна машина не на связи');
+  assert.equal(selectStep(input(all, { thread: thread({ waitingSince: NOW - 7 * 3_600_000 }) })).kind, 'ask-owner', 'ждём не дольше порога');
+  const gone = Object.fromEntries([TRU_MAX, MAC_GW, UA_PRO, MAC_CODEX, UA_CODEX].map(id => [id, offline]));
+  assert.equal(selectStep(input(gone)).kind, 'ask-owner', 'ступень не готова (не связь) — по-прежнему вопрос владельцу');
+});

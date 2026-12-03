@@ -521,6 +521,20 @@ test('S14: provider-retry после лимита — свой тред: ready /
   assert.deepEqual(await off.routes.retryAvailability('thr_1'), { kind: 'not-routed' });
 });
 
+test('0.4.23: provider-retry — машины ступеней не на связи: повтор через минуту, а не «срок сброса неизвестен»', async () => {
+  const down = { available: false, exhausted: false, unknown: true, resetsAt: null, reason: 'машина не на связи' };
+  const ready = routeFixture({});
+  await ready.routes.routeTurn(turn);
+  const fx = routeFixture({ health: Object.fromEntries([TRU_MAX, MAC_GW, UA_PRO, MAC_CODEX, UA_CODEX].map(id => [id, down])) });
+  fx.store.set('thr_1', ready.store.get('thr_1')!);
+  const now = Date.parse('2026-11-27T12:00:00Z');
+  assert.deepEqual(await fx.routes.retryAvailability('thr_1'), { kind: 'blocked', retryAt: now + 60_000 });
+  const refused = await fx.routes.routeTurn(turn);
+  assert.equal(refused.action, 'refuse');
+  assert.ok(refused.action === 'refuse' && refused.retryable && refused.retryAs === 'limit', 'отказ с повтором, как лимит');
+  assert.match(refused.action === 'refuse' ? refused.message : '', /не на связи/u);
+});
+
 test('маршрут: рабочую папку пишет другой живой тред — ждём с таймаутом; освободилась — ход идёт; нет — понятный отказ', async () => {
   let clock = Date.parse('2026-11-27T12:00:00Z');
   const busy: SyncOutcome = { ok: false, reason: 'busy', message: 'Рабочую папку сейчас пишет другой тред (thr_x) на Mac', conflicts: [], timings: [], notices: [] };
