@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.54.0",
+  "title": "Общие правила для агентов 0.3.0: карта инфраструктуры BB",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "shared-guides-0-3-0",
+      "title": "Общие правила для агентов 0.3.0 — карта инфраструктуры BB: навык и блок для всех тредов",
+      "component": "shared-guides",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "shared-guides",
+        "0.3.0"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "shared-guides",
+        "0.3.0"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "shared-guides",
+        "0.3.0"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег shared-guides/v0.2.0."
+    }
+  ]
+}
