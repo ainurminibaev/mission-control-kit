@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bindingEpoch } from './config.ts';
 import { grant } from './consent.ts';
-import { buildPlan, nextThreadState, selectStep, type Attempt, type HealthLookup, type SelectInput } from './engine.ts';
+import { buildPlan, nextThreadState, routeAttempts, selectStep, type Attempt, type HealthLookup, type SelectInput } from './engine.ts';
 import {
   ACCOUNTS, MAC, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, UA, UA_CODEX, UA_PRO,
   config, exhausted, offline, ok, thread, unknown,
@@ -233,4 +233,17 @@ test('0.4.23: машины ступеней не на связи (BB перез�
   assert.equal(selectStep(input(all, { thread: thread({ waitingSince: NOW - 7 * 3_600_000 }) })).kind, 'ask-owner', 'ждём не дольше порога');
   const gone = Object.fromEntries([TRU_MAX, MAC_GW, UA_PRO, MAC_CODEX, UA_CODEX].map(id => [id, offline]));
   assert.equal(selectStep(input(gone)).kind, 'ask-owner', 'ступень не готова (не связь) — по-прежнему вопрос владельцу');
+});
+
+test('0.4.24: в плане исключённая профилем ступень — «excluded», и после выбранной (план возврата), а не «reserve»', () => {
+  const c = config();
+  const auto = c.profiles.find(p => p.id === 'auto')!;
+  auto.excludedSteps = [MAC_GW, UA_PRO, UA_CODEX];
+  // Возврат на Tru: Tru выбран первым, исключённые идут после него.
+  const back = input({}, { config: c });
+  const decision = selectStep(back);
+  assert.deepEqual(pick(decision), ['run', TRU_MAX, 'claude-opus-5-5']);
+  const statuses = routeAttempts(back, decision.kind === 'run' ? decision : null);
+  for (const a of statuses.filter(x => [MAC_GW, UA_PRO, UA_CODEX].includes(x.stepId))) assert.equal(a.status, 'excluded', `${a.stepId}: ${a.status}`);
+  assert.ok(statuses.some(a => a.stepId === MAC_CODEX && a.status === 'reserve'), 'не исключённая — в резерве');
 });

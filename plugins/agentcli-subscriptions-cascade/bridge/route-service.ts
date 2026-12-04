@@ -76,6 +76,14 @@ export interface ThreadInfo {
 const ownerZone = (config: CascadeConfig): { timeZone?: string } =>
   config.policies.ownerTimeZone ? { timeZone: config.policies.ownerTimeZone } : {};
 
+/**
+ * 0.4.24: кандидат перечитывания квоты перед ходом. `returnTo` — ступень, на которую тред должен
+ * вернуться: её квота читается надёжно (свой срок, один повтор, `readForReturn`).
+ */
+export interface FreshenCandidate { stepId: string; unknown: boolean; returnTo?: boolean; modelId?: string | null }
+/** 0.4.24: ступени возврата, квоту которых прочитать не удалось, с причиной. */
+export interface FreshenResult { failed: { stepId: string; reason: string }[] }
+
 function worktreeInfo(threadId: string, info: ThreadInfo | null, path?: string | null): Pick<ThreadInfo, 'gitWorktree'> {
   return { gitWorktree: info?.gitWorktree === true || [info?.workspacePath, path].some(value => value && threadFromWorkspace(value) === threadId) };
 }
@@ -165,7 +173,7 @@ export interface RouteDeps {
   /**
    * 0.4.17: один параллельный опрос в пределах общего бюджета перед повторным выбором.
    */
-  freshenLimits?(config: CascadeConfig, steps: readonly { stepId: string; unknown: boolean }[], force: boolean): Promise<void>;
+  freshenLimits?(config: CascadeConfig, steps: readonly FreshenCandidate[], force: boolean): Promise<void | FreshenResult>;
   /** Событие лимита из потока CLI → монитор лимитов. */
   observeLimit(config: CascadeConfig, step: Step, observation: LimitObservation): void;
   threadInfo(threadId: string): Promise<ThreadInfo | null>;
@@ -1047,6 +1055,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       };
       mark('машина, согласия, писатель');
       let decision: Decision = pick();
+      /** 0.4.24: строка ленты — возврат не сделан, потому что квоту ступени возврата прочитать не удалось. */
+      let returnNote: RouteNote | null = null;
       if (deps.freshenLimits) {
         const context = selection(deps.now());
         const profile = resolveProfile(config, profileId);
@@ -1065,10 +1075,32 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
                 attempt.stepId === decision.stepId && attempt.modelId === decision.modelId) break;
           }
         }
-        await deps.freshenLimits(config, [...candidates].map(([stepId, unknown]) => ({ stepId, unknown })), input.refreshQuota === true)
-          .catch(error => warn(`свежие лимиты перед ходом: ${String(error)}`));
+        // 0.4.24: ступень, на которую тред должен вернуться, но квота её неизвестна (S4 не даёт
+        // вернуться по «неизвестно»), — читается надёжно: свой срок и один повтор.
+        const back = decision.kind === 'run' ? decision.pendingReturn : null;
+        // Правило «не раньше N минут после перехода» ещё держит — читать надёжно незачем.
+        const gateOpen = context.thread.switchedAt === null || deps.now() - context.thread.switchedAt >= config.policies.returnAfterMinutes * 60_000;
+        const backUnknown = back && gateOpen ? context.health(back.stepId, back.modelId).unknown : false;
+        const list: FreshenCandidate[] = [...candidates].map(([stepId, unknown]) => ({ stepId, unknown }));
+        if (back && backUnknown) {
+          const at = list.findIndex(c => c.stepId === back.stepId);
+          const item: FreshenCandidate = { stepId: back.stepId, unknown: true, returnTo: true, modelId: back.modelId };
+          if (at === -1) list.push(item); else list[at] = item;
+        }
+        const freshened = await deps.freshenLimits(config, list, input.refreshQuota === true)
+          .catch(error => { warn(`свежие лимиты перед ходом: ${String(error)}`); return undefined; });
         decision = pick();
         mark('свежие лимиты профиля');
+        const failed = back && freshened ? freshened.failed.find(f => f.stepId === back.stepId) : undefined;
+        if (failed && decision.kind === 'run' && decision.pendingReturn?.stepId === back!.stepId) {
+          const name = (t: { stepId: string; hostId: string; providerId: string; modelId: string | null }) => {
+            const l = stageLabel(config, t);
+            return [l.machine, l.provider].filter(Boolean).join(' · ');
+          };
+          returnNote = { kind: 'notice', stepId: back!.stepId,
+            message: `Остался на ${name(decision)}: квоту ${name(back!)} прочитать не удалось (${failed.reason}) — вернусь, когда она прочитается.`.slice(0, 300) };
+          warn(`ход ${input.threadId}: возврат на ${back!.stepId} не сделан — квота не прочитана: ${failed.reason}`);
+        }
       }
       // Правило потомков исчерпано, выключено или не приняло ход: режим `fallback` — ход по
       // «Авто» без S11; `wait` (по умолчанию) — ждать сброса или спросить владельца (0.3.5).
@@ -1086,6 +1118,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         }
       }
       const busyNotes: RouteNote[] = [];
+      if (returnNote) busyNotes.push(returnNote);
       if (codexFallback && !stored.codexFallback) busyNotes.push({ kind: 'notice', message: codexFallback.slice(0, 300) });
       // Машина родителя ушла из каскада — правило S11 не держит подтред (0.3.1).
       if (!codexRouted && parentHomeMissing(config, engine)) {
@@ -1200,7 +1233,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         // отдаёт повтор мосту ${decision.providerId}; согласие на ступень переживает повтор.
         const message = `Переход на ${to.provider ?? decision.providerId} · ${to.machine}: ход повторится автоматически уже на ${to.provider ?? decision.providerId}.`;
         await save({ ...stored, carryConsent: stored.carryConsent && stored.carryConsent.stepId === decision.stepId ? stored.carryConsent : null });
-        return { action: 'refuse', retryable: true, retryAs: 'limit', message, notes: [{ kind: 'switch', reason: 'limit', from: stored.lastRun ? stageLabel(config, stored.lastRun) : null, to, stepId: decision.stepId, plan, ...ownerZone(config) }] };
+        return { action: 'refuse', retryable: true, retryAs: 'limit', message, notes: [{ kind: 'switch', reason: decision.returning ? 'return' : 'limit', from: stored.lastRun ? stageLabel(config, stored.lastRun) : null, to, stepId: decision.stepId, plan, ...ownerZone(config) }] };
       }
       const prev = stored.lastRun;
       const local = bridgeHost !== null && decision.hostId === bridgeHost;

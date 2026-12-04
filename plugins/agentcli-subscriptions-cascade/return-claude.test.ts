@@ -102,3 +102,59 @@ test('0.4.24: пояс владельца из общих настроек ид�
     assert.equal(sw.timeZone, zone);
   }
 });
+
+const unknownQuota: StepHealth = { available: true, exhausted: false, unknown: true, resetsAt: null, reason: 'квота неизвестна: данные устарели' };
+
+for (const readOk of [true, false]) {
+  test(`0.4.24: на Codex, квота Claude устарела → ${readOk ? 'перечитана → возврат на Claude' : 'не прочитана → тред остался, причина в ленте'}`, async () => {
+    const health = { current: { ...allClaudeOut } as Record<string, StepHealth> };
+    const c = { current: cfg() };
+    const w = world(c, health);
+    const asked: { stepId: string; returnTo?: boolean }[][] = [];
+    // Мост маршрута с чтением лимитов перед ходом (как server.ts): ступень возврата помечена returnTo.
+    const routes = createRouteService({
+      loadConfig: async () => c.current, accounts: () => ACCOUNTS, health: () => id => health.current[id] as StepHealth ?? ok, refreshLimits: async () => {}, observeLimit: () => {},
+      threadInfo: async id => ({ projectId: 'proj_1', hostId: TRU, parentThreadId: id === 'thr_root' ? null : 'thr_root', providerId: 'subscriptions-cascade', isolatedWorkspace: false }),
+      load: async id => w.store.get(id), save: async (id, s) => { w.store.set(id, s); },
+      sync: { prepareTurn: async () => ({ ok: true as const, cwd: '/srv/replica', env: {}, timings: [], notices: [] }), finishTurn: async () => ({ ok: true as const, cwd: '/srv/replica', env: {}, timings: [], notices: [] }) },
+      now: () => clock,
+      freshenLimits: async (_config, steps) => {
+        asked.push(steps.map(s => ({ stepId: s.stepId, returnTo: s.returnTo })));
+        const back = steps.find(s => s.returnTo);
+        if (!back) return { failed: [] };
+        if (readOk) { health.current = { ...health.current, [back.stepId]: ok }; return { failed: [] }; }
+        return { failed: [{ stepId: back.stepId, reason: 'источник квоты не ответил за 12 с' }] };
+      },
+    });
+    let clock = NOW;
+    let n = 0;
+    const turn = async () => {
+      const peek = await routes.peekProvider({ threadId: 'thr_child', requestedModel: 'auto' });
+      return routes.routeTurn({ threadId: 'thr_child', projectId: 'proj_1', provider: peek.providerId ?? 'claude-code', requestedModel: 'auto', cwd: '/srv/p', turnKey: `r${n++}` });
+    };
+    const first = await turn();
+    assert.ok(first.action === 'run' && first.providerId === 'codex', JSON.stringify(first));
+    // Ход на Claude прошёл давно, показание устарело: квота Claude «неизвестна», не исчерпана.
+    health.current = { ...allClaudeOut, [TRU_MAX]: unknownQuota };
+    clock += 6 * 60_000;
+    let next = await turn();
+    assert.ok(asked.at(-1)!.some(s => s.stepId === TRU_MAX && s.returnTo), `ступень возврата помечена: ${JSON.stringify(asked.at(-1))}`);
+    if (readOk) {
+      // Провайдер меняется (Codex → Claude): маршрут отказывает с повтором, повтор идёт уже на Claude.
+      assert.ok(next.action === 'refuse' && next.retryable, JSON.stringify(next));
+      const line = next.notes.find(x => x.kind === 'switch');
+      assert.ok(line && line.kind === 'switch' && line.reason === 'return', 'переход назван возвратом, не «лимит»');
+      next = await turn();
+    }
+    assert.ok(next.action === 'run', JSON.stringify(next));
+    if (readOk) {
+      assert.equal(next.providerId, 'claude-code');
+      assert.equal(next.stepId, TRU_MAX);
+    } else {
+      assert.equal(next.providerId, 'codex', 'тред остался на запасной ступени');
+      const line = next.notes.find(x => x.kind === 'notice');
+      assert.ok(line && line.kind === 'notice' && /прочитать не удалось \(источник квоты не ответил за 12 с\)/.test(line.message), JSON.stringify(next.notes));
+      assert.ok(!next.notes.some(x => x.kind === 'switch'));
+    }
+  });
+}

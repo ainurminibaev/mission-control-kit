@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Reading, Stage } from './adapter.ts';
 import { claudeEventReading, codexEventReading } from './adapters.ts';
-import { describeReading, healthFromReading, LimitMonitor, mergeReading, readingFromPackageUsage, readingFromUsageLimits, toInstant, windowAppliesTo } from './limits.ts';
+import { describeReading, healthFromReading, LimitMonitor, mergeReading, readForReturn, readingFromPackageUsage, readingFromUsageLimits, toInstant, windowAppliesTo } from './limits.ts';
 import { NOW } from './fixtures.ts';
 
 const stage: Stage = { hostId: 'host_tru', provider: 'claude-code', profileRef: 'default', authority: 'subscription', bindingEpoch: 'e1' };
@@ -186,4 +186,62 @@ test('0.3.5: опоздавший ответ источника (дольше б
   const after = monitor.current(st);
   assert.equal(after?.kind, 'sample', 'поздний ответ сохранён');
   assert.equal(healthFromReading(after, null, { connected: true, now: Date.now(), policies }).unknown, false);
+});
+
+test('0.4.24: событие CLI без процента (rate_limit_event «allowed») не стирает известную квоту', () => {
+  const snapshot = readingFromUsageLimits(usage([{ kind: 'session', label: 'Current session', usedPercent: 13 }, { kind: 'weekly', label: 'Weekly limit', usedPercent: 48 }]), stage, NOW, true);
+  const event = claudeEventReading(stage, { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: Math.floor(NOW / 1000) + 3600, rateLimitType: 'five_hour' } }, NOW + 5_000)!;
+  const merged = mergeReading(snapshot, event, NOW + 5_000);
+  assert.ok(merged.kind === 'sample');
+  assert.equal(merged.windows.length, 2, 'окна снимка остались');
+  assert.equal(merged.coverage, 'snapshot');
+  assert.equal(merged.subjectRef, 'acc-1');
+  const h = healthFromReading(merged, 'opus', { connected: true, now: NOW + 14_000, policies });
+  assert.equal(h.unknown, false, h.reason ?? '');
+  // Событие с процентом обновляет своё окно и тоже ничего не стирает.
+  const withPercent = claudeEventReading(stage, { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', utilization: 0.2, rateLimitType: 'five_hour' } }, NOW + 6_000)!;
+  const again = mergeReading(merged, withPercent, NOW + 6_000);
+  assert.ok(again.kind === 'sample' && again.windows.length === 3);
+  // Отказ по лимиту в событии по-прежнему виден.
+  const rejected = claudeEventReading(stage, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(NOW / 1000) + 3600 } }, NOW + 7_000)!;
+  assert.equal(healthFromReading(mergeReading(again, rejected, NOW + 7_000), 'opus', { connected: true, now: NOW + 8_000, policies }).exhausted, true);
+});
+
+function returnMonitor(reads: (() => Promise<Reading>)[]) {
+  let calls = 0;
+  const monitor = new LimitMonitor(() => ({
+    provider: 'claude-code', supports: () => ({ poll: true, events: true }),
+    read: () => { const r = reads[Math.min(calls, reads.length - 1)]!; calls++; return r(); },
+    onNativeEvent: () => null,
+  }));
+  return { monitor, calls: () => calls };
+}
+const okRead = () => Promise.resolve(readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 48 }]), stage, Date.now(), true));
+const never = () => new Promise<Reading>(() => undefined);
+
+test('0.4.24: ступень возврата — устаревшее показание перечитано, квота известна', async () => {
+  const { monitor, calls } = returnMonitor([okRead]);
+  monitor.ingest(stage, readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 40 }]), stage, Date.now() - 60 * 60_000, true), Date.now() - 60 * 60_000);
+  const before = healthFromReading(monitor.current(stage), null, { connected: true, now: Date.now(), policies: { ...policies, staleOkMinutes: 15 } });
+  assert.equal(before.unknown, true, 'старое показание — квота неизвестна');
+  const reason = await readForReturn(monitor, stage, { modelId: null, connected: true, now: () => Date.now(), policies: { ...policies, staleOkMinutes: 15 }, readMs: 50, retryMs: 50 });
+  assert.equal(reason, null);
+  assert.equal(calls(), 1);
+});
+
+test('0.4.24: ступень возврата — первое чтение ошибкой, повтор успешен', async () => {
+  const { monitor, calls } = returnMonitor([() => Promise.reject(new Error('сбой')), okRead]);
+  const reason = await readForReturn(monitor, stage, { modelId: null, connected: true, now: () => Date.now(), policies, readMs: 50, retryMs: 50 });
+  assert.equal(reason, null);
+  assert.equal(calls(), 2, 'один повтор');
+});
+
+test('0.4.24: ступень возврата — чтение не уложилось в свой срок и повтор, причина названа', async () => {
+  const { monitor } = returnMonitor([never]);
+  monitor.ingest(stage, readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 40 }]), stage, Date.now() - 60 * 60_000, true), Date.now() - 60 * 60_000);
+  const reason = await readForReturn(monitor, stage, { modelId: null, connected: true, now: () => Date.now(), policies: { ...policies, staleOkMinutes: 15 }, readMs: 20, retryMs: 20 });
+  assert.equal(reason, 'источник квоты не ответил за 0 с');
+  const empty = returnMonitor([never]).monitor;
+  assert.equal(await readForReturn(empty, stage, { modelId: null, connected: true, now: () => Date.now(), policies, readMs: 20, retryMs: 20 }), 'источник квоты не ответил за 0 с');
+  assert.equal(await readForReturn(empty, stage, { modelId: null, connected: false, now: () => Date.now(), policies }), 'машина не на связи');
 });

@@ -22,7 +22,7 @@ import { digestMap, nativeBridgeStatus, type NativeBridgeStatus } from './digest
 import { executorRpcContract, PROVIDER_RETRY_AVAILABILITY, retryAvailabilityContract, type LimitObservation } from './route-contract.ts';
 import type { Consent } from '../consent.ts';
 import type { ThreadEventRow } from './handoff.ts';
-import { RETIRED, bypassLine, createRouteService, rememberMachineLabels, type RouteDeps, type RouteService, type StoredThreadState, type SyncPort, type ThreadInfo } from './route-service.ts';
+import { RETIRED, bypassLine, createRouteService, rememberMachineLabels, type FreshenCandidate, type FreshenResult, type RouteDeps, type RouteService, type StoredThreadState, type SyncPort, type ThreadInfo } from './route-service.ts';
 
 export interface ExecutorDeps {
   providerId: string;
@@ -57,7 +57,7 @@ export interface ExecutorDeps {
   health(config: CascadeConfig, threadId: string): HealthLookup;
   refreshLimits(config: CascadeConfig, steps: readonly Step[]): Promise<void>;
   /** 0.4.14: перечитать показание выбранной ступени, если оно устарело; true — перечитано. */
-  freshenLimits?(config: CascadeConfig, steps: readonly { stepId: string; unknown: boolean }[], force: boolean): Promise<void>;
+  freshenLimits?(config: CascadeConfig, steps: readonly FreshenCandidate[], force: boolean): Promise<void | FreshenResult>;
   observeLimit(config: CascadeConfig, step: Step, event: unknown): void;
   sync: SyncPort | null;
 }

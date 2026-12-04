@@ -110,13 +110,17 @@ export function mergeReading(prev: Reading | undefined, next: Reading, now: Inst
     return held.length > 0 ? { ...prev, windows: held, coverage: 'partial' } : next;
   }
   const byKey = new Map(next.windows.map(w => [windowKey(w), w]));
+  // 0.4.24: частичное показание (событие CLI: rate_limit_event «allowed» без процента, строка
+  // статуса) говорит только о своих окнах. Прочие окна снимка остаются, и квота не становится
+  // «неизвестной» после каждого хода (до этого событие без окон стирало снимок целиком).
+  const partial = next.coverage === 'partial';
   for (const w of prev.windows) {
     const fresh = byKey.get(windowKey(w));
     const stamp = (x: WindowSample) => x.observedAt ?? -1;
     if (fresh && stamp(fresh) < stamp(w) && w.timeBasis !== 'unknown-cache') byKey.set(windowKey(w), w);  // запоздалое не заменяет новое
-    if (!fresh && held.includes(w)) byKey.set(windowKey(w), w);
+    if (!fresh && (held.includes(w) || partial)) byKey.set(windowKey(w), w);
   }
-  return { ...next, windows: [...byKey.values()] };
+  return { ...next, ...(partial ? { coverage: prev.coverage, ...(prev.subjectRef && !next.subjectRef ? { subjectRef: prev.subjectRef } : {}) } : {}), windows: [...byKey.values()] };
 }
 
 /** Относится ли окно к модели: окна аккаунта и пакета — ко всем; модельное — к своей модели. */
@@ -326,4 +330,40 @@ export class LimitMonitor {
     if (reading.kind === 'sample' && reading.bindingEpoch !== stage.bindingEpoch) return;
     this.readings.set(key, mergeReading(this.readings.get(key), reading, now, this.threshold));
   }
+}
+
+/** 0.4.24: срок чтения квоты ступени, на которую тред должен вернуться, и срок одного повтора. */
+export const RETURN_READ_MS = 8_000;
+export const RETURN_RETRY_MS = 4_000;
+
+/**
+ * 0.4.24: надёжное чтение квоты ступени возврата перед ходом. Возврат на приоритетную ступень
+ * идёт только по известной квоте, поэтому её не читают «в пределах общего бюджета» (4 с), как
+ * остальные ступени: свой срок и один повтор. Повтор либо дожидается того же запроса (он не
+ * обрывается по сроку), либо, если чтение кончилось ошибкой, делает новый.
+ * Возвращает null — квота известна и свежа; иначе — причину, почему прочитать не удалось.
+ */
+export async function readForReturn(monitor: Pick<LimitMonitor, 'current' | 'refresh'>, stage: Stage, args: {
+  modelId: string | null; connected: boolean; now: () => Instant;
+  policies: Pick<Policies, 'minRemainingPercent' | 'positiveFreshSeconds'> & { staleOkMinutes?: number; packageFreshMinutes?: number };
+  force?: boolean; readMs?: number; retryMs?: number;
+}): Promise<string | null> {
+  const health = () => healthFromReading(monitor.current(stage), args.modelId, { connected: args.connected, now: args.now(), policies: args.policies });
+  if (!args.connected) return health().reason ?? 'машина не на связи';
+  const known = () => { const h = health(); return !h.unknown || h.exhausted; };
+  if (!args.force && known() && !readingStale(monitor.current(stage), args.now(), args.policies.positiveFreshSeconds)) return null;
+  const start = monitor.current(stage);
+  const budgets = [args.readMs ?? RETURN_READ_MS, args.retryMs ?? RETURN_RETRY_MS];
+  for (const ms of budgets) {
+    const before = monitor.current(stage);
+    await monitor.refresh(stage, ms).catch(() => undefined);
+    const after = monitor.current(stage);
+    // Новое показание получено и квота по нему известна — решение о возврате можно принимать.
+    if (after !== before && known()) return null;
+  }
+  const reading = monitor.current(stage);
+  const seconds = Math.round(budgets.reduce((a, b) => a + b, 0) / 1000);
+  // Показание не сменилось ни разу (или осталась только отметка срока) — источник не ответил.
+  if (reading === start || (reading?.kind === 'unknown' && reading.reason === 'timeout')) return `источник квоты не ответил за ${seconds} с`;
+  return (health().reason ?? 'квота неизвестна').replace(/^квота неизвестна: /, '');
 }

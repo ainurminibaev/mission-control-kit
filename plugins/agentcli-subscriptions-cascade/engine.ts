@@ -462,8 +462,10 @@ export function routeAttempts(input: SelectInput, chosen: Target | null, ownerSk
   const selected = chosen ? plan.findIndex(a => a.skip === null && a.stepId === chosen.stepId && a.modelId === chosen.modelId) : -1;
   return plan.map((a, index) => {
     if (index === selected) return { ...a, status: 'selected' };
-    if (selected !== -1 && index > selected) return { ...a, status: 'reserve' };
+    // 0.4.24: исключённая профилем (или не для подтреда, без модели) ступень так и показана —
+    // и после выбранной попытки, а не «в резерве» (план возврата показывал её резервом).
     if (a.skip) return { ...a, status: a.skip };
+    if (selected !== -1 && index > selected) return { ...a, status: 'reserve' };
     if (ownerSkipped.includes(a.stepId)) return { ...a, status: 'owner-skipped' };
     const h = input.health(a.stepId, a.modelId);
     const reason = h.reason?.slice(0, 120);

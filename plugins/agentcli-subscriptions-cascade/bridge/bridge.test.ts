@@ -295,7 +295,9 @@ test('0.4.18: первый ход, пропуски и переход несут
   const local = await first.routes.routeTurn(turn);
   const localNote = local.notes.find(note => note.kind === 'run');
   assert.equal(localNote?.plan?.attempts[0]?.status, 'selected');
-  assert.ok(localNote?.plan?.attempts.slice(1).every(attempt => attempt.status === 'reserve'));
+  // 0.4.24: после выбранной — резерв; пропущенная планом ступень (нет модели, исключена) — со своей причиной.
+  assert.ok(localNote?.plan?.attempts.slice(1).every(attempt => ['reserve', 'no-model', 'excluded', 'subthread'].includes(attempt.status)));
+  assert.ok(localNote?.plan?.attempts.slice(1).some(attempt => attempt.status === 'reserve'));
 
   const reset = Date.parse('2026-11-27T15:40:00Z');
   const health = { [TRU_MAX]: { ...exhausted(reset), window: '7 дней' }, [MAC_GW]: unknown };

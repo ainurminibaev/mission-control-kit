@@ -12,7 +12,7 @@ import {
 } from './contract.ts';
 import { toDiscoveredAccount } from './discovery.ts';
 import { registerExecutor } from './bridge/server-register.ts';
-import { describeReading, healthFromReading, LimitMonitor, PollGate, readingFromUsageLimits, readingStale } from './limits.ts';
+import { describeReading, healthFromReading, LimitMonitor, PollGate, readForReturn, readingFromUsageLimits, readingStale } from './limits.ts';
 import { RETIRED } from './bridge/route-service.ts';
 import { checkStep, limitsReport, tauStateOf, withReadiness, type StepCheck } from './readiness.ts';
 import { applyAutoMatches, resolveCell, suggestRows } from './models.ts';
@@ -120,7 +120,19 @@ export default async function plugin(bb: BbPluginApi) {
     freshenLimits: async (config, candidates, force) => {
       const now = Date.now();
       const budget = Math.min(FRESHEN_BUDGET_MS, config.policies.preTurnBudgetMs);
-      const jobs = candidates.flatMap(({ stepId, unknown }) => {
+      // 0.4.24: ступень, на которую тред должен вернуться, — надёжное чтение (свой срок, один повтор);
+      // общий бюджет остальных ступеней и общие политики не меняются.
+      const returns = Promise.all(candidates.filter(c => c.returnTo).map(async ({ stepId, modelId }) => {
+        const step = config.steps.find(s => s.id === stepId);
+        if (!step) return null;
+        if (!pollGate.allowed(step, Date.now())) return null;
+        pollGate.mark(step, Date.now());
+        const reason = await readForReturn(monitor, stageOf(step), {
+          modelId: modelId ?? null, connected: connected.has(step.hostId), now: () => Date.now(), policies: config.policies, force,
+        }).catch(error => `ошибка чтения: ${String(error).slice(0, 120)}`);
+        return reason === null ? null : { stepId, reason };
+      }));
+      const jobs = candidates.filter(c => !c.returnTo).flatMap(({ stepId, unknown }) => {
         const step = config.steps.find(s => s.id === stepId);
         if (!step || !connected.has(step.hostId) || !pollGate.allowed(step, now)) return [];
         const stage = stageOf(step);
@@ -128,14 +140,17 @@ export default async function plugin(bb: BbPluginApi) {
         pollGate.mark(step, now);
         return [monitor.refresh(stage, budget)];
       });
-      if (!jobs.length) return;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          Promise.allSettled(jobs),
-          new Promise<void>(resolve => { timer = setTimeout(resolve, budget); }),
-        ]);
-      } finally { clearTimeout(timer); }
+      if (jobs.length) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            Promise.allSettled(jobs),
+            new Promise<void>(resolve => { timer = setTimeout(resolve, budget); }),
+          ]);
+        } finally { clearTimeout(timer); }
+      }
+      const failed = (await returns).filter((x): x is { stepId: string; reason: string } => x !== null);
+      return { failed };
     },
     refreshLimits: async (config, steps) => {
       // Неготовые ступени перепроверяются в фоне не чаще раза в 10 минут: починили — ступень вернётся сама.
