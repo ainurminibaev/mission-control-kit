@@ -68,6 +68,36 @@ function switchTarget(p: SwitchPayload): string {
   return [to, p.to.model].filter(Boolean).join(' · ');
 }
 
+/** Имя ступени для человека: только то, чем она отличается от другой (провайдер, машина, аккаунт), иначе модель. */
+function stageName(stage: StageRef, other: StageRef | null): string {
+  const differs = (key: 'machine' | 'provider' | 'account') => stage[key] && (!other || other[key] !== stage[key]);
+  const parts = (['machine', 'provider', 'account'] as const).filter(differs).map(key => stage[key]!);
+  if (parts.length) return parts.join(' · ');
+  return stage.model ?? stage.provider ?? stage.machine;
+}
+
+/**
+ * Строка владельцу о завершённом переходе — для `ownerNotice` (её доставляет канал, мост Telegram):
+ * «Перешёл с Claude на Codex: лимит Claude до 15:00», «Вернулся на Claude: лимит сброшен».
+ * Первый ход треда (start) уведомления не даёт.
+ */
+export function ownerSwitchNotice(p: SwitchPayload, ctx: PresentationContext): string | undefined {
+  if (p.state !== 'done' || !p.from || p.reason === 'start') return undefined;
+  const from = stageName(p.from, p.to);
+  const to = stageName(p.to, p.from);
+  const moved = `Перешёл с ${from} на ${to}`;
+  const limit = `лимит ${p.window ?? from}`;
+  switch (p.reason) {
+    case 'limit': return `${moved}: ${limit}${p.resetAt ? ` до ${clock(p.resetAt, ctx.timeZone)}` : ' исчерпан'}`;
+    case 'return': return `Вернулся на ${to}: ${p.window ? `лимит ${p.window} сброшен` : 'лимит сброшен'}`;
+    case 'unavailable': return `${moved}: ${from} не на связи`;
+    case 'auth': return `${moved}: на ${from} истёк вход`;
+    case 'error': return `${moved}: сбой на ${from}`;
+    case 'manual': return `${moved} по вашему выбору`;
+    case 'removed': return `${moved}: ${from} больше не используется`;
+  }
+}
+
 export function routeLabel(payload: RoutePayload, ctx: PresentationContext): { pending: string; completed: string } {
   const at = (ms: number) => clock(ms, ctx.timeZone);
   switch (payload.type) {

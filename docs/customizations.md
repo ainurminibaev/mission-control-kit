@@ -4345,6 +4345,11 @@ proxy-manager 0.3.6: свой значок «Прокси».
   «0.4.23» в `engine.test.ts` и `bridge/bridge.test.ts`, подробности — раздел 0.4.23
   `ARCHITECTURE.md`. Обновление и проверка — шаг `subscriptions-cascade-0-4-23`,
   откат — тег `agentcli-subscriptions-cascade/v0.4.22`.
+- 0.4.24: завершённый переход между ступенями несёт в payload строки ленты
+  `ownerNotice: {text}` — готовую строку владельцу («Перешёл с Claude на Codex: лимит Claude
+  до 15:00», «Вернулся на Claude: лимит сброшен»); канал (мост Telegram) доставляет её в чат
+  владельца без хода модели. Тесты — «0.4.24» в `timeline/timeline.test.ts`, подробности —
+  раздел 0.4.24 `ARCHITECTURE.md`. Откат — тег `agentcli-subscriptions-cascade/v0.4.23`.
 - Вложения по исходному абсолютному пути: `bb.sdk.hosts.get().threadStorageRootPath`
   (SDK 0.6.157) и хост-RPC с частями по 1 МиБ. Лимита на файл, число файлов и
   общий объём хода в каскаде нет. Готовая копия заменяется атомарно.

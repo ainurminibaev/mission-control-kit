@@ -305,3 +305,29 @@ test('0.4.18: схема рисует три вида строк, скрывае
     '▶Mac · vclaude · Sonnet — ход идёт здесь', '·UA · Codex — запасная']);
   assert.match(textOf(PlanColumn({}) as unknown as Node), /План не сохранён/u);
 });
+
+test('0.4.24: переход туда и обратно — по одному уведомлению владельцу с готовым текстом', () => {
+  const { timeline, closes } = harness();
+  const TRU_CODEX = { machine: 'Tru', provider: 'Codex', account: 'Codex', model: 'GPT-6.2' };
+  const TRU_CLAUDE = { machine: 'Tru', provider: 'Claude', account: 'Codex', model: 'Opus' };
+  timeline.emitSwitch({ reason: 'limit', from: TRU_CLAUDE, to: TRU_CODEX, resetAt: Date.UTC(2026, 10, 27, 15, 0, 0) }).done();
+  timeline.emitSwitch({ reason: 'return', from: TRU_CODEX, to: TRU_CLAUDE }).done();
+  const notices = closes().map(c => (c.item.payload as { ownerNotice?: { text: string } }).ownerNotice?.text);
+  assert.deepEqual(notices, ['Перешёл с Claude на Codex: лимит Claude до 15:00', 'Вернулся на Claude: лимит сброшен']);
+  // Уведомление проходит схему, которой сервер BB проверяет payload.
+  for (const c of closes()) assert.equal(routePayloadSchema.parse(c.item.payload).type, 'switch');
+  assert.ok(closes().every(c => (routePayloadSchema.parse(c.item.payload) as { ownerNotice?: unknown }).ownerNotice));
+});
+
+test('0.4.24: без уведомления — несостоявшийся переход, первый ход и ожидание', () => {
+  const { timeline, closes } = harness();
+  timeline.emitSwitch({ reason: 'limit', from: TRU, to: MAC }).fail('копии разошлись');
+  timeline.emitSwitch({ reason: 'start', from: null, to: MAC }).done();
+  timeline.emitWaiting({ cause: 'reset', window: 'Max', until: NOW + MIN }).resolve('сброшен');
+  assert.equal(closes().length, 3);
+  assert.ok(closes().every(c => !(c.item.payload as { ownerNotice?: unknown }).ownerNotice));
+  // Смена машины при том же провайдере — называется машина, окно лимита — его подписью.
+  const h = harness();
+  h.timeline.emitSwitch({ reason: 'limit', window: 'Max', from: TRU, to: MAC }).done();
+  assert.equal((h.closes()[0].item.payload as { ownerNotice?: { text: string } }).ownerNotice?.text, 'Перешёл с Tru · Max на Mac · vclaude: лимит Max исчерпан');
+});

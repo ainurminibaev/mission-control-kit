@@ -120,6 +120,12 @@ export const switchPayloadSchema = z.object({
   /** 0.4.14: идут повторы связи с машиной ступени (живой таймер в строке). */
   reconnect: reconnectSchema.optional(),
   stepId: text(120).optional(),
+  /**
+   * 0.4.24: уведомление владельцу — готовая строка для человека («Перешёл с Claude на Codex:
+   * лимит Claude до 15:00»). Общий признак ленты BB: канал (мост Telegram и др.) доставляет
+   * `text` в чат владельца как есть, не разбирая остальной payload. Только у завершённого перехода.
+   */
+  ownerNotice: z.object({ text: text(500).min(1) }).optional(),
   at,
 });
 

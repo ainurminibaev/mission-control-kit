@@ -28,7 +28,7 @@ import {
   type Reconnect, type RoutePayload, type RoutePayloadInput, type RouteState, type StageRef, type StepTiming, type SwitchPayload,
 } from './contract.ts';
 import { files } from './format.ts';
-import { routePresentation, stageShort, type RoutePresentation } from './presentation.ts';
+import { ownerSwitchNotice, routePresentation, stageShort, type RoutePresentation } from './presentation.ts';
 
 type ItemKey = { providerItemId: string };
 type ExtensionItem = { type: 'extension'; kind: typeof ROUTE_KIND; payload: RoutePayload };
@@ -222,7 +222,12 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
       },
       done(patch = {}) {
         // Незакрытые шаги подготовки к моменту хода закончились.
-        row.close(p => ({ ...asSwitch(p), ...patch, reconnect: undefined, state: 'done', steps: asSwitch(p).steps.map(x => (x.state === 'running' ? { ...x, state: 'done' as const } : x)), sync: asSwitch(p).sync ? { ...asSwitch(p).sync!, done: undefined, etaMs: undefined } : undefined }));
+        row.close(p => {
+          const done: SwitchPayload = { ...asSwitch(p), ...patch, reconnect: undefined, state: 'done', steps: asSwitch(p).steps.map(x => (x.state === 'running' ? { ...x, state: 'done' as const } : x)), sync: asSwitch(p).sync ? { ...asSwitch(p).sync!, done: undefined, etaMs: undefined } : undefined };
+          // 0.4.24: готовая строка владельцу — канал доставит её в чат как есть.
+          const notice = ownerSwitchNotice(done, ctx());
+          return notice ? { ...done, ownerNotice: { text: notice.slice(0, 500) } } : done;
+        });
         if (openSwitch === row) openSwitch = null;
       },
       fail(error, mismatches) {
