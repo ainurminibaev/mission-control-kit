@@ -280,7 +280,7 @@ test('0.4.24: интервал опроса (vclaude) — два хода на �
   assert.equal(first, 'источник ограничил запросы');
   const second = await readForReturn(monitor, stage, args());
   assert.equal(second, 'источник квоты опрашивается не чаще раза в 5 мин, свежего показания нет');
-  assert.equal(calls(), 2, 'первый ход: чтение и повтор; второй — без чтения');
+  assert.equal(calls(), 1, 'источник с интервалом: быстрый отказ без повторного запроса; второй ход — без чтения');
   // Квота известна — интервал не мешает решению, причины нет.
   const known = returnMonitor([okRead]).monitor;
   const g2 = new PollGate();
@@ -288,6 +288,25 @@ test('0.4.24: интервал опроса (vclaude) — два хода на �
   assert.equal(await readForReturn(known, stage, a2), null);
   monitor.ingest(stage, readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 10 }]), stage, Date.now(), true), Date.now());
   assert.equal(await readForReturn(monitor, stage, args()), null, 'свежая известная квота — интервал не мешает');
+});
+
+test('0.4.24: быстрый отказ источника с интервалом опроса — повторного запроса нет, причина сразу; без интервала повтор остаётся', async () => {
+  const fail = () => Promise.resolve<Reading>({ kind: 'unknown', reason: 'throttled', checkedAt: Date.now() });
+  const gated = returnMonitor([fail]);
+  const gate = new PollGate();
+  const step = { id: 'host_mac:claude-code:vclaude', quotaSource: 'vclaude' };
+  const started = Date.now();
+  const reason = await readForReturn(gated.monitor, stage, { modelId: null, connected: true, now: () => Date.now(), policies, readMs: 2_000, retryMs: 2_000,
+    gate: { allowed: () => gate.allowed(step, Date.now()), mark: () => gate.mark(step, Date.now()) } });
+  assert.equal(reason, 'источник ограничил запросы');
+  assert.equal(gated.calls(), 1);
+  assert.ok(Date.now() - started < 500, 'без лишнего ожидания');
+  const open = returnMonitor([fail, okRead]);
+  const plain = new PollGate();
+  const provider = { id: 'host_tru:claude-code:*', quotaSource: 'provider' };
+  assert.equal(await readForReturn(open.monitor, stage, { modelId: null, connected: true, now: () => Date.now(), policies, readMs: 50, retryMs: 50,
+    gate: { allowed: () => plain.allowed(provider, Date.now()), mark: () => plain.mark(provider, Date.now()) } }), null);
+  assert.equal(open.calls(), 2, 'источник без интервала — повтор');
 });
 
 test('0.4.24: интервал опроса закрыт общим опросом (10 мс), но запрос идёт — возврат ждёт его в свой срок (60 + 60 мс), ответ через 90 мс получен, запрос один', async () => {

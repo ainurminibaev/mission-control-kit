@@ -374,9 +374,14 @@ export async function readForReturn(monitor: Pick<LimitMonitor, 'current' | 'ref
   if (!gated) args.gate?.mark();
   const start = monitor.current(stage);
   const budgets = [args.readMs ?? RETURN_READ_MS, args.retryMs ?? RETURN_RETRY_MS];
-  for (const ms of budgets) {
-    // При закрытом интервале — только ожидание идущего запроса, нового не начинать.
-    if (gated && !monitor.inFlight(stage)) return known() ? null : tooEarly;
+  for (const [index, ms] of budgets.entries()) {
+    // При закрытом интервале — только ожидание идущего запроса, нового не начинать. Интервал
+    // пересчитывается на каждой попытке: свой первый запрос его закрывает, и после быстрого
+    // отказа источника с интервалом повторного запроса нет — причина возвращается сразу.
+    if (index === 0 ? gated && !monitor.inFlight(stage) : Boolean(args.gate && !args.gate.allowed()) && !monitor.inFlight(stage)) {
+      if (index === 0) return known() ? null : tooEarly;
+      break;
+    }
     const before = monitor.current(stage);
     await monitor.refresh(stage, ms).catch(() => undefined);
     const after = monitor.current(stage);
