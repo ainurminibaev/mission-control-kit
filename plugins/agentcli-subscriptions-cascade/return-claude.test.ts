@@ -158,3 +158,51 @@ for (const readOk of [true, false]) {
     }
   });
 }
+
+test('0.4.24: медленный источник квоты (ответ позже первого срока, раньше суммарного) — показание получено, возврат состоялся', async () => {
+  const { LimitMonitor, readForReturn, readingFromUsageLimits: fromUsage } = await import('./limits.ts');
+  const c = { current: cfg() };
+  const tru = c.current.steps.find(s => s.id === TRU_MAX)!;
+  const stage = stageOf(tru);
+  let reads = 0;
+  const monitor = new LimitMonitor(() => ({
+    provider: 'claude-code', supports: () => ({ poll: true, events: true }), onNativeEvent: () => null,
+    read: (s: typeof stage) => { reads++; return new Promise(resolve => setTimeout(() => resolve(fromUsage({ status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly limit', usedPercent: 30 }] }, s, Date.now(), true)), 90)); },
+  }));
+  const claudeOut = { current: true };
+  const lookup = (id: string, modelId: string | null): StepHealth => {
+    if (id === TRU_MAX) return claudeOut.current ? exhausted(NOW + 30 * 60_000) : healthFromReading(monitor.current(stage), modelId, { connected: true, now: Date.now(), policies: c.current.policies });
+    return allClaudeOut[id] ?? ok;
+  };
+  const store = new Map<string, StoredThreadState>();
+  store.set('thr_root', { engine: thread({ threadId: 'thr_root' }), profileId: 'auto', lastRun: null, pendingFlushHostId: null });
+  let clock = NOW;
+  const outcome = { ok: true as const, cwd: '/srv/replica', env: {}, timings: [], notices: [] };
+  const routes = createRouteService({
+    loadConfig: async () => c.current, accounts: () => ACCOUNTS, health: () => lookup, refreshLimits: async () => {}, observeLimit: () => {},
+    threadInfo: async id => ({ projectId: 'proj_1', hostId: TRU, parentThreadId: id === 'thr_root' ? null : 'thr_root', providerId: 'subscriptions-cascade', isolatedWorkspace: false }),
+    load: async id => store.get(id), save: async (id, s) => { store.set(id, s); },
+    sync: { prepareTurn: async () => outcome, finishTurn: async () => outcome }, now: () => clock,
+    freshenLimits: async (config, steps, force) => {
+      const failed: { stepId: string; reason: string }[] = [];
+      for (const s of steps.filter(x => x.returnTo)) {
+        const reason = await readForReturn(monitor, stageOf(config.steps.find(x => x.id === s.stepId)!), { modelId: s.modelId ?? null, connected: true, now: () => Date.now(), policies: config.policies, force, readMs: 60, retryMs: 60 });
+        if (reason) failed.push({ stepId: s.stepId, reason });
+      }
+      return { failed };
+    },
+  });
+  let n = 0;
+  const turn = async () => {
+    const peek = await routes.peekProvider({ threadId: 'thr_child', requestedModel: 'auto' });
+    return routes.routeTurn({ threadId: 'thr_child', projectId: 'proj_1', provider: peek.providerId ?? 'claude-code', requestedModel: 'auto', cwd: '/srv/p', turnKey: `s${n++}` });
+  };
+  const first = await turn();
+  assert.ok(first.action === 'run' && first.providerId === 'codex', JSON.stringify(first));
+  claudeOut.current = false;   // квота Claude теперь неизвестна: показания нет
+  clock += 6 * 60_000;
+  let next = await turn();
+  if (next.action === 'refuse' && next.retryable) next = await turn();
+  assert.equal(reads, 1, 'одно чтение источника');
+  assert.ok(next.action === 'run' && next.providerId === 'claude-code' && next.stepId === TRU_MAX, JSON.stringify(next));
+});

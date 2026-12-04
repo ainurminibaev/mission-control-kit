@@ -125,10 +125,9 @@ export default async function plugin(bb: BbPluginApi) {
       const returns = Promise.all(candidates.filter(c => c.returnTo).map(async ({ stepId, modelId }) => {
         const step = config.steps.find(s => s.id === stepId);
         if (!step) return null;
-        if (!pollGate.allowed(step, Date.now())) return null;
-        pollGate.mark(step, Date.now());
         const reason = await readForReturn(monitor, stageOf(step), {
           modelId: modelId ?? null, connected: connected.has(step.hostId), now: () => Date.now(), policies: config.policies, force,
+          gate: { allowed: () => pollGate.allowed(step, Date.now()), mark: () => pollGate.mark(step, Date.now()) },
         }).catch(error => `ошибка чтения: ${String(error).slice(0, 120)}`);
         return reason === null ? null : { stepId, reason };
       }));

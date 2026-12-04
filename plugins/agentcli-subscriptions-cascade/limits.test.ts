@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Reading, Stage } from './adapter.ts';
 import { claudeEventReading, codexEventReading } from './adapters.ts';
-import { describeReading, healthFromReading, LimitMonitor, mergeReading, readForReturn, readingFromPackageUsage, readingFromUsageLimits, toInstant, windowAppliesTo } from './limits.ts';
+import { describeReading, healthFromReading, LimitMonitor, mergeReading, PollGate, readForReturn, readingFromPackageUsage, readingFromUsageLimits, toInstant, windowAppliesTo } from './limits.ts';
 import { NOW } from './fixtures.ts';
 
 const stage: Stage = { hostId: 'host_tru', provider: 'claude-code', profileRef: 'default', authority: 'subscription', bindingEpoch: 'e1' };
@@ -244,4 +244,48 @@ test('0.4.24: ступень возврата — чтение не уложил
   const empty = returnMonitor([never]).monitor;
   assert.equal(await readForReturn(empty, stage, { modelId: null, connected: true, now: () => Date.now(), policies, readMs: 20, retryMs: 20 }), 'источник квоты не ответил за 0 с');
   assert.equal(await readForReturn(empty, stage, { modelId: null, connected: false, now: () => Date.now(), policies }), 'машина не на связи');
+});
+
+const slowRead = (ms: number) => () => new Promise<Reading>(resolve => setTimeout(() => resolve(readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 48 }]), stage, Date.now(), true)), ms));
+
+test('0.4.24: медленный источник — ответ позже первого срока, раньше суммарного: повтор дожидается ответа', async () => {
+  const { monitor, calls } = returnMonitor([slowRead(90)]);
+  const started = Date.now();
+  const reason = await readForReturn(monitor, stage, { modelId: null, connected: true, now: () => Date.now(), policies, readMs: 60, retryMs: 60 });
+  assert.equal(reason, null, 'показание получено');
+  assert.ok(Date.now() - started >= 85, 'ждал настоящий ответ, а не завершившийся тайм-аут');
+  assert.equal(calls(), 1, 'повтор ждёт тот же запрос, второго не делает');
+  assert.equal(monitor.current(stage)?.kind, 'sample');
+});
+
+test('0.4.24: чтение возврата при идущем фоновом опросе ждёт в свой срок, а не в срок опроса', async () => {
+  const { monitor, calls } = returnMonitor([slowRead(400)]);
+  void monitor.refresh(stage, 20_000);
+  const started = Date.now();
+  const reason = await readForReturn(monitor, stage, { modelId: null, connected: true, now: () => Date.now(), policies, readMs: 40, retryMs: 40 });
+  const waited = Date.now() - started;
+  assert.ok(waited < 300, `своим сроком: ${waited} мс`);
+  assert.equal(reason, 'источник квоты не ответил за 0 с');
+  assert.equal(calls(), 1, 'к фоновому запросу присоединилось, нового не делало');
+});
+
+test('0.4.24: интервал опроса (vclaude) — два хода на одной ступени: при неизвестной квоте причина есть оба раза', async () => {
+  const unknownRead = () => Promise.resolve<Reading>({ kind: 'unknown', reason: 'throttled', checkedAt: Date.now() });
+  const { monitor, calls } = returnMonitor([unknownRead]);
+  const gate = new PollGate();
+  const step = { id: 'host_mac:claude-code:vclaude', quotaSource: 'vclaude' };
+  const args = () => ({ modelId: null, connected: true, now: () => Date.now(), policies, readMs: 20, retryMs: 20,
+    gate: { allowed: () => gate.allowed(step, Date.now()), mark: () => gate.mark(step, Date.now()) } });
+  const first = await readForReturn(monitor, stage, args());
+  assert.equal(first, 'источник ограничил запросы');
+  const second = await readForReturn(monitor, stage, args());
+  assert.equal(second, 'источник квоты опрашивается не чаще раза в 5 мин, свежего показания нет');
+  assert.equal(calls(), 2, 'первый ход: чтение и повтор; второй — без чтения');
+  // Квота известна — интервал не мешает решению, причины нет.
+  const known = returnMonitor([okRead]).monitor;
+  const g2 = new PollGate();
+  const a2 = { ...args(), gate: { allowed: () => g2.allowed(step, Date.now()), mark: () => g2.mark(step, Date.now()) } };
+  assert.equal(await readForReturn(known, stage, a2), null);
+  monitor.ingest(stage, readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 10 }]), stage, Date.now(), true), Date.now());
+  assert.equal(await readForReturn(monitor, stage, args()), null, 'свежая известная квота — интервал не мешает');
 });

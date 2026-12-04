@@ -295,32 +295,30 @@ export class LimitMonitor {
     const adapter = this.adapters(stage.provider);
     if (!adapter || !adapter.supports(stage).poll) return this.current(stage);
     const key = quotaKey(stage);
-    let job = this.pending.get(key);
-    if (!job) {
-      const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      // Бюджет соблюдается, даже если адаптер не слушает сигнал: гонка с таймером.
-      const timeout = new Promise<Reading>(resolve => {
-        timer = setTimeout(() => { controller.abort(); resolve({ kind: 'unknown', reason: 'timeout', checkedAt: Date.now() }); }, budgetMs);
-      });
-      // Бюджет — только на ожидание хода. Сам запрос не обрывается: опоздавший ответ
-      // (кабинет vclaude, медленный usageLimits) сохраняется и виден следующему ходу,
-      // схеме и `limits` (0.3.5; до этого он терялся, и квота оставалась «неизвестной»).
-      const read = adapter.read(stage, new AbortController().signal)
+    // 0.4.24: общим для параллельных вызовов остаётся только сам запрос к источнику; каждый
+    // вызов ждёт его в свой срок. До этого общим был итог гонки с таймером первого вызова:
+    // повтор после тайм-аута получал уже завершившийся тайм-аут, а чтение со своим сроком,
+    // присоединившись к фоновому опросу, ждало по его сроку.
+    let read = this.pending.get(key);
+    if (!read) {
+      // Сам запрос не обрывается: опоздавший ответ (кабинет vclaude, медленный usageLimits)
+      // сохраняется и виден следующему ходу, схеме и `limits` (0.3.5).
+      const job: Promise<Reading> = adapter.read(stage, new AbortController().signal)
         .catch((): Reading => ({ kind: 'unknown', reason: 'malformed', checkedAt: Date.now() }));
-      let late = false;
       const drop = () => { if (this.pending.get(key) === job) this.pending.delete(key); };
-      void read.then(r => { if (late) this.store(stage, r, Date.now()); drop(); });
+      // Ответ сохраняется один раз, раньше, чем его увидят ожидающие вызовы.
+      void job.then(r => { this.store(stage, r, Date.now()); drop(); });
       // Зависший источник не держит ключ вечно: через минуту — новый запрос.
       (setTimeout(drop, 60_000) as { unref?: () => void }).unref?.();
-      job = Promise.race([read, timeout.then(r => { late = true; return r; })]).finally(() => clearTimeout(timer));
       this.pending.set(key, job);
+      read = job;
     }
-    const reading = await job;
-    // Источник не ответил в бюджете: последнее показание остаётся доступным до позднего ответа.
-    if (reading.kind !== 'unknown' || reading.reason !== 'timeout' || !this.current(stage)) {
-      this.store(stage, reading, Date.now());
-    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Бюджет соблюдается, даже если адаптер не слушает сигнал: гонка с таймером этого вызова.
+    const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), budgetMs); });
+    const reading = await Promise.race([read, timeout]).finally(() => clearTimeout(timer));
+    // Источник не ответил в срок: последнее показание остаётся доступным до позднего ответа.
+    if (reading === null && !this.current(stage)) this.store(stage, { kind: 'unknown', reason: 'timeout', checkedAt: Date.now() }, Date.now());
     return this.current(stage);
   }
 
@@ -347,11 +345,19 @@ export async function readForReturn(monitor: Pick<LimitMonitor, 'current' | 'ref
   modelId: string | null; connected: boolean; now: () => Instant;
   policies: Pick<Policies, 'minRemainingPercent' | 'positiveFreshSeconds'> & { staleOkMinutes?: number; packageFreshMinutes?: number };
   force?: boolean; readMs?: number; retryMs?: number;
+  /** Ограничитель опросов ступени (пакет vclaude — не чаще раза в 5 мин): чтение пропускается, причина остаётся. */
+  gate?: { allowed(): boolean; mark(): void };
 }): Promise<string | null> {
   const health = () => healthFromReading(monitor.current(stage), args.modelId, { connected: args.connected, now: args.now(), policies: args.policies });
   if (!args.connected) return health().reason ?? 'машина не на связи';
   const known = () => { const h = health(); return !h.unknown || h.exhausted; };
   if (!args.force && known() && !readingStale(monitor.current(stage), args.now(), args.policies.positiveFreshSeconds)) return null;
+  if (args.gate && !args.gate.allowed()) {
+    // Перечитывать рано (интервал опроса источника): по известной квоте решение есть, по
+    // неизвестной тред остаётся — и причина названа, а не пропадает вместе с чтением.
+    return known() ? null : 'источник квоты опрашивается не чаще раза в 5 мин, свежего показания нет';
+  }
+  args.gate?.mark();
   const start = monitor.current(stage);
   const budgets = [args.readMs ?? RETURN_READ_MS, args.retryMs ?? RETURN_RETRY_MS];
   for (const ms of budgets) {
