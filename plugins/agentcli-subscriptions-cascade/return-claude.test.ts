@@ -88,3 +88,17 @@ test('шлюз vclaude: остаток из кэша Thread Account Usage (2 м�
   assert.ok(back.action === 'run' && back.stepId === MAC_GW && back.providerId === 'claude-code', JSON.stringify(back));
   assert.ok(MAC && MAC_CODEX);
 });
+
+test('0.4.24: пояс владельца из общих настроек идёт в заметку перехода; не задан — поля нет', async () => {
+  for (const zone of ['Europe/Moscow', undefined]) {
+    const health = { current: { ...allClaudeOut } as Record<string, StepHealth> };
+    const w = world({ current: cfg(c => ({ ...c, policies: { ...c.policies, ownerTimeZone: zone } })) }, health);
+    await w.turn('thr_child');
+    health.current = {};
+    w.advance(6 * 60_000);
+    const back = await w.turn('thr_child');
+    const sw = back.action === 'run' ? back.notes.find(n => n.kind === 'switch') : undefined;
+    assert.ok(sw && sw.kind === 'switch', JSON.stringify(back));
+    assert.equal(sw.timeZone, zone);
+  }
+});

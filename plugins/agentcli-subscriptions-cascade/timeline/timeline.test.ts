@@ -331,3 +331,40 @@ test('0.4.24: без уведомления — несостоявшийся п�
   h.timeline.emitSwitch({ reason: 'limit', window: 'Max', from: TRU, to: MAC }).done();
   assert.equal((h.closes()[0].item.payload as { ownerNotice?: { text: string } }).ownerNotice?.text, 'Перешёл с Tru · Max на Mac · vclaude: лимит Max исчерпан');
 });
+
+test('0.4.24: один и тот же сброс в двух поясах — разное время в строке владельцу', () => {
+  const resetAt = Date.UTC(2026, 10, 27, 12, 0, 0);
+  const text = (timeZone: string) => {
+    const { timeline, closes } = harness();
+    timeline.emitSwitch({ reason: 'limit', from: TRU, to: { ...TRU, provider: 'Codex', model: 'GPT-6.2' }, resetAt, timeZone }).done();
+    const payload = closes()[0].item.payload as { ownerNotice?: { text: string }; timeZone?: unknown };
+    assert.equal(payload.timeZone, undefined, 'пояс не пишется в payload');
+    return payload.ownerNotice?.text;
+  };
+  assert.equal(text('UTC'), 'Перешёл с Claude на Codex: лимит Claude до 12:00');
+  assert.equal(text('Europe/Moscow'), 'Перешёл с Claude на Codex: лимит Claude до 15:00');
+  // Пояс, пришедший с уточнением маршрута (setRoute), тоже применяется.
+  const { timeline, closes } = harness();
+  const sw = timeline.emitSwitch({ reason: 'limit', from: TRU, to: { ...TRU, provider: 'Codex' } });
+  sw.setRoute({ reason: 'limit', from: TRU, to: { ...TRU, provider: 'Codex' }, resetAt, timeZone: 'Asia/Tokyo' });
+  sw.done();
+  assert.equal((closes()[0].item.payload as { ownerNotice?: { text: string } }).ownerNotice?.text, 'Перешёл с Claude на Codex: лимит Claude до 21:00');
+});
+
+test('0.4.24: повтор того же перехода подряд (отказ с повтором хода) второй строки владельцу не даёт', () => {
+  const { timeline, closes } = harness();
+  const CODEX = { ...TRU, provider: 'Codex' };
+  timeline.emitSwitch({ reason: 'limit', from: TRU, to: CODEX }).done();
+  timeline.emitSwitch({ reason: 'limit', from: TRU, to: CODEX }).done();
+  timeline.emitSwitch({ reason: 'return', from: CODEX, to: TRU }).done();
+  timeline.emitSwitch({ reason: 'limit', from: TRU, to: CODEX }).done();
+  const notices = closes().map(c => (c.item.payload as { ownerNotice?: { text: string } }).ownerNotice?.text ?? null);
+  assert.deepEqual(notices, ['Перешёл с Claude на Codex: лимит Claude исчерпан', null, 'Вернулся на Claude: лимит сброшен', 'Перешёл с Claude на Codex: лимит Claude исчерпан']);
+});
+
+test('0.4.24: пояс владельца в общих настройках — по умолчанию не задан, неизвестный не принимается', async () => {
+  const { policiesSchema } = await import('../contract.ts');
+  assert.equal(policiesSchema.parse({}).ownerTimeZone, undefined);
+  assert.equal(policiesSchema.parse({ ownerTimeZone: 'Europe/Moscow' }).ownerTimeZone, 'Europe/Moscow');
+  assert.equal(policiesSchema.safeParse({ ownerTimeZone: 'Mars/Olympus' }).success, false);
+});

@@ -84,6 +84,8 @@ export interface SwitchInput {
   handoff?: string;
   stepId?: string;
   at?: number;
+  /** 0.4.24: пояс времени в строке владельцу (`ownerNotice`); в payload не пишется. */
+  timeZone?: string;
 }
 export interface SyncInput { from: string; to: string; files: number; bytes?: number; full?: boolean; sample?: string[] }
 export interface FlushInput { from: string; to: string; ms: number; verify: 'ok' | 'mismatch' | 'skipped'; mismatches?: string[] }
@@ -135,6 +137,8 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
   let revision = 0;
   let state: RouteState = { phase: 'idle', stage: null, at: now() };
   let openSwitch: ReturnType<typeof open> = null;
+  /** 0.4.24: последний переход, о котором сказано владельцу: повтор того же перехода второй строки не даёт. */
+  let lastNotice: string | null = null;
 
   const ctx = () => ({ now: now(), timeZone: ports.timeZone });
   const turn = () => {
@@ -199,7 +203,9 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
     });
   }
 
-  function emitSwitch(input: SwitchInput): SwitchHandle {
+  function emitSwitch(switchInput: SwitchInput): SwitchHandle {
+    const { timeZone: inputZone, ...input } = switchInput;
+    let noticeZone = inputZone;
     if (openSwitch && !openSwitch.closed) openSwitch.close(p => ({ ...asSwitch(p), state: 'failed', error: 'переход заменён новым' }));
     const row = open({ type: 'switch', state: 'running', steps: [], ...input, at: input.at ?? now() });
     openSwitch = row;
@@ -217,7 +223,8 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
         else if (wasReconnecting) setState({ phase: 'preparing' });
         row.progress(message.slice(0, 300));
       },
-      setRoute(route) {
+      setRoute({ timeZone, ...route }) {
+        if (timeZone) noticeZone = timeZone;
         row.patch(p => ({ ...asSwitch(p), ...route, at: asSwitch(p).at }));
       },
       done(patch = {}) {
@@ -225,8 +232,11 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
         row.close(p => {
           const done: SwitchPayload = { ...asSwitch(p), ...patch, reconnect: undefined, state: 'done', steps: asSwitch(p).steps.map(x => (x.state === 'running' ? { ...x, state: 'done' as const } : x)), sync: asSwitch(p).sync ? { ...asSwitch(p).sync!, done: undefined, etaMs: undefined } : undefined };
           // 0.4.24: готовая строка владельцу — канал доставит её в чат как есть.
-          const notice = ownerSwitchNotice(done, ctx());
-          return notice ? { ...done, ownerNotice: { text: notice.slice(0, 500) } } : done;
+          const notice = ownerSwitchNotice(done, { now: now(), timeZone: noticeZone ?? ports.timeZone });
+          const key = notice ? JSON.stringify([done.reason, done.from, done.to]) : null;
+          if (!notice || key === lastNotice) return done;
+          lastNotice = key;
+          return { ...done, ownerNotice: { text: notice.slice(0, 500) } };
         });
         if (openSwitch === row) openSwitch = null;
       },

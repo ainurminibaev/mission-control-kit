@@ -143,6 +143,11 @@ export const filesSchema = z.object({
 });
 export type FilesConfig = z.infer<typeof filesSchema>;
 
+/** Пояс IANA, который знает среда (Intl). */
+export function isTimeZone(value: string): boolean {
+  try { new Intl.DateTimeFormat('ru-RU', { timeZone: value }); return true; } catch { return false; }
+}
+
 export const policiesSchema = z.object({
   /**
    * Путь исполнения хода: off — только настройка; relay — этап 1 (путь A,
@@ -181,6 +186,11 @@ export const policiesSchema = z.object({
   warmTailMinutes: z.number().int().min(0).max(240).default(30),
   /** Фоновая перепроверка приоритетной ступени при спросе. */
   recheckMinutes: z.number().int().min(1).max(120).default(5),
+  /**
+   * 0.4.24: часовой пояс текстов владельцу (IANA, «Europe/Moscow») — время в строке о переходе
+   * (`ownerNotice`). Не задан — пояс процесса сервера BB, как раньше.
+   */
+  ownerTimeZone: z.string().max(64).refine(isTimeZone, 'неизвестный часовой пояс').optional(),
 });
 export type Policies = z.infer<typeof policiesSchema>;
 

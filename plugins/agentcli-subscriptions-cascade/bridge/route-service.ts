@@ -72,6 +72,10 @@ export interface ThreadInfo {
  * `.git` уедет на опору вместо файла. Пока общий `.git` не синхронизируется, ход такого треда
  * идёт только на ступенях опоры; ступени исполнителей для него недоступны с причиной.
  */
+/** 0.4.24: пояс текстов владельцу из общих настроек — в заметку перехода; не задан — пояс процесса. */
+const ownerZone = (config: CascadeConfig): { timeZone?: string } =>
+  config.policies.ownerTimeZone ? { timeZone: config.policies.ownerTimeZone } : {};
+
 function worktreeInfo(threadId: string, info: ThreadInfo | null, path?: string | null): Pick<ThreadInfo, 'gitWorktree'> {
   return { gitWorktree: info?.gitWorktree === true || [info?.workspacePath, path].some(value => value && threadFromWorkspace(value) === threadId) };
 }
@@ -1196,7 +1200,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         // отдаёт повтор мосту ${decision.providerId}; согласие на ступень переживает повтор.
         const message = `Переход на ${to.provider ?? decision.providerId} · ${to.machine}: ход повторится автоматически уже на ${to.provider ?? decision.providerId}.`;
         await save({ ...stored, carryConsent: stored.carryConsent && stored.carryConsent.stepId === decision.stepId ? stored.carryConsent : null });
-        return { action: 'refuse', retryable: true, retryAs: 'limit', message, notes: [{ kind: 'switch', reason: 'limit', from: stored.lastRun ? stageLabel(config, stored.lastRun) : null, to, stepId: decision.stepId, plan }] };
+        return { action: 'refuse', retryable: true, retryAs: 'limit', message, notes: [{ kind: 'switch', reason: 'limit', from: stored.lastRun ? stageLabel(config, stored.lastRun) : null, to, stepId: decision.stepId, plan, ...ownerZone(config) }] };
       }
       const prev = stored.lastRun;
       const local = bridgeHost !== null && decision.hostId === bridgeHost;
@@ -1216,7 +1220,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const window = fromHealth?.window?.slice(0, 60);
       const resetAt = fromHealth?.resetEstimated ? null : fromHealth?.resetsAt ?? null;
       if (changed || prev === null && !local || skipped.length > 0) {
-        notes.push({ kind: 'switch', reason: switchReason, from: fromStage, to, resetAt, ...(window ? { window } : {}), ...(plan ? { plan } : {}), stepId: decision.stepId });
+        notes.push({ kind: 'switch', reason: switchReason, from: fromStage, to, resetAt, ...(window ? { window } : {}), ...(plan ? { plan } : {}), stepId: decision.stepId, ...ownerZone(config) });
       }
 
       let cwd: string | null = null;

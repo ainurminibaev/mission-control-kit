@@ -7,6 +7,7 @@
 // файлы и редкие правила — свёрнутыми секциями с резюме в заголовке.
 import { useId, useState } from 'react';
 import type { CascadeConfig, CascadeState, CellStatus, Machine, ModelRow, Step, SyncMode, WizardPlanStep } from './contract.ts';
+import { isTimeZone } from './contract.ts';
 import { attemptLabel, previewLookup, profilePreview, providerShort } from './profiles.ts';
 import { ModelPriority, ProfilesView, TestQuotaView } from './profiles-view.tsx';
 import { PROBLEM_STATUSES, WIZARD_IDS, changedPolicies, limitLine, remainingPercent, sectionSummaries, stepCustomized, type SectionId } from './settings-summary.ts';
@@ -477,6 +478,7 @@ function Advanced({ draft, set }: { draft: CascadeConfig; set(patch: Partial<Cas
         <NumberField label="Всё исчерпано — ждать сброса, ч" hint="Дольше — спросить владельца." changed={changed.has('exhaustedWaitHours')} value={p.exhaustedWaitHours} min={0} onChange={v => put({ exhaustedWaitHours: v })} />
         <NumberField label="Остаток меньше, % — считать исчерпанным" changed={changed.has('minRemainingPercent')} value={p.minRemainingPercent} min={0} onChange={v => put({ minRemainingPercent: v })} />
         <NumberField label="Свежесть показания лимита, с" changed={changed.has('positiveFreshSeconds')} value={p.positiveFreshSeconds} min={5} onChange={v => put({ positiveFreshSeconds: v })} />
+        <TimeZoneField changed={changed.has('ownerTimeZone')} value={p.ownerTimeZone} onChange={v => put({ ownerTimeZone: v })} />
         <label className="asc-field"><span>Исполнение хода{changed.has('executionMode') && <ChangedMark />}</span>
           <select value={p.executionMode} onChange={e => put({ executionMode: e.target.value as CascadeConfig['policies']['executionMode'] })}>
             <option value="provider">Свой провайдер «Каскад» — ходы идут по ступеням</option>
@@ -491,6 +493,21 @@ function Advanced({ draft, set }: { draft: CascadeConfig; set(patch: Partial<Cas
       </div>
       <TestQuotaView draft={draft} set={set} />
     </div>
+  );
+}
+
+/** 0.4.24: пояс текстов владельцу. Значение принимается, только если среда его знает; пусто — пояс сервера. */
+function TimeZoneField({ changed, value, onChange }: { changed: boolean; value: string | undefined; onChange(v: string | undefined): void }) {
+  const [text, setText] = useState(value ?? '');
+  const trimmed = text.trim();
+  const valid = trimmed === '' || isTimeZone(trimmed);
+  return (
+    <label className="asc-field"><span>Часовой пояс владельца{changed && <ChangedMark />}</span>
+      <input type="text" value={text} placeholder="пояс сервера" aria-invalid={!valid}
+        onChange={e => setText(e.target.value)}
+        onBlur={() => { if (valid) onChange(trimmed || undefined); else setText(value ?? ''); }} />
+      <small className={valid ? 'asc-muted' : 'asc-warn-text'}>{valid ? 'Время в сообщении о переходе, например Europe/Moscow.' : 'Неизвестный пояс — не сохранится.'}</small>
+    </label>
   );
 }
 

@@ -116,7 +116,7 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
     }
     case 'switch': {
       const route = { reason: note.reason, window: note.window, from: note.from, to: note.to,
-        resetAt: note.resetAt ?? null, stepId: note.stepId, plan: note.plan };
+        resetAt: note.resetAt ?? null, stepId: note.stepId, plan: note.plan, ...(note.timeZone ? { timeZone: note.timeZone } : {}) };
       if (feed.openSwitch && feed.prepStepId === note.stepId) {
         feed.openSwitch.setRoute(route);
         return;
