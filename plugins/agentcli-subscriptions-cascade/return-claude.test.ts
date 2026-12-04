@@ -178,15 +178,29 @@ test('0.4.24: медленный источник квоты (ответ поз�
   store.set('thr_root', { engine: thread({ threadId: 'thr_root' }), profileId: 'auto', lastRun: null, pendingFlushHostId: null });
   let clock = NOW;
   const outcome = { ok: true as const, cwd: '/srv/replica', env: {}, timings: [], notices: [] };
+  // Интервал опроса ступени (как у пакета vclaude): после отметки новый запрос не раньше чем через 5 мин.
+  const marked = new Map<string, number>();
+  const gate = (id: string) => ({ allowed: () => !marked.has(id) || Date.now() - marked.get(id)! >= 5 * 60_000, mark: () => { marked.set(id, Date.now()); } });
+  let refreshCalls = 0;
   const routes = createRouteService({
-    loadConfig: async () => c.current, accounts: () => ACCOUNTS, health: () => lookup, refreshLimits: async () => {}, observeLimit: () => {},
+    loadConfig: async () => c.current, accounts: () => ACCOUNTS, health: () => lookup, observeLimit: () => {},
+    // Штатный предварительный опрос (как server.ts refreshLimits): отметка интервала и короткий общий бюджет.
+    refreshLimits: async (config, steps) => {
+      for (const st of steps.filter(x => x.id === TRU_MAX && !claudeOut.current)) {
+        const g = gate(st.id);
+        if (!g.allowed()) continue;
+        g.mark();
+        refreshCalls++;
+        await monitor.refresh(stageOf(st), 10);
+      }
+    },
     threadInfo: async id => ({ projectId: 'proj_1', hostId: TRU, parentThreadId: id === 'thr_root' ? null : 'thr_root', providerId: 'subscriptions-cascade', isolatedWorkspace: false }),
     load: async id => store.get(id), save: async (id, s) => { store.set(id, s); },
     sync: { prepareTurn: async () => outcome, finishTurn: async () => outcome }, now: () => clock,
     freshenLimits: async (config, steps, force) => {
       const failed: { stepId: string; reason: string }[] = [];
       for (const s of steps.filter(x => x.returnTo)) {
-        const reason = await readForReturn(monitor, stageOf(config.steps.find(x => x.id === s.stepId)!), { modelId: s.modelId ?? null, connected: true, now: () => Date.now(), policies: config.policies, force, readMs: 60, retryMs: 60 });
+        const reason = await readForReturn(monitor, stageOf(config.steps.find(x => x.id === s.stepId)!), { modelId: s.modelId ?? null, connected: true, now: () => Date.now(), policies: config.policies, force, readMs: 60, retryMs: 60, gate: gate(s.stepId) });
         if (reason) failed.push({ stepId: s.stepId, reason });
       }
       return { failed };
@@ -204,5 +218,6 @@ test('0.4.24: медленный источник квоты (ответ поз�
   let next = await turn();
   if (next.action === 'refuse' && next.retryable) next = await turn();
   assert.equal(reads, 1, 'одно чтение источника');
+  assert.ok(refreshCalls >= 1, 'предварительный опрос шёл и закрыл интервал');
   assert.ok(next.action === 'run' && next.providerId === 'claude-code' && next.stepId === TRU_MAX, JSON.stringify(next));
 });

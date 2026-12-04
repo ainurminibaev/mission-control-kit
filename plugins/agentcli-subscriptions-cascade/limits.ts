@@ -275,10 +275,16 @@ export class LimitMonitor {
   private readonly pending = new Map<string, Promise<Reading>>();
   private readonly adapters: (provider: string) => LimitsAdapter | undefined;
   private readonly threshold: number;
-  constructor(adapters: (provider: string) => LimitsAdapter | undefined, threshold = 99) {
+  /** Через сколько зависший запрос перестаёт быть общим (новый вызов делает новый запрос). */
+  private readonly hangMs: number;
+  constructor(adapters: (provider: string) => LimitsAdapter | undefined, threshold = 99, hangMs = 60_000) {
     this.adapters = adapters;
     this.threshold = threshold;
+    this.hangMs = hangMs;
   }
+
+  /** 0.4.24: идёт ли уже запрос к источнику этой квоты (к нему можно присоединиться). */
+  inFlight(stage: Stage): boolean { return this.pending.has(quotaKey(stage)); }
 
   current(stage: Stage): Reading | undefined { return this.readings.get(quotaKey(stage)); }
 
@@ -303,13 +309,20 @@ export class LimitMonitor {
     if (!read) {
       // Сам запрос не обрывается: опоздавший ответ (кабинет vclaude, медленный usageLimits)
       // сохраняется и виден следующему ходу, схеме и `limits` (0.3.5).
+      const startedAt = Date.now();
       const job: Promise<Reading> = adapter.read(stage, new AbortController().signal)
         .catch((): Reading => ({ kind: 'unknown', reason: 'malformed', checkedAt: Date.now() }));
       const drop = () => { if (this.pending.get(key) === job) this.pending.delete(key); };
-      // Ответ сохраняется один раз, раньше, чем его увидят ожидающие вызовы.
-      void job.then(r => { this.store(stage, r, Date.now()); drop(); });
-      // Зависший источник не держит ключ вечно: через минуту — новый запрос.
-      (setTimeout(drop, 60_000) as { unref?: () => void }).unref?.();
+      // Ответ сохраняется один раз, раньше, чем его увидят ожидающие вызовы. 0.4.24: поздняя
+      // ошибка раннего запроса не заменяет показание, полученное после его начала.
+      void job.then(r => {
+        const current = this.current(stage);
+        const currentAt = current ? (current.kind === 'sample' ? current.receivedAt : current.checkedAt) : -Infinity;
+        if (!(r.kind === 'unknown' && currentAt > startedAt)) this.store(stage, r, Date.now());
+        drop();
+      });
+      // Зависший источник не держит ключ вечно: через hangMs (минута) — новый запрос.
+      (setTimeout(drop, this.hangMs) as { unref?: () => void }).unref?.();
       this.pending.set(key, job);
       read = job;
     }
@@ -341,7 +354,7 @@ export const RETURN_RETRY_MS = 4_000;
  * обрывается по сроку), либо, если чтение кончилось ошибкой, делает новый.
  * Возвращает null — квота известна и свежа; иначе — причину, почему прочитать не удалось.
  */
-export async function readForReturn(monitor: Pick<LimitMonitor, 'current' | 'refresh'>, stage: Stage, args: {
+export async function readForReturn(monitor: Pick<LimitMonitor, 'current' | 'refresh' | 'inFlight'>, stage: Stage, args: {
   modelId: string | null; connected: boolean; now: () => Instant;
   policies: Pick<Policies, 'minRemainingPercent' | 'positiveFreshSeconds'> & { staleOkMinutes?: number; packageFreshMinutes?: number };
   force?: boolean; readMs?: number; retryMs?: number;
@@ -352,15 +365,18 @@ export async function readForReturn(monitor: Pick<LimitMonitor, 'current' | 'ref
   if (!args.connected) return health().reason ?? 'машина не на связи';
   const known = () => { const h = health(); return !h.unknown || h.exhausted; };
   if (!args.force && known() && !readingStale(monitor.current(stage), args.now(), args.policies.positiveFreshSeconds)) return null;
-  if (args.gate && !args.gate.allowed()) {
-    // Перечитывать рано (интервал опроса источника): по известной квоте решение есть, по
-    // неизвестной тред остаётся — и причина названа, а не пропадает вместе с чтением.
-    return known() ? null : 'источник квоты опрашивается не чаще раза в 5 мин, свежего показания нет';
-  }
-  args.gate?.mark();
+  // Интервал опроса источника (пакет vclaude) закрыт: новый запрос делать нельзя, но к уже
+  // идущему можно присоединиться и ждать его в свой срок. Запроса нет — по известной квоте
+  // решение есть, по неизвестной тред остаётся, и причина названа.
+  const gated = Boolean(args.gate && !args.gate.allowed());
+  const tooEarly = 'источник квоты опрашивается не чаще раза в 5 мин, свежего показания нет';
+  if (gated && !monitor.inFlight(stage)) return known() ? null : tooEarly;
+  if (!gated) args.gate?.mark();
   const start = monitor.current(stage);
   const budgets = [args.readMs ?? RETURN_READ_MS, args.retryMs ?? RETURN_RETRY_MS];
   for (const ms of budgets) {
+    // При закрытом интервале — только ожидание идущего запроса, нового не начинать.
+    if (gated && !monitor.inFlight(stage)) return known() ? null : tooEarly;
     const before = monitor.current(stage);
     await monitor.refresh(stage, ms).catch(() => undefined);
     const after = monitor.current(stage);

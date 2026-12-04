@@ -289,3 +289,35 @@ test('0.4.24: интервал опроса (vclaude) — два хода на �
   monitor.ingest(stage, readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 10 }]), stage, Date.now(), true), Date.now());
   assert.equal(await readForReturn(monitor, stage, args()), null, 'свежая известная квота — интервал не мешает');
 });
+
+test('0.4.24: интервал опроса закрыт общим опросом (10 мс), но запрос идёт — возврат ждёт его в свой срок (60 + 60 мс), ответ через 90 мс получен, запрос один', async () => {
+  const { monitor, calls } = returnMonitor([slowRead(90)]);
+  const gate = new PollGate();
+  const step = { id: 'host_mac:claude-code:vclaude', quotaSource: 'vclaude' };
+  // Штатный предварительный опрос: отмечает интервал и ждёт в общем бюджете.
+  gate.mark(step, Date.now());
+  await monitor.refresh(stage, 10);
+  assert.equal(monitor.current(stage)?.kind, 'unknown', 'общий бюджет кончился раньше ответа');
+  const reason = await readForReturn(monitor, stage, { modelId: null, connected: true, now: () => Date.now(), policies, readMs: 60, retryMs: 60,
+    gate: { allowed: () => gate.allowed(step, Date.now()), mark: () => gate.mark(step, Date.now()) } });
+  assert.equal(reason, null, 'показание получено');
+  assert.equal(monitor.current(stage)?.kind, 'sample');
+  assert.equal(calls(), 1, 'один запрос к источнику');
+});
+
+test('0.4.24: поздняя ошибка раннего (зависшего) запроса не заменяет более свежее показание', async () => {
+  let n = 0;
+  const monitor = new LimitMonitor(() => ({
+    provider: 'claude-code', supports: () => ({ poll: true, events: true }), onNativeEvent: () => null,
+    read: (s: Stage) => (++n === 1
+      ? new Promise<Reading>((_, reject) => setTimeout(() => reject(new Error('поздний сбой')), 80))
+      : Promise.resolve(readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 20 }]), s, Date.now(), true))),
+  }), 99, 20);
+  await monitor.refresh(stage, 5);
+  await new Promise(r => setTimeout(r, 30));          // первый запрос «завис», ключ освобождён
+  await monitor.refresh(stage, 50);
+  assert.equal(monitor.current(stage)?.kind, 'sample');
+  await new Promise(r => setTimeout(r, 80));          // первый запрос кончился ошибкой
+  assert.equal(monitor.current(stage)?.kind, 'sample', 'свежее показание осталось');
+  assert.equal(n, 2);
+});
