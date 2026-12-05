@@ -1,0 +1,217 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1330" viewBox="0 0 1600 1330" role="img" aria-labelledby="title desc"><title id="title">Один запрос, две ИИ-сессии</title><desc id="desc">Claude записывает текст на сервере A. После исчерпания квоты BB передаёт контекст новому агенту, а Mutagen доставляет файл на сервер B. Codex создаёт рисунок. Обе работы возвращаются в один проект.</desc>
+<rect x="0" y="0" width="1600" height="1330" rx="0" fill="#f8f6ef" stroke="none" stroke-width="1"/>
+<text x="54" y="54" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#007365">BB   /   КАСКАД ПОДПИСОК</text>
+<text x="52" y="137" font-family="DejaVu Sans" font-size="63" font-weight="700" fill="#182e38">Один запрос, две ИИ-сессии</text>
+<text x="55" y="185" font-family="DejaVu Sans" font-size="25" font-weight="400" fill="#485c63">Claude пишет объяснение. Когда квота заканчивается, Codex продолжает с готового файла.</text>
+<rect x="54" y="220" width="1492" height="135" rx="18" fill="#e6edf9" stroke="none" stroke-width="1"/>
+<path d="M92 355v17l23-17" fill="#e6edf9" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="80" y="259" font-family="DejaVu Sans" font-size="17" font-weight="700" fill="#2454bc">ЗАПРОС В ТРЕДЕ BB</text>
+<text x="80" y="302" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#182e38">«Как работает мульти-аккаунтное исполнение?</text>
+<text x="80" y="338" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#182e38">Опиши текстом и нарисуй схему».</text>
+<path d="M981 244v89" fill="none" stroke="#afbed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="1010" y="269" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#485c63">Виртуальный каталог проекта</text>
+<text x="1010" y="313" font-family="DejaVu Sans Mono" font-size="28" font-weight="700" fill="#182e38">/opt/bbfs/session-test</text>
+<circle cx="72" cy="419" r="17" fill="#182e38"/>
+<text x="66" y="426" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="white">1</text>
+<text x="103" y="427" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#182e38">Текст на сервере A</text>
+<circle cx="622" cy="419" r="17" fill="#182e38"/>
+<text x="616" y="426" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="white">2</text>
+<text x="653" y="427" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#182e38">Смена исполнителя</text>
+<circle cx="1133" cy="419" r="17" fill="#182e38"/>
+<text x="1127" y="426" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="white">3</text>
+<text x="1164" y="427" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#182e38">Схема на сервере B</text>
+<rect x="35" y="444" width="462" height="689" rx="19" fill="#fffefa" stroke="#6f8787" stroke-width="2.5" stroke-dasharray="10 7"/>
+<g transform="translate(58 463) scale(1)">
+<g transform="translate(0 37) scale(1)">
+<path d="M0 19L36 0h80L85 19z" fill="#bacdd0" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M0 19h85v30H0z" fill="#334d56" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M85 19l31-19v30L85 49z" fill="#718a90" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="10" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="16" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="22" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="28" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="34" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<circle cx="71" cy="33" r="3" fill="#8de2be"/>
+</g>
+<g transform="translate(0 0) scale(1)">
+<path d="M0 19L36 0h80L85 19z" fill="#bacdd0" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M0 19h85v30H0z" fill="#334d56" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M85 19l31-19v30L85 49z" fill="#718a90" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="10" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="16" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="22" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="28" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="34" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<circle cx="71" cy="33" r="3" fill="#8de2be"/>
+</g>
+</g>
+<text x="200" y="503" font-family="DejaVu Sans" font-size="32" font-weight="700" fill="#182e38">Сервер A</text>
+<text x="201" y="535" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#485c63">Опора проекта</text>
+<rect x="55" y="573" width="418" height="195" rx="12" fill="#182e38" stroke="none" stroke-width="1"/>
+<rect x="55" y="573" width="418" height="84" rx="12" fill="#182e38" stroke="none" stroke-width="1"/>
+<text x="72" y="606" font-family="DejaVu Sans Mono" font-size="25" font-weight="700" fill="#ffd890">›_</text>
+<text x="120" y="607" font-family="DejaVu Sans" font-size="25" font-weight="700" fill="white">Claude Code</text>
+<text x="73" y="638" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#c1d3d5">ИИ-сессия</text>
+<path d="M315 591h122l12 23-12 23H315l-12-23z" fill="#e9daf8" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="325" y="622" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#69449c">Opus</text>
+<text x="73" y="679" font-family="DejaVu Sans Mono" font-size="20" font-weight="400" fill="#ffd890">$ pwd</text>
+<text x="73" y="713" font-family="DejaVu Sans Mono" font-size="23" font-weight="700" fill="white">/opt/bbfs/session-test</text>
+<text x="73" y="749" font-family="DejaVu Sans Mono" font-size="19" font-weight="400" fill="#d0e0e2">$ claude -p "$request"</text>
+<path d="M96 769v71m-8-10 8 10 8-10" fill="none" stroke="#007365" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="116" y="799" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#007365">bind mount на Linux</text>
+<text x="116" y="827" font-family="DejaVu Sans" font-size="19" font-weight="400" fill="#485c63">показывает каталог с диска A</text>
+<g transform="translate(55 851) scale(1)">
+<path d="M0 20V8q0-8 8-8h112l20 17h265q10 0 10 10v218q0 10-10 10H10q-10 0-10-10z" fill="#e3f2eb" stroke="#007365" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="18" y="53" font-family="DejaVu Sans" font-size="17" font-weight="700" fill="#007365">КАТАЛОГ НА ДИСКЕ A</text>
+<text x="18" y="92" font-family="DejaVu Sans Mono" font-size="24" font-weight="700" fill="#182e38">/srv/session-test</text>
+<path d="M18 112h378" fill="none" stroke="#a5c7bb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<g transform="translate(18 128) scale(0.32)">
+<path d="M0 0H86l24 24v112H0z" fill="#fffef8" stroke="#182e38" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M86 1v23h23" fill="none" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="13" y="45" font-family="DejaVu Sans Mono" font-size="23" font-weight="700" fill="#182e38"># Aa</text>
+<rect x="13" y="62" width="80" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="74" width="66" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="86" width="78" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="104" width="59" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="116" width="70" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+</g>
+<text x="65" y="156" font-family="DejaVu Sans Mono" font-size="20" font-weight="700" fill="#182e38">overview.md</text>
+<text x="225" y="156" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#485c63">создал Claude</text>
+<g transform="translate(18 184) scale(0.32)">
+<path d="M0 0H86l24 24v112H0z" fill="#fffef8" stroke="#182e38" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M86 1v23h23" fill="none" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M48 58V75H25v17" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M48 75h31v17" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="33" y="40" width="31" height="19" rx="4" fill="#dee7ff" stroke="#2454bc" stroke-width="2"/>
+<rect x="12" y="91" width="25" height="19" rx="3" fill="#dbf4e9" stroke="#007365" stroke-width="2"/>
+<rect x="67" y="91" width="25" height="19" rx="3" fill="#dbf4e9" stroke="#007365" stroke-width="2"/>
+</g>
+<text x="65" y="212" font-family="DejaVu Sans Mono" font-size="20" font-weight="700" fill="#182e38">diagram.svg</text>
+<text x="225" y="212" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#485c63">вернулся с B</text>
+</g>
+<rect x="1097" y="444" width="462" height="689" rx="19" fill="#fffefa" stroke="#6f8787" stroke-width="2.5" stroke-dasharray="10 7"/>
+<g transform="translate(1120 463) scale(1)">
+<g transform="translate(0 37) scale(1)">
+<path d="M0 19L36 0h80L85 19z" fill="#bacdd0" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M0 19h85v30H0z" fill="#334d56" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M85 19l31-19v30L85 49z" fill="#718a90" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="10" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="16" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="22" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="28" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="34" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<circle cx="71" cy="33" r="3" fill="#8de2be"/>
+</g>
+<g transform="translate(0 0) scale(1)">
+<path d="M0 19L36 0h80L85 19z" fill="#bacdd0" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M0 19h85v30H0z" fill="#334d56" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M85 19l31-19v30L85 49z" fill="#718a90" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="10" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="16" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="22" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="28" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<rect x="34" y="27" width="3" height="11" rx="1" fill="#a8bdc0" stroke="none" stroke-width="1"/>
+<circle cx="71" cy="33" r="3" fill="#8de2be"/>
+</g>
+</g>
+<text x="1262" y="503" font-family="DejaVu Sans" font-size="32" font-weight="700" fill="#182e38">Сервер B</text>
+<text x="1263" y="535" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#485c63">Реплика проекта</text>
+<rect x="1117" y="573" width="418" height="195" rx="12" fill="#182e38" stroke="none" stroke-width="1"/>
+<rect x="1117" y="573" width="418" height="84" rx="12" fill="#182e38" stroke="none" stroke-width="1"/>
+<text x="1134" y="606" font-family="DejaVu Sans Mono" font-size="25" font-weight="700" fill="#ffd890">›_</text>
+<text x="1182" y="607" font-family="DejaVu Sans" font-size="25" font-weight="700" fill="white">Codex</text>
+<text x="1135" y="638" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#c1d3d5">ИИ-сессия</text>
+<path d="M1377 591h122l12 23-12 23H1377l-12-23z" fill="#e9daf8" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="1387" y="622" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#69449c">GPT-6.2</text>
+<text x="1135" y="679" font-family="DejaVu Sans Mono" font-size="20" font-weight="400" fill="#ffd890">$ pwd</text>
+<text x="1135" y="713" font-family="DejaVu Sans Mono" font-size="23" font-weight="700" fill="white">/opt/bbfs/session-test</text>
+<text x="1135" y="749" font-family="DejaVu Sans Mono" font-size="19" font-weight="400" fill="#d0e0e2">$ codex app-server</text>
+<path d="M1158 769v71m-8-10 8 10 8-10" fill="none" stroke="#007365" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="1178" y="799" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#007365">Путь указывает прямо</text>
+<text x="1178" y="827" font-family="DejaVu Sans" font-size="19" font-weight="400" fill="#485c63">на каталог реплики на диске B</text>
+<g transform="translate(1117 851) scale(1)">
+<path d="M0 20V8q0-8 8-8h112l20 17h265q10 0 10 10v218q0 10-10 10H10q-10 0-10-10z" fill="#e3f2eb" stroke="#007365" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="18" y="53" font-family="DejaVu Sans" font-size="17" font-weight="700" fill="#007365">КАТАЛОГ НА ДИСКЕ B</text>
+<text x="18" y="92" font-family="DejaVu Sans Mono" font-size="24" font-weight="700" fill="#182e38">/opt/bbfs/session-test</text>
+<path d="M18 112h378" fill="none" stroke="#a5c7bb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<g transform="translate(18 128) scale(0.32)">
+<path d="M0 0H86l24 24v112H0z" fill="#fffef8" stroke="#182e38" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M86 1v23h23" fill="none" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="13" y="45" font-family="DejaVu Sans Mono" font-size="23" font-weight="700" fill="#182e38"># Aa</text>
+<rect x="13" y="62" width="80" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="74" width="66" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="86" width="78" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="104" width="59" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="116" width="70" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+</g>
+<text x="65" y="156" font-family="DejaVu Sans Mono" font-size="20" font-weight="700" fill="#182e38">overview.md</text>
+<text x="225" y="156" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#485c63">получен с A</text>
+<g transform="translate(18 184) scale(0.32)">
+<path d="M0 0H86l24 24v112H0z" fill="#fffef8" stroke="#182e38" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M86 1v23h23" fill="none" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M48 58V75H25v17" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M48 75h31v17" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="33" y="40" width="31" height="19" rx="4" fill="#dee7ff" stroke="#2454bc" stroke-width="2"/>
+<rect x="12" y="91" width="25" height="19" rx="3" fill="#dbf4e9" stroke="#007365" stroke-width="2"/>
+<rect x="67" y="91" width="25" height="19" rx="3" fill="#dbf4e9" stroke="#007365" stroke-width="2"/>
+</g>
+<text x="65" y="212" font-family="DejaVu Sans Mono" font-size="20" font-weight="700" fill="#182e38">diagram.svg</text>
+<text x="225" y="212" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#485c63">создал Codex</text>
+</g>
+<rect x="580" y="458" width="438" height="75" rx="12" fill="#ffe2d9" stroke="none" stroke-width="1"/>
+<path d="M604 481l9-9h12l9 9v14l-9 9h-12l-9-9z" fill="#b53133" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="616" y="496" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="white">!</text>
+<text x="651" y="488" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#b53133">Квота аккаунта A исчерпана</text>
+<text x="651" y="516" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#182e38">Файл уже сохранён.</text>
+<path d="M799 534v22" fill="none" stroke="#b53133" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="548" y="556" width="503" height="123" rx="14" fill="#2454bc" stroke="none" stroke-width="1"/>
+<text x="573" y="592" font-family="DejaVu Sans" font-size="27" font-weight="700" fill="white">BB выбирает аккаунт B</text>
+<text x="573" y="627" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#e4edff">Профиль → квота → доступная модель</text>
+<text x="573" y="657" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#e4edff">Мост запускает CLI через терминал BB.</text>
+<path d="M476 616H536" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M528 609l12 7 -12 7" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M1057 616H1106" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M1098 609l12 7 -12 7" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="563" y="720" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#2454bc">Контекст → в новую сессию</text>
+<text x="563" y="754" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#485c63">Мост передаёт Codex сводку из истории</text>
+<text x="563" y="783" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#485c63">треда и текущий запрос.</text>
+<text x="593" y="869" font-family="DejaVu Sans" font-size="27" font-weight="700" fill="#007365">Mutagen поверх SSH</text>
+<text x="586" y="927" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#007365">До хода B · текст на реплику</text>
+<path d="M473 951H1110" fill="none" stroke="#007365" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M1102 944l12 7 -12 7" fill="none" stroke="#007365" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="586" y="1013" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#007365">После хода B · схема на опору</text>
+<path d="M1114 1038H477" fill="none" stroke="#007365" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 7"/>
+<path d="M485 1031l-12 7 --12 7" fill="none" stroke="#007365" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="548" y="1090" font-family="DejaVu Sans" font-size="19" font-weight="400" fill="#485c63">Каскад проверяет завершение синхронизации.</text>
+<g transform="translate(0 60)">
+<rect x="0" y="1102" width="1600" height="168" rx="0" fill="#182e38" stroke="none" stroke-width="1"/>
+<circle cx="84" cy="1161" r="25" fill="#98e2b7"/>
+<path d="M73 1160l8 8 15-18" fill="none" stroke="#182e38" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="128" y="1156" font-family="DejaVu Sans" font-size="35" font-weight="700" fill="white">Запрос выполнен</text>
+<text x="130" y="1195" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#cbdadc">Ответ в исходном треде BB.</text>
+<text x="130" y="1228" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#cbdadc">Оба файла доступны в проекте.</text>
+<g transform="translate(702 1138) scale(0.63)">
+<path d="M0 0H86l24 24v112H0z" fill="#fffef8" stroke="#182e38" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M86 1v23h23" fill="none" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="13" y="45" font-family="DejaVu Sans Mono" font-size="23" font-weight="700" fill="#182e38"># Aa</text>
+<rect x="13" y="62" width="80" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="74" width="66" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="86" width="78" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="104" width="59" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+<rect x="13" y="116" width="70" height="4" rx="2" fill="#85969a" stroke="none" stroke-width="1"/>
+</g>
+<text x="793" y="1174" font-family="DejaVu Sans Mono" font-size="25" font-weight="700" fill="white">overview.md</text>
+<text x="793" y="1210" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#cbdadc">Текст объяснения</text>
+<g transform="translate(1134 1138) scale(0.63)">
+<path d="M0 0H86l24 24v112H0z" fill="#fffef8" stroke="#182e38" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M86 1v23h23" fill="none" stroke="#182e38" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M48 58V75H25v17" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M48 75h31v17" fill="none" stroke="#2454bc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="33" y="40" width="31" height="19" rx="4" fill="#dee7ff" stroke="#2454bc" stroke-width="2"/>
+<rect x="12" y="91" width="25" height="19" rx="3" fill="#dbf4e9" stroke="#007365" stroke-width="2"/>
+<rect x="67" y="91" width="25" height="19" rx="3" fill="#dbf4e9" stroke="#007365" stroke-width="2"/>
+</g>
+<text x="1225" y="1174" font-family="DejaVu Sans Mono" font-size="25" font-weight="700" fill="white">diagram.svg</text>
+<text x="1225" y="1210" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#cbdadc">Схема исполнения</text>
+</g>
+</svg>

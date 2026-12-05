@@ -14,3 +14,4 @@ __pycache__/
 auth.json
 /.local
 secrets/
+/.bb-cascade-sync.md
