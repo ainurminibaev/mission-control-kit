@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRoute, type BridgeAnswer } from '../launcher/confirm.ts';
-import { neonModelId } from '../chain.ts';
+import { neonModelId, neonVariant } from '../chain.ts';
 import { inputReceiptItem } from '../launcher/input-receipt.ts';
 import { LAUNCHER_ENV } from '../launcher/main.ts';
 import { historyHint } from './context-brief.ts';
@@ -187,10 +187,15 @@ export function optionsFor(options: unknown, provider: NativeProviderId, modelId
         displayName: acp.launch.displayName || 'Antigravity', command: acp.launch.command, args: [...acp.launch.args], env: {},
       } };
     }
-    base.model = neonModelId(modelId, typeof base.reasoningLevel === 'string' ? base.reasoningLevel : null);
-    // Штатный ACP-мост не поддерживает режим «auto» (автопроверка разрешений): ступень Neon
-    // идёт в более строгом «accept-edits» — правки в рабочей папке, остальное спрашивает пользователя.
-    if (base.permissionMode === 'auto') Object.assign(base, { permissionMode: 'accept-edits', permissionScope: 'workspace', approvalReviewer: 'user' });
+    // Модель и effort — штатно: мост ставит их опциями сессии ACP (model, thought_level).
+    base.model = neonModelId(modelId);
+    base.reasoningLevel = neonVariant(typeof base.reasoningLevel === 'string' ? base.reasoningLevel : null);
+    // Штатный ACP-мост не поддерживает режим «auto». Решение владельца (05.12.2026): тред в
+    // auto или full — мост Neon в full (BB одобряет сам; agy запускается из customAgents как
+    // есть, с --dangerously-skip-permissions); тред в accept-edits — accept-edits.
+    if (base.permissionMode === 'auto' || base.permissionMode === 'full') {
+      Object.assign(base, { permissionMode: 'full', permissionScope: 'full', approvalReviewer: null, permissionEscalation: null });
+    }
   }
   return base;
 }

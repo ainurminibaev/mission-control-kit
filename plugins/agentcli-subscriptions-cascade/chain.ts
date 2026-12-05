@@ -230,8 +230,11 @@ export function neonVariant(effort: string | null | undefined): string {
   return (NEON_VARIANTS as readonly string[]).includes(effort ?? '') ? effort! : NEON_DEFAULT_VARIANT;
 }
 
-/** ID модели agy для Neon: `gemini-4-neon-high`; база из ячейки таблицы (`gemini-4-neon-high` → `gemini-4-neon`). */
-export function neonModelId(base: string | null | undefined, effort: string | null | undefined): string {
-  const root = (base ?? 'gemini-4-neon').replace(/-(low|medium|high|xhigh)$/u, '');
-  return `${root}-${neonVariant(effort)}`;
+/**
+ * ID модели agy для Neon — `gemini-4-neon`, как в каталоге штатного ACP-моста; effort идёт
+ * отдельно (`reasoningLevel` → опция сессии `thought_level`, её ставит штатный мост).
+ * Старая ячейка с вариантом (`gemini-4-neon-high`) сводится к базе.
+ */
+export function neonModelId(base: string | null | undefined): string {
+  return (base ?? NEON_MODEL_KEY).replace(/-(low|medium|high|xhigh)$/u, '');
 }

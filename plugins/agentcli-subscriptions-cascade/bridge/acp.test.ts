@@ -20,13 +20,25 @@ const NOW = Date.parse('2026-12-05T12:00:00Z');
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 const skip = existsSync(ACP_HOST) ? false : `нет host.js штатного ACP-моста (${ACP_HOST}); задайте CASCADE_TEST_ACP_HOST`;
 
-test('options ACP: запуск агента без env, модель Neon по effort треда (max → xhigh, по умолчанию high)', () => {
-  const route = { launch: { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--sandbox'] } };
-  const low = optionsFor({ model: 'ch-opus.sub-neon', reasoningLevel: 'low', providerOptions: { cascade: { digests: {} } } }, 'acp', 'gemini-4-neon-high', route);
-  assert.equal(low.model, 'gemini-4-neon-low');
-  assert.deepEqual((low.providerOptions as Record<string, unknown>).acpLaunchSpec, { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--sandbox'], env: {} });
-  assert.equal(optionsFor({ reasoningLevel: 'max' }, 'acp', 'gemini-4-neon-high', route).model, 'gemini-4-neon-xhigh');
-  assert.equal(optionsFor({}, 'acp', null, route).model, 'gemini-4-neon-high');
+test('options ACP: запуск агента из customAgents без env, режим auto/full → full, accept-edits → accept-edits, модель Neon по effort (max → xhigh, по умолчанию high)', () => {
+  const route = { launch: { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--dangerously-skip-permissions'] } };
+  const low = optionsFor({ model: 'ch-opus.sub-neon', reasoningLevel: 'low', providerOptions: { cascade: { digests: {} } } }, 'acp', 'gemini-4-neon', route);
+  assert.deepEqual([low.model, low.reasoningLevel], ['gemini-4-neon', 'low']);
+  assert.deepEqual((low.providerOptions as Record<string, unknown>).acpLaunchSpec, { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--dangerously-skip-permissions'], env: {} }, 'запуск — как в customAgents, без условий по режиму');
+  const max = optionsFor({ reasoningLevel: 'max' }, 'acp', 'gemini-4-neon-high', route);
+  assert.deepEqual([max.model, max.reasoningLevel], ['gemini-4-neon', 'xhigh'], 'старая ячейка с вариантом сводится к базе');
+  const none = optionsFor({}, 'acp', null, route);
+  assert.deepEqual([none.model, none.reasoningLevel], ['gemini-4-neon', 'high']);
+  // Режим моста Neon: тред auto или full → full; accept-edits → accept-edits (решение владельца 05.12.2026).
+  const mode = (o: Record<string, unknown>) => [o.permissionMode, o.permissionScope, o.approvalReviewer, o.permissionEscalation];
+  const auto = optionsFor({ permissionMode: 'auto', permissionScope: 'workspace', approvalReviewer: 'automatic', permissionEscalation: 'ask' }, 'acp', null, route);
+  assert.deepEqual(mode(auto), ['full', 'full', null, null]);
+  assert.deepEqual(mode(optionsFor({ permissionMode: 'full', permissionScope: 'full', approvalReviewer: null, permissionEscalation: null }, 'acp', null, route)), ['full', 'full', null, null]);
+  assert.deepEqual(mode(optionsFor({ permissionMode: 'accept-edits', permissionScope: 'workspace', approvalReviewer: 'user', permissionEscalation: 'ask' }, 'acp', null, route)), ['accept-edits', 'workspace', 'user', 'ask']);
+  for (const o of [auto, optionsFor({ permissionMode: 'accept-edits' }, 'acp', null, route)]) {
+    assert.deepEqual(((o.providerOptions as Record<string, any>).acpLaunchSpec).args, ['acp', '--dangerously-skip-permissions'], 'флаг не зависит от режима');
+  }
+  assert.equal(optionsFor({ permissionMode: 'auto' }, 'codex', null).permissionMode, 'auto', 'другие провайдеры — без изменений');
   assert.equal(isAcpQuotaError('RESOURCE_EXHAUSTED: Gemini quota exceeded'), true);
   assert.equal(isAcpQuotaError('permission denied'), false);
 });
@@ -58,10 +70,10 @@ test('ход Neon через штатный ACP-мост: тред на Claude �
   let saved: NativeSessions | null = null;
   const server: Record<string, (input: Record<string, unknown>) => unknown> = {
     nativeSessions: input => { if (input.sessions) saved = input.sessions as NativeSessions; return { sessions: input.sessions ?? saved }; },
-    peekProvider: () => ({ providerId: 'acp', modelId: 'gemini-4-neon-high', stage: null, acp: { launch: { displayName: 'Тестовый Neon', command: process.execPath, args: [AGENT, journal] } } }),
+    peekProvider: () => ({ providerId: 'acp', modelId: 'gemini-4-neon', stage: null, acp: { launch: { displayName: 'Тестовый Neon', command: process.execPath, args: [AGENT, journal] } } }),
     handoffBrief: () => ({ text: 'СВОДКА-ТРЕДА', throughSeq: 3 }),
     stageTurnInput: () => null,
-    routeTurn: input => ({ action: 'run', stepId: 'host_tru:acp-antigravity-acp:*', hostId: 'host_tru', providerId: 'acp-antigravity-acp', modelId: 'gemini-4-neon-high', local: true, cwd: null, env: {},
+    routeTurn: input => ({ action: 'run', stepId: 'host_tru:acp-antigravity-acp:*', hostId: 'host_tru', providerId: 'acp-antigravity-acp', modelId: 'gemini-4-neon', local: true, cwd: null, env: {},
       stage: { machine: 'Tru', provider: 'Antigravity', account: null, model: 'Gemini 4 Neon' }, notes: [], ...(input.provider === 'acp' ? {} : { action: 'refuse', message: 'не тот мост' }) }),
     finishTurn: () => ({ notes: [] }),
   };
@@ -129,8 +141,10 @@ test('ход Neon через штатный ACP-мост: тред на Claude �
     const sent = readFileSync(journal, 'utf8').trim().split('\n').map(l => JSON.parse(l) as { method: string; params: Record<string, unknown> });
     const methods = sent.map(m => m.method);
     assert.ok(methods.includes('initialize') && methods.includes('session/new'), methods.join(','));
-    // R5: effort треда low → вариант Neon low через штатный выбор модели ACP-моста.
-    assert.deepEqual(sent.filter(m => m.method === 'session/set_model').map(m => m.params.modelId), ['gemini-4-neon-low']);
+    // R5: effort треда low → уровень рассуждения Neon low штатной опцией сессии ACP (модель gemini-4-neon уже выбрана).
+    const configSet = sent.filter(m => m.method === 'session/set_config_option').map(m => `${m.params.configId}=${m.params.value}`);
+    assert.ok(configSet.includes('thought_level=low'), configSet.join(','));
+    assert.ok(!configSet.some(o => o.startsWith('model=') && o !== 'model=gemini-4-neon'), configSet.join(','));
     const prompt = sent.find(m => m.method === 'session/prompt')!;
     const text = JSON.stringify(prompt.params.prompt);
     assert.match(text, /СВОДКА-ТРЕДА/u, 'сводка треда при переходе Claude → Neon');

@@ -11,14 +11,14 @@ import {
 import { normalizeConfig } from './config.ts';
 import type { CascadeConfig } from './contract.ts';
 import { selectStep, type Decision, type HealthLookup } from './engine.ts';
-import { ACCOUNTS, NOW, TRU, account, config, exhausted, ok, thread, unknown } from './fixtures.ts';
+import { ACCOUNTS, NOW, TRU, UA, account, config, exhausted, ok, thread, unknown } from './fixtures.ts';
 import type { StepHealth } from './limits.ts';
-import { offerNeonStep } from './neon.ts';
+import { neonWorks, offerNeonStep } from './neon.ts';
 import { descendantsOf } from './subthreads.ts';
 import { constructorProfile, defaultProfiles, describeProfile } from './profiles.ts';
 
-const LAUNCH = { displayName: 'Прямой Gemini', command: '/usr/local/bin/agy', args: ['acp', '--sandbox'] };
-const NEON_ACCOUNTS = [...ACCOUNTS, account(TRU, NEON_PROVIDER_ID, [{ id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon' }])];
+const LAUNCH = { displayName: 'Прямой Gemini', command: '/usr/local/bin/agy', args: ['acp', '--dangerously-skip-permissions'] };
+const NEON_ACCOUNTS = [...ACCOUNTS, account(TRU, NEON_PROVIDER_ID, [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }])];
 const withNeon = (): CascadeConfig => offerNeonStep(config(), LAUNCH);
 
 test('ранг и отрезки: Fable > Opus > Neon > Codex, отрезок только вниз', () => {
@@ -156,6 +156,51 @@ test('подтред не стартует выше родителя: потол
   }
 });
 
+test('любой Neon: две машины с Neon — перебор по порядку, исчерпана одна — вторая, обе — Codex', () => {
+  const c = offerNeonStep(config(), LAUNCH, [UA, TRU]);
+  const neon = c.steps.filter(s => s.providerId === NEON_PROVIDER_ID);
+  assert.deepEqual(neon.map(s => s.id), [`${TRU}:${NEON_PROVIDER_ID}:*`, `${UA}:${NEON_PROVIDER_ID}:*`], 'опорная машина первой');
+  const order = c.steps.map(s => s.providerId);
+  assert.ok(order.lastIndexOf(NEON_PROVIDER_ID) < order.indexOf('codex'), 'ступени Neon — перед Codex');
+  assert.deepEqual(Object.keys(c.models.find(r => r.key === 'gemini-4-neon')!.cells).sort(), [TRU, UA].sort());
+  assert.ok(neon.every(s => JSON.stringify(s.launch) === JSON.stringify(LAUNCH)), 'запуск — как в customAgents');
+  const accounts = [...NEON_ACCOUNTS, account(UA, NEON_PROVIDER_ID, [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }])];
+  const spent = (...hosts: string[]): HealthLookup => id => {
+    const step = c.steps.find(s => s.id === id);
+    return step && hosts.some(h => h === `${step.providerId}@${step.hostId}`) ? exhausted(NOW + 3_600_000) : ok;
+  };
+  const pick = (health: HealthLookup, bridgeHostId: string | null = null) => {
+    const d = selectStep({ config: c, requestedModel: 'chain:neon-codex', accounts, now: NOW, thread: thread({ isSubthread: true, homeHostId: bridgeHostId }), health, bridgeHostId });
+    const step = d.kind === 'run' || d.kind === 'confirm' ? c.steps.find(s => s.id === d.stepId)! : null;
+    return step ? `${step.providerId}@${step.hostId}` : d.kind;
+  };
+  const NT = `${NEON_PROVIDER_ID}@${TRU}`, NU = `${NEON_PROVIDER_ID}@${UA}`;
+  // Машина моста треда не задана — перебор звена «Neon» по всем машинам.
+  assert.equal(pick(spent()), NT, 'обе свободны — первая по порядку');
+  assert.equal(pick(spent(NT)), NU, 'Neon на Tru исчерпан — Neon на UA');
+  assert.match(pick(spent(NT, NU)), /^codex@/u, 'обе исчерпаны — следующее звено, Codex');
+  // Ограничение «Neon только для тредов, чей мост на той же машине» (агент agy запускает мост треда).
+  assert.equal(pick(spent(), TRU), NT, 'тред на Tru — Neon на Tru');
+  assert.match(pick(spent(NT), TRU), /^codex@/u, 'тред на Tru: Neon на Tru исчерпан — Codex (Neon на UA для него недоступен)');
+  assert.equal(pick(spent(), UA), NU, 'тред на UA — Neon на UA');
+  assert.match(pick(spent(NU), UA), /^codex@/u, 'тред на UA: Neon на UA исчерпан — Codex');
+  // Каждая машина предлагается один раз; удалённая владельцем ступень не возвращается, новая машина — после прежних Neon.
+  assert.equal(offerNeonStep(c, LAUNCH, [TRU, UA]), c, 'повтор — без изменений');
+  const removed = { ...c, steps: c.steps.filter(s => s.id !== neon[1]!.id) };
+  assert.ok(!offerNeonStep(removed, LAUNCH, [TRU, UA]).steps.some(s => s.id === neon[1]!.id));
+  const later = offerNeonStep(offerNeonStep(config(), LAUNCH, [TRU]), LAUNCH, [TRU, UA]);
+  assert.deepEqual(later.steps.filter(s => s.providerId === NEON_PROVIDER_ID).map(s => s.hostId), [TRU, UA]);
+});
+
+test('любой Neon: машина с Neon — где штатный каталог ACP-агента отдаёт модели Neon (ENOENT/EACCES/ошибка — нет)', () => {
+  assert.equal(neonWorks([{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }]), true);
+  assert.equal(neonWorks({ models: [{ id: 'gemini-4-neon' }] }), true);
+  assert.equal(neonWorks({ models: [], modelLoadError: { code: 'spawn_failed', detail: 'ENOENT' } }), false);
+  assert.equal(neonWorks({ models: [{ id: 'gemini-4-neon' }], modelLoadError: { code: 'auth_required' } }), false);
+  assert.equal(neonWorks({ models: [{ id: 'other-model' }] }), false);
+  assert.equal(neonWorks(null), false);
+});
+
 test('конец цепочки исчерпан — ход ждёт сброса, а не уходит на другую модель', () => {
   const c = withNeon();
   const health: HealthLookup = id => c.steps.find(s => s.id === id)?.providerId === 'claude-code' ? exhausted(NOW + 3_600_000) : ok;
@@ -181,11 +226,12 @@ test('старые ID: скрыты из выбора, исполняются п
   }
 });
 
-test('R5: effort треда → вариант Neon; max → xhigh; по умолчанию high', () => {
+test('R5: effort треда → уровень рассуждения Neon; max → xhigh; по умолчанию high; модель gemini-4-neon', () => {
   assert.deepEqual(['low', 'medium', 'high', 'xhigh', 'max', undefined, 'weird'].map(e => neonVariant(e as string | undefined)),
     ['low', 'medium', 'high', 'xhigh', 'xhigh', 'high', 'high']);
-  assert.equal(neonModelId('gemini-4-neon-high', 'low'), 'gemini-4-neon-low');
-  assert.equal(neonModelId('gemini-4-neon', 'max'), 'gemini-4-neon-xhigh');
+  // Модель — база из каталога штатного ACP-моста; effort мост ставит опцией сессии thought_level.
+  assert.equal(neonModelId('gemini-4-neon-high'), 'gemini-4-neon');
+  assert.equal(neonModelId(null), 'gemini-4-neon');
 });
 
 test('ступень Neon в каталоге: ступень на опорной машине, строка модели и закреплённая ступень', () => {
@@ -194,5 +240,5 @@ test('ступень Neon в каталоге: ступень на опорно�
   assert.equal(neon.hostId, TRU);
   const tiers = c.steps.map(s => s.providerId === 'codex' ? 'codex' : s.providerId === NEON_PROVIDER_ID ? 'neon' : 'claude');
   assert.ok(tiers.indexOf('neon') < tiers.indexOf('codex'), 'Neon перед Codex');
-  assert.ok(c.models.some(r => r.key === 'gemini-4-neon' && r.cells[TRU]?.modelId === 'gemini-4-neon-high'));
+  assert.ok(c.models.some(r => r.key === 'gemini-4-neon' && r.cells[TRU]?.modelId === 'gemini-4-neon'));
 });

@@ -1,14 +1,14 @@
 // 0.5.0: ступень Antigravity (Gemini 4 Neon) — предложение ступени и запуск ACP-агента.
 //
-// Ступень — `<опорная машина>:acp-antigravity-acp:*`: штатный ACP-мост BB (provider-acp)
+// Ступень — `<машина>:acp-antigravity-acp:*` на каждой машине с работающим Neon: штатный ACP-мост BB (provider-acp)
 // запускает агента из `customAgents` его настроек (`antigravity-acp` → `agy acp`).
 // Каскад хранит в ступени только команду и аргументы (без env и секретов) и обновляет
 // их при обнаружении. Квота — окна группы Gemini из thread-account-usage.
 import { stepId } from './config.ts';
 import type { CascadeConfig, ModelRow, Step } from './contract.ts';
-import { NEON_DEFAULT_VARIANT, NEON_MODEL_KEY, NEON_MODEL_NAME, NEON_PROVIDER_ID } from './chain.ts';
+import { NEON_MODEL_KEY, NEON_MODEL_NAME, NEON_PROVIDER_ID } from './chain.ts';
 
-/** Метка в `offeredProfiles`: ступень Neon уже предложена этой установке (удалённая не вернётся). */
+/** Префикс меток в `offeredProfiles`: ступень Neon уже предложена машине (см. neonOffer). */
 export const NEON_OFFER = 'neon-step-0.5';
 /** ID агента в `customAgents` provider-acp; провайдер BB — `acp-<id>`. */
 export const NEON_AGENT_ID = NEON_PROVIDER_ID.replace(/^acp-/, '');
@@ -38,49 +38,78 @@ export function neonLaunchFrom(settings: unknown): NeonLaunch | null {
 const sameLaunch = (a: Step['launch'], b: NeonLaunch | null) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ? { ...(b.displayName ? { displayName: b.displayName } : {}), command: b.command, args: b.args } : null);
 
+/** Метка «ступень Neon на этой машине уже предлагалась» (удалённая владельцем не вернётся). */
+export const neonOffer = (hostId: string) => `${NEON_OFFER}@${hostId}`;
+
 /**
- * Один раз добавляет ступень Neon на опорную машину и строку модели «Gemini 4 Neon»
- * (ячейка — `gemini-4-neon-high`, вариант по умолчанию); при каждом вызове обновляет
- * запуск у существующих ступеней Neon. Агента нет — ничего не добавляет (повтор позже).
+ * Модели ACP-агента Neon на машине (`bb.sdk.providers.models`) → Neon на ней работает:
+ * есть модель `gemini-4-neon*` и нет ошибки загрузки. Нет агента (ENOENT), нет прав
+ * (EACCES), не вошёл — false: ступени там нет, проверка повторится при обнаружении.
+ */
+export function neonWorks(models: unknown): boolean {
+  const data = rec(models);
+  const list: unknown[] = Array.isArray(models) ? models : Array.isArray(data.models) ? data.models : [];
+  if (!Array.isArray(models) && rec(data.modelLoadError).code !== undefined) return false;
+  return list.some(m => typeof rec(m).id === 'string' && String(rec(m).id).startsWith(NEON_MODEL_KEY));
+}
+
+/**
+ * 0.5.0 («любой Neon»): ступень Neon — на каждой машине из `hosts`, где работает агент Neon,
+ * как «Codex · любая машина»: `<машина>:acp-antigravity-acp:*`, в общем порядке перед Codex.
+ * Каждая машина предлагается один раз (метка `neon-step-0.5@<машина>`); строка модели
+ * «Gemini 4 Neon» получает ячейку машины (`gemini-4-neon`, effort — из треда). При каждом вызове
+ * обновляет запуск у существующих ступеней Neon. Агента в customAgents нет — ничего не добавляет.
+ * `hosts` не задан — опорная машина (как до «любого Neon»).
  * Возвращает ту же конфигурацию, если менять нечего.
  */
-export function offerNeonStep(config: CascadeConfig, launch: NeonLaunch | null): CascadeConfig {
+export function offerNeonStep(config: CascadeConfig, launch: NeonLaunch | null, hosts?: readonly string[]): CascadeConfig {
   let changed = false;
   let steps = config.steps.map(s => {
     if (s.providerId !== NEON_PROVIDER_ID || !launch || sameLaunch(s.launch, launch)) return s;
     changed = true;
-    return { ...s, launch: { ...(launch.displayName ? { displayName: launch.displayName } : {}), command: launch.command, args: launch.args } };
+    return { ...s, launch: launchOf(launch) };
   });
   let models = config.models;
   let policies = config.policies;
   let offeredProfiles = config.offeredProfiles;
-  const anchor = config.machines.find(m => m.anchor);
-  if (!config.offeredProfiles.includes(NEON_OFFER) && launch && anchor) {
-    offeredProfiles = [...offeredProfiles, NEON_OFFER];
-    const id = stepId(anchor.hostId, NEON_PROVIDER_ID, null);
+  const anchor = config.machines.find(m => m.anchor)?.hostId ?? null;
+  const targets = [...new Set(hosts ?? (anchor ? [anchor] : []))]
+    // Опорная машина — первой: порядок ступеней Neon совпадает с порядком машин каскада.
+    .sort((a, b) => Number(b === anchor) - Number(a === anchor));
+  for (const hostId of launch ? targets : []) {
+    if (offeredProfiles.includes(neonOffer(hostId))) continue;
+    offeredProfiles = [...offeredProfiles, neonOffer(hostId)];
+    changed = true;
+    const id = stepId(hostId, NEON_PROVIDER_ID, null);
     if (!steps.some(s => s.id === id)) {
       const step: Step = {
-        id, hostId: anchor.hostId, providerId: NEON_PROVIDER_ID, account: null, authority: 'subscription', profileRef: null,
+        id, hostId, providerId: NEON_PROVIDER_ID, account: null, authority: 'subscription', profileRef: null,
         quotaGroup: null, quotaSource: 'antigravity', onUnknown: 'try', label: 'Neon', enabled: true, confirm: false,
-        maxConcurrent: null, onBusy: 'wait',
-        launch: { ...(launch.displayName ? { displayName: launch.displayName } : {}), command: launch.command, args: launch.args },
+        maxConcurrent: null, onBusy: 'wait', launch: launchOf(launch!),
       };
-      // Перед первой ступенью Codex: порядок ступеней совпадает с рангом (Neon выше Codex).
+      // После последней ступени Neon, иначе перед первой ступенью Codex (ранг: Neon выше Codex).
+      const lastNeon = steps.map(s => s.providerId).lastIndexOf(NEON_PROVIDER_ID);
       const codexAt = steps.findIndex(s => s.providerId === 'codex');
-      steps = codexAt === -1 ? [...steps, step] : [...steps.slice(0, codexAt), step, ...steps.slice(codexAt)];
+      const at = lastNeon !== -1 ? lastNeon + 1 : codexAt === -1 ? steps.length : codexAt;
+      steps = [...steps.slice(0, at), step, ...steps.slice(at)];
     }
-    if (!models.some(r => r.key === NEON_MODEL_KEY)) {
-      const row: ModelRow = { key: NEON_MODEL_KEY, displayName: NEON_MODEL_NAME, providerId: NEON_PROVIDER_ID, enabled: true,
-        cells: { [anchor.hostId]: { modelId: `${NEON_MODEL_KEY}-${NEON_DEFAULT_VARIANT}`, source: 'manual' } } };
+    const row = models.find(r => r.key === NEON_MODEL_KEY);
+    if (!row) {
+      const fresh: ModelRow = { key: NEON_MODEL_KEY, displayName: NEON_MODEL_NAME, providerId: NEON_PROVIDER_ID, enabled: true,
+        cells: { [hostId]: { modelId: NEON_MODEL_KEY, source: 'manual' } } };
       const codexRow = models.findIndex(r => r.providerId === 'codex');
-      models = codexRow === -1 ? [...models, row] : [...models.slice(0, codexRow), row, ...models.slice(codexRow)];
+      models = codexRow === -1 ? [...models, fresh] : [...models.slice(0, codexRow), fresh, ...models.slice(codexRow)];
+    } else if (!row.cells[hostId]) {
+      models = models.map(r => r === row ? { ...r, cells: { ...r.cells, [hostId]: { modelId: NEON_MODEL_KEY, source: 'manual' as const } } } : r);
     }
     if (!policies.modelPriority.includes(NEON_MODEL_KEY)) {
       const order = policies.modelPriority;
       const codexKey = order.findIndex(k => config.models.find(r => r.key === k)?.providerId === 'codex');
       policies = { ...policies, modelPriority: codexKey === -1 ? [...order, NEON_MODEL_KEY] : [...order.slice(0, codexKey), NEON_MODEL_KEY, ...order.slice(codexKey)] };
     }
-    changed = true;
   }
   return changed ? { ...config, steps, models, policies, offeredProfiles } : config;
 }
+
+const launchOf = (launch: NeonLaunch): NonNullable<Step['launch']> =>
+  ({ ...(launch.displayName ? { displayName: launch.displayName } : {}), command: launch.command, args: [...launch.args] });

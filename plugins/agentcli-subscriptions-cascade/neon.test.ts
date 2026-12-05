@@ -8,7 +8,7 @@ import { normalizeConfig } from './config.ts';
 import { ACCOUNTS, TRU, account, config } from './fixtures.ts';
 import { policiesSchema } from './contract.ts';
 import { healthFromReading, readingFromAntigravity } from './limits.ts';
-import { NEON_OFFER, neonLaunchFrom, offerNeonStep } from './neon.ts';
+import { neonLaunchFrom, neonOffer, offerNeonStep } from './neon.ts';
 import { pinnedEntries } from './pins.ts';
 import type { Stage } from './adapter.ts';
 
@@ -18,12 +18,12 @@ const S = JSON.parse(readFileSync(new URL('./fixtures/limits-samples.json', impo
 const NOW = Date.parse(S.receivedAt);
 const ACP = { values: { customAgents: [
   { id: 'gemini-antig', displayName: 'Русский Gemini', command: '/x/agy-antig', args: ['acp'] },
-  { id: 'antigravity-acp', displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--sandbox'], env: { SECRET_TOKEN: 'nope' } },
+  { id: 'antigravity-acp', displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--dangerously-skip-permissions'], env: { SECRET_TOKEN: 'nope' } },
 ] } };
 
 test('запуск Neon из customAgents provider-acp: команда и аргументы, env не читается', () => {
   const launch = neonLaunchFrom(ACP)!;
-  assert.deepEqual(launch, { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--sandbox'] });
+  assert.deepEqual(launch, { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--dangerously-skip-permissions'] });
   assert.ok(!JSON.stringify(launch).includes('nope'));
   assert.deepEqual(neonLaunchFrom({ customAgents: JSON.stringify(ACP.values.customAgents) }), launch, 'строка JSON тоже');
   assert.equal(neonLaunchFrom({ values: { customAgents: [{ id: 'other', command: 'x' }] } }), null);
@@ -36,8 +36,8 @@ test('ступень Neon: один раз на опорную машину, п�
   const c = offerNeonStep(base, neonLaunchFrom(ACP));
   const neon = c.steps.find(s => s.providerId === NEON_PROVIDER_ID)!;
   assert.deepEqual([neon.hostId, neon.label, neon.quotaSource, neon.onUnknown, neon.confirm], [TRU, 'Neon', 'antigravity', 'try', false]);
-  assert.deepEqual(neon.launch, { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--sandbox'] });
-  assert.ok(c.offeredProfiles.includes(NEON_OFFER));
+  assert.deepEqual(neon.launch, { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--dangerously-skip-permissions'] });
+  assert.ok(c.offeredProfiles.includes(neonOffer(TRU)), 'метка — на машину');
   const priority = c.policies.modelPriority;
   assert.ok(priority.indexOf('gemini-4-neon') > priority.indexOf('opus-5.5') || priority.indexOf('opus-5.5') === -1);
   // Схема настроек принимает ступень с запуском.
@@ -51,7 +51,7 @@ test('ступень Neon: один раз на опорную машину, п�
 
 test('закреплённая ступень «Tru · Antigravity · Neon» в выборе модели', () => {
   const c = offerNeonStep(config(), neonLaunchFrom(ACP));
-  const accounts = [...ACCOUNTS, account(TRU, NEON_PROVIDER_ID, [{ id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon' }])];
+  const accounts = [...ACCOUNTS, account(TRU, NEON_PROVIDER_ID, [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }])];
   const names = pinnedEntries(c, accounts).map(e => e.label);
   assert.ok(names.includes('Tru · Antigravity · Neon'), names.join(' | '));
 });

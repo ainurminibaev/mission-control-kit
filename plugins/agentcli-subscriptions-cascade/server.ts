@@ -4,7 +4,7 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { defaultRegistry } from './adapters.ts';
-import { neonLaunchFrom, offerNeonStep } from './neon.ts';
+import { neonLaunchFrom, neonWorks, offerNeonStep } from './neon.ts';
 import { NEON_PROVIDER_ID } from './chain.ts';
 import { normalizeConfig, seedConfig, sharedPathFor, stageOf, stepId } from './config.ts';
 import {
@@ -331,14 +331,16 @@ export default async function plugin(bb: BbPluginApi) {
           monitor.ingest(stage, readingFromUsageLimits(usage[step.providerId], stage, at, true), at);
         }
       }
-      // 0.5.0: ступень Neon (ACP) не обнаруживается по машинам — её предлагает offerNeon из
-      // customAgents provider-acp; список моделей ACP-агента не запрашивается (не запускаем агента).
+      // 0.5.0: ступень Neon (ACP) не входит в «найденные аккаунты» — её предлагает offerNeon
+      // (запуск из customAgents provider-acp). «Любой Neon»: машина с Neon — та, где штатный
+      // каталог ACP-агента отдаёт модели Neon (кэш, как у остальных провайдеров; ошибка — нет Neon).
+      const neon = live ? neonWorks(await bb.sdk.providers.models({ hostId: h.id, providerId: NEON_PROVIDER_ID, preferCached: !refresh, signal: AbortSignal.timeout(20_000) }).catch(() => null)) : false;
       const found = live ? await Promise.all(registry.list().filter(adapter => adapter.id !== NEON_PROVIDER_ID).map(async adapter => toDiscoveredAccount({
         hostId: h.id, providerId: adapter.id, cliStatus: cli, now, usage: usage[adapter.id],
         models: await bb.sdk.providers.models({ hostId: h.id, providerId: adapter.id, preferCached: !refresh, signal: AbortSignal.timeout(20_000) }).catch(() => null),
         reading: readingFromUsageLimits(usage[adapter.id], { hostId: h.id, provider: adapter.id, profileRef: 'default', authority: 'subscription', bindingEpoch: 'discovery' }, at, true),
       }))) : [];
-      return { host: { hostId: h.id, name: h.name, connected: live, platform: (facts?.platform ?? 'unknown') as Platform }, found };
+      return { host: { hostId: h.id, name: h.name, connected: live, platform: (facts?.platform ?? 'unknown') as Platform }, found, neon };
     }));
     // 0.3.8: ступени без показания (шлюз vclaude после переустановки, новые ступени) — опрос
     // в фоне сразу после обнаружения: `limits` и первый ход видят квоту, а не «неизвестно».
@@ -348,19 +350,19 @@ export default async function plugin(bb: BbPluginApi) {
     hosts = perHost.map(p => p.host);
     accounts = perHost.flatMap(p => p.found);
     discoveredAt = Date.now();
-    void offerNeon().catch(error => bb.log.warn(`ступень Neon: ${error instanceof Error ? error.message : String(error)}`));
+    void offerNeon(perHost.filter(p => p.neon).map(p => p.host.hostId)).catch(error => bb.log.warn(`ступень Neon: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   /**
-   * 0.5.0: ступень Neon — один раз на опорную машину, запуск агента из customAgents
-   * provider-acp (команда и аргументы, без env); при каждом обнаружении запуск обновляется.
-   * Пустые или восстановленные настройки не трогаются.
+   * 0.5.0: ступень Neon — один раз на каждую машину, где работает агент Neon («любой Neon»),
+   * запуск агента из customAgents provider-acp как есть (команда и аргументы, без env); при
+   * каждом обнаружении запуск обновляется. Пустые или восстановленные настройки не трогаются.
    */
-  async function offerNeon(): Promise<void> {
+  async function offerNeon(neonHosts: string[]): Promise<void> {
     const acp = await bb.sdk.plugins.getSettings({ pluginId: 'provider-acp' }).catch(() => null);
     const { config, seeded, restored } = await loadConfig(false);
     if (seeded || restored) return;
-    const next = offerNeonStep(config, neonLaunchFrom(acp));
+    const next = offerNeonStep(config, neonLaunchFrom(acp), neonHosts);
     if (next !== config) await save(next);
   }
 
