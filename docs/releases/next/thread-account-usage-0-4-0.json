@@ -1,0 +1,30 @@
+{
+  "id": "thread-account-usage-0-4-0",
+  "title": "Thread Account Usage 0.4.0 — лимиты Antigravity из `agy usage --json` (неделя и 5 ч Gemini и Claude/GPT)",
+  "component": "thread-account-usage",
+  "where": "server",
+  "kind": "command",
+  "applies": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "applicable",
+    "thread-account-usage",
+    "0.4.0"
+  ],
+  "apply": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "apply",
+    "thread-account-usage",
+    "0.4.0"
+  ],
+  "verify": [
+    "{python}",
+    "scripts/plugin_git_update.py",
+    "check",
+    "thread-account-usage",
+    "0.4.0"
+  ],
+  "rerun": "Актуальная работающая версия проходит проверку без установки.",
+  "rollback": "Установите предыдущий тег thread-account-usage/v0.3.6."
+}

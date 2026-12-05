@@ -1652,3 +1652,51 @@ S3, S5, S10, S11, S14–S17 на фейках, профили и подписи,
   выполняюсь» (0.4.1), чтобы она не попала в цель. В журнал запускателя пишется
   строка о замене. Ступень Codex не меняется.
 - Тест: `launcher/claude-goal.test.ts`.
+
+## 0.5.0 — ступень Neon, цепочки «только вниз», профили «тред + подтреды»
+
+План и решения — [docs/plan-0.5-neon.md](docs/plan-0.5-neon.md). Ранг моделей: Fable 5.2 >
+Opus 5.5 > Gemini 4 Neon > Codex (`chain.ts`).
+
+- **Цепочки.** Профиль `policy: "chain"`: `chain` — непрерывный отрезок ранга сверху вниз,
+  `descendantsChain` — цепочка подтредов (старт не выше `chain[0]`). Проверка —
+  `validateChainProfile`/`profileProblem`; недопустимый профиль движок отклоняет
+  (`invalid-profile` с текстом ошибки), а схема настроек его не ломает (проверка вне zod,
+  иначе вся конфигурация стала бы пустой). `buildPlan` идёт по звеньям сверху вниз, внутри
+  звена — по общему приоритету моделей, внутри модели — по порядку ступеней; фазы `any` нет:
+  конец цепочки исчерпан — ожидание сброса.
+- **Профили №1–12** (`BUILTIN_CHAINS`): ID детерминированы (`ch-opus.sub-neon`), имена по
+  формуле. В существующие настройки добавляются один раз (метка `chains-0.5` в
+  `offeredProfiles`). Старые ID мигрируют в цепочки (`LEGACY_CHAINS`) и скрываются; выбранное
+  владельцем имя сохраняется. Конструктор `ChainBuilder` (`profiles-view.tsx`) берёт пары из
+  `constructorPairs()`.
+- **Подтреды.** Правило потомков профиля-цепочки — синтетический профиль `chain:<звенья>`
+  (`chainSubprofile`); цепочка «Codex» — прежний `subthread-codex`. Потолок подтреда
+  (`descendantsStart`) берётся по всем предкам (`subthreadCeiling`); `capToCeiling` заменяет
+  явный профиль выше потолка правилом родителя. Движок помечает попытки выше потолка
+  `above-ceiling`; откат `fallback` при потолке не действует.
+- **Ступень Neon** (`neon.ts`): `offerNeonStep` — один раз на опорную машину
+  (`<host>:acp-antigravity-acp:*`, `quotaSource: "antigravity"`, `onUnknown: try`), запуск
+  агента (`launch`: displayName, command, args — без env) из `customAgents` provider-acp
+  (`neonLaunchFrom`), обновляется при обнаружении (`server.ts` `offerNeon`). Обнаружение по
+  машинам ACP-адаптер не опрашивает (агент ради списка моделей не запускается). Попытки ACP не
+  на машине моста — `acp-local-only`.
+- **Ход через ACP-мост** (`bridge/native.ts` `acp` → `provider-acp`; `bridge/wrapper.ts`):
+  `peekProvider` отдаёт `providerId: "acp"` и запуск ступени; `optionsFor` кладёт
+  `acpLaunchSpec` (env пустой) и модель `gemini-4-neon-<effort>` (`neonModelId`; мост выбирает
+  её через `session/set_model`), режим `auto` заменяет на `accept-edits` (ACP его не
+  поддерживает). Запускателя CLI у ACP нет: `routeAcpTurn` сам вызывает `routeTurn` (с
+  карточками через `resolveRoute`), `finishAcpTurn` — `finishTurn` на `turn.boundary` или
+  `provider.error` с `settlesTurn`; ошибка квоты (`isAcpQuotaError`) уходит лимитом
+  `rejected`. Переход Claude/Codex ↔ ACP — та же схема нативных сессий и сводки.
+- **Лимиты Neon** (`limits.ts` `readingFromAntigravity`, адаптер `antigravityAdapter`): RPC
+  `thread-account-usage.antigravity({ hostId })`, окна группы Gemini (неделя и 5 ч) с
+  процентами карточки; «неизвестное» окно пропускается, окно из прошлого снимка `agy usage`
+  идёт со своим временем.
+- **Подтред на Codex** — GPT-6.2 Sol (`CODEX_SUBTHREAD_MODEL`) первым в правилах подтредов и
+  effort high в `resolve`; явная модель или effort в просьбе главнее.
+- Тесты: `chain.test.ts` (перебор всех лимитов: старт с Opus не берёт Fable, «Neon → Codex» не
+  уходит на Claude, потолок подтреда), `neon.test.ts`, `bridge/acp.test.ts` (настоящий host.js
+  provider-acp из `CASCADE_TEST_ACP_HOST` или `.scratch/…`, тестовый агент
+  `bridge/fixtures/fake-acp-agent.mjs`; без host.js тест пропускается с причиной),
+  `limits-contract.test.ts`, `resolve-spawn.test.ts`, `tree.test.ts`, `codex-fallback.test.ts`.

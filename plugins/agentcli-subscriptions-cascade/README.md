@@ -18,6 +18,10 @@ Mac через шлюз vclaude → Claude Pro на UA → Codex с подтве
 
 Исполнитель хода не подключён.
 
+Версия 0.5.0: ранг Fable 5.2 > Opus 5.5 > Gemini 4 Neon > Codex, цепочки «только вниз»,
+профили «тред + подтреды» (№1–12), ступень Neon (Antigravity) через штатный ACP-мост BB,
+лимиты Antigravity из Thread Account Usage 0.4.0.
+
 - Архитектура и этапы: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Навык: [skills/subscriptions-cascade/SKILL.md](skills/subscriptions-cascade/SKILL.md)
 
