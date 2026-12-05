@@ -8,6 +8,7 @@
 //   { fallback: { provider, machine, machineLabel, model, reason, nearest } }
 //                                           — такой ступени в каскаде нет:
 //     подтред запускается штатным провайдером с предупреждением.
+import { CODEX_SUBTHREAD_EFFORT, CODEX_SUBTHREAD_MODEL, parseChainSubprofileId } from './chain.ts';
 import type { CascadeConfig, DiscoveredAccount, ModelRow, Step } from './contract.ts';
 import { effectiveModelId } from './models.ts';
 import { parsePin, pinnedEntries, stepTitle, type BlockedModel, type PinEntry } from './pins.ts';
@@ -129,11 +130,19 @@ function rowVersions(row: ModelRow): string[] {
 const choice = (e: PinEntry): ResolveChoice => ({ profileId: e.id, label: e.label });
 
 export function resolveRequest(input: ResolveInput): ResolveResult {
-  const effort = effortFromText(input.text) ?? input.parentEffort ?? null;
+  const asked = effortFromText(input.text);
+  const inherited = asked ?? input.parentEffort ?? null;
   const core = resolveCore({ ...input, text: stripEffort(input.text) });
-  const level = (args: string[]) => (effort ? [...args, '--reasoning-level', effort] : args);
+  // 0.5.0 (решение владельца): подтред на Codex — effort high, если в просьбе не назван другой
+  // (effort родителя на Codex не переносится).
+  const effortFor = (codex: boolean) => asked ?? (codex ? CODEX_SUBTHREAD_EFFORT : inherited);
+  const levelFor = (effort: string | null) => (args: string[]) => (effort ? [...args, '--reasoning-level', effort] : args);
+  const effort = inherited;
+  const level = levelFor(effort);
   if ('match' in core) {
     const m = core.match;
+    const codex = goesToCodex(input, m.profileId);
+    const own = effortFor(codex);
     // Задание из 4 частей нужно, если правило дерева родителя ведёт подтред на Codex
     // (наследование) или подтред сам идёт по «Подтред · Codex».
     // Закреплённая ступень — явный выбор: правило дерева на неё не действует (0.3.5), задание обычное.
@@ -148,11 +157,30 @@ export function resolveRequest(input: ResolveInput): ResolveResult {
         spawn.push('--new-environment', 'worktree');
       }
     }
-    return { match: { ...m, model: matchModel(input, m.profileId), effort, spawn: level(spawn), ...(brief ? { brief } : {}) } };
+    return { match: { ...m, model: matchModel(input, m.profileId), effort: own, spawn: levelFor(own)(spawn), ...(brief ? { brief } : {}) } };
   }
   if ('candidates' in core) return { candidates: core.candidates, effort };
   const f = core.fallback;
+  if (f.provider === 'codex') {
+    // Штатный Codex без названной модели — GPT-6.2 Sol (если он есть на машине), effort high.
+    const own = effortFor(true);
+    const model = f.model ?? codexDefaultOn(input, f.machine);
+    return { fallback: { ...f, model, effort: own, spawn: levelFor(own)(['--provider', f.provider, ...(f.machine ? ['--machine', f.machine] : []), ...(model ? ['--model', model] : [])]) } };
+  }
   return { fallback: { ...f, effort, spawn: f.provider ? level(['--provider', f.provider, ...(f.machine ? ['--machine', f.machine] : []), ...(f.model ? ['--model', f.model] : [])]) : [] } };
+}
+
+/** Совпадение ведёт подтред на Codex: «Подтред · Codex», цепочка подтредов с Codex в начале, ступень Codex. */
+function goesToCodex(input: ResolveInput, profileId: string): boolean {
+  if (profileId === SUBTHREAD_CODEX_ID) return true;
+  const chain = parseChainSubprofileId(profileId);
+  if (chain) return chain[0] === 'codex';
+  return parsePin(input.config, profileId)?.step.providerId === 'codex';
+}
+
+/** GPT-6.2 Sol у Codex машины (или любой машины, если она не названа); нет — null (модель CLI). */
+function codexDefaultOn(input: ResolveInput, hostId: string | null): string | null {
+  return input.accounts.some(a => a.providerId === 'codex' && (hostId === null || a.hostId === hostId) && a.models.some(m => m.id === CODEX_SUBTHREAD_MODEL)) ? CODEX_SUBTHREAD_MODEL : null;
 }
 
 /** Модель CLI совпадения: закреплённая модель; ступень — первая по приоритету на машине; «Codex · любая машина» — первая Codex по приоритету. */
@@ -160,8 +188,10 @@ function matchModel(input: ResolveInput, profileId: string): string | null {
   const entries = pinnedEntries(input.config, input.accounts, input.blocked);
   const pin = entries.find(e => e.id === profileId);
   if (pin?.modelId) return pin.modelId;
+  // 0.5.0: ступень Codex без названной модели и правило подтредов на Codex — GPT-6.2 Sol по умолчанию.
+  if (pin && pin.providerId === 'codex') return entries.find(e => e.stepId === pin.stepId && e.modelId === CODEX_SUBTHREAD_MODEL)?.modelId ?? codexDefaultOn(input, parsePin(input.config, profileId)?.step.hostId ?? null) ?? entries.find(e => e.stepId === pin.stepId && e.modelId !== null)?.modelId ?? null;
   if (pin) return entries.find(e => e.stepId === pin.stepId && e.modelId !== null)?.modelId ?? null;
-  if (profileId === SUBTHREAD_CODEX_ID) return entries.find(e => e.providerId === 'codex' && e.modelId !== null)?.modelId ?? null;
+  if (goesToCodex(input, profileId)) return entries.find(e => e.providerId === 'codex' && e.modelId === CODEX_SUBTHREAD_MODEL)?.modelId ?? codexDefaultOn(input, null) ?? entries.find(e => e.providerId === 'codex' && e.modelId !== null)?.modelId ?? null;
   return null;
 }
 

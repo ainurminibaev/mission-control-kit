@@ -14,7 +14,7 @@ import type { StepHealth } from './limits.ts';
 import { effectiveModelId } from './models.ts';
 import { isPinId, pinnedProfile, stepTitle } from './pins.ts';
 import { isSubthreadCodexId, subthreadCodexProfile, chainSubprofile } from './subthreads.ts';
-import { TIER_NAME, higher, isChainSubprofileId, parseChainSubprofileId, profileProblem, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
+import { CODEX_SUBTHREAD_MODEL, TIER_NAME, codexSubthreadPriority, higher, isChainSubprofileId, parseChainSubprofileId, profileProblem, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
 
 export type { StepHealth } from './limits.ts';
 export type HealthLookup = (stepId: string, modelId: string | null) => StepHealth;
@@ -193,6 +193,12 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
   // Закреплённую ступень выбрал владелец явно — запрет «подтред только на машине родителя» на неё не действует.
   // «Подтред · Codex» (0.3.4) идёт на Codex любой машины — S11 тоже не действует.
   const pinned = isPinId(profile.id) || isSubthreadCodexId(profile.id) || isChainSubprofileId(profile.id) || input.ignoreHome === true;
+  // 0.5.0: правило подтредов (`subthread-codex`, `chain:…`) на Codex — сначала GPT-6.2 Sol;
+  // ступень Codex без строк таблицы — Sol, если он есть у аккаунта машины (иначе модель CLI).
+  const subthreadRule = isSubthreadCodexId(profile.id) || isChainSubprofileId(profile.id);
+  const ordered = (rows: ModelRow[]) => subthreadRule ? codexSubthreadPriority(rows) : rows;
+  const defaultModel = (step: Step): string | null => subthreadRule && step.providerId === 'codex'
+    && account(step.hostId, step.providerId)?.models.some(m => m.id === CODEX_SUBTHREAD_MODEL) ? CODEX_SUBTHREAD_MODEL : null;
   // S11 действует, только пока машина родителя есть среди ступеней каскада (0.3.1):
   // машину убрали или выключили — подтред идёт по общему профилю.
   const homeInCascade = parentHomeInCascade(config, thread.homeHostId);
@@ -210,7 +216,7 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
     // 0.5.0: звенья цепочки сверху вниз; внутри звена — его модели (Codex — по общему
     // приоритету), внутри модели — ступени в порядке профиля. Фазы any нет: конец
     // цепочки исчерпан — ожидание сброса или вопрос владельцу (как «Только X»).
-    const priority = modelPriority(config);
+    const priority = ordered(modelPriority(config));
     for (const tier of chain) {
       const rows = priority.filter(r => tierOfRow(r) === tier);
       const placed = new Set<string>();
@@ -226,7 +232,7 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
       for (const { step, excluded } of steps) {
         if (placed.has(step.id) || tierOfProvider(step.providerId) !== tier) continue;
         if (rows.some(r => r.providerId === step.providerId)) continue;
-        push(step, 'chain', null, null, excluded ? 'excluded' : offHome(step) ? 'subthread' : null);
+        push(step, 'chain', null, defaultModel(step), excluded ? 'excluded' : offHome(step) ? 'subthread' : null);
       }
     }
   }
@@ -245,7 +251,7 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
     // возврат S4 на более высокую ступень — только к той же или лучшей модели.
     // Модель без ID на машине в план ступени не попадает (без попытки). Ступени без
     // строк таблицы своего провайдера (модель CLI по умолчанию) — после всех моделей.
-    const priority = modelPriority(config);
+    const priority = ordered(modelPriority(config));
     const live = steps.filter(({ step, excluded }) => !excluded && !offHome(step));
     const placedOn = new Set<string>();
     for (const r of priority) {
@@ -257,7 +263,7 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
         push(step, 'any', r, modelId, null);
       }
     }
-    for (const { step } of live) if (!placedOn.has(step.id) && !priority.some(r => r.providerId === step.providerId && effectiveModelId(r, step.hostId, account(step.hostId, step.providerId)) !== null)) push(step, 'any', null, null, null);
+    for (const { step } of live) if (!placedOn.has(step.id) && !priority.some(r => r.providerId === step.providerId && effectiveModelId(r, step.hostId, account(step.hostId, step.providerId)) !== null)) push(step, 'any', null, defaultModel(step), null);
     for (const { step, excluded } of steps) if (excluded || offHome(step)) push(step, 'any', null, null, excluded ? 'excluded' : 'subthread');
   }
   return limitPlan(out, config, input);

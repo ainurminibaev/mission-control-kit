@@ -203,6 +203,28 @@ export function constructorPairs(): { chain: Tier[]; sub: Tier[] | null; id: str
 }
 
 /** Effort треда → вариант Neon: low/medium/high/xhigh как есть, max → xhigh, прочее — high. */
+/**
+ * 0.5.0 (решение владельца): подтред на ступени Codex по умолчанию — GPT-6.2 Sol с effort high.
+ * Явная модель (закреплённая ступень с моделью) или явный effort в просьбе главнее.
+ */
+export const CODEX_SUBTHREAD_MODEL = 'gpt-6.2-sol';
+export const CODEX_SUBTHREAD_EFFORT = 'high';
+const SOL = /gpt-?6\.2-?sol/iu;
+/** Строка таблицы — модель подтредов Codex по умолчанию (по ключу, названию или ID в ячейке). */
+export function isCodexSubthreadModel(row: Pick<ModelRow, 'key' | 'displayName' | 'providerId'> & { cells?: Record<string, { modelId: string | null }> }): boolean {
+  if (row.providerId !== 'codex') return false;
+  return SOL.test(row.key) || SOL.test(row.displayName) || Object.values(row.cells ?? {}).some(c => !!c.modelId && SOL.test(c.modelId));
+}
+/** Приоритет моделей для подтреда на Codex: модель по умолчанию — первой среди строк Codex. */
+export function codexSubthreadPriority<T extends Pick<ModelRow, 'key' | 'displayName' | 'providerId'> & { cells?: Record<string, { modelId: string | null }> }>(rows: readonly T[]): T[] {
+  const first = rows.findIndex(r => r.providerId === 'codex');
+  if (first === -1) return [...rows];
+  const sol = rows.filter(isCodexSubthreadModel);
+  const rest = rows.filter(r => !isCodexSubthreadModel(r));
+  const at = rest.findIndex(r => r.providerId === 'codex');
+  return at === -1 ? [...rest, ...sol] : [...rest.slice(0, at), ...sol, ...rest.slice(at)];
+}
+
 export function neonVariant(effort: string | null | undefined): string {
   if (effort === 'max') return 'xhigh';
   return (NEON_VARIANTS as readonly string[]).includes(effort ?? '') ? effort! : NEON_DEFAULT_VARIANT;
