@@ -1,0 +1,11 @@
+{
+  "id": "core-queue-keeper",
+  "title": "Сохранять ручное раскрытие Queue после обновления BB",
+  "component": "voice-mode-keeper",
+  "where": "server",
+  "kind": "local-plugin",
+  "plugin": "voice-mode-keeper",
+  "requiresPlugins": [],
+  "rerun": "Keeper проверяет активный релиз и SHA-256 или уникальный якорь, повторное применение не пишет файлы.",
+  "rollback": "Вернуть предыдущий выпуск Plugin Keeper и выполнить --revert скрипта Queue, если нужно вернуть исходный интерфейс BB."
+}

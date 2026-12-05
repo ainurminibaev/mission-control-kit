@@ -6,13 +6,19 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { createQueueKeeper } from "./queue-keeper";
+import { QueueStatus } from "./queue-status";
 
 const State = z.enum(["idle", "checking", "ready", "attention"]);
 /** A catalog plugin whose small source fix is kept across updates (patch_keeper.py). */
 const Kept = z.object({ plugin: z.string(), name: z.string(), state: State.or(z.literal("retired")), message: z.string(), version: z.string() });
 const Status = z.object({ state: State, message: z.string(), version: z.string(), kept: z.array(Kept).default([]) });
 export type KeeperStatus = z.infer<typeof Status>;
-export const rpcContract = defineRpcContract({ status: { input: z.null(), output: Status } });
+export const rpcContract = defineRpcContract({
+  status: { input: z.null(), output: Status },
+  queueStatus: { input: z.null(), output: QueueStatus },
+  repairQueue: { input: z.null(), output: z.object({ threadId: z.string() }) },
+});
 const PREFERENCE_KEYS = ["voice", "connection", "messageText", "prefixMessages", "widgetStyle", "vadThreshold", "silenceDurationMs", "noiseReduction"];
 const INITIAL: KeeperStatus = { state: "checking", message: "Проверяю совместимость Voice Mode…", version: "", kept: [] };
 const KEPT_PLUGINS = ["inbox", "tokenomics", "kodaforge", "usage"];
@@ -147,10 +153,25 @@ export default async function keeper(bb: BbPluginApi) {
     await bb.storage.kv.set("status", status);
     bb.realtime.publish("status", {});
   };
-  bb.rpc.register(rpcContract, { status: () => status });
+  const queue = await createQueueKeeper(bb);
+  let queueCheckedAt = 0;
+  bb.rpc.register(rpcContract, {
+    status: () => status, queueStatus: queue.status, repairQueue: queue.repair,
+  });
   bb.background.service("preserve-voice-mode", {
     async start(signal) {
       while (!signal.aborted) {
+        if (!WINDOWS && Date.now() - queueCheckedAt >= KEPT_RECHECK_MS) {
+          queueCheckedAt = Date.now();
+          try {
+            const options = await settings.get();
+            const cli = resolveCli(options.cliPath);
+            const python = options.pythonPath.trim() || (WINDOWS ? "python" : "python3");
+            if (cli) await queue.check(cli, python, signal);
+          } catch (error) {
+            if (!signal.aborted) bb.log.warn(`Не удалось записать статус патча очереди: ${String(error)}`);
+          }
+        }
         try {
           const { plugins } = await bb.sdk.plugins.list();
           const plugin = plugins.find((p) => p.id === "voice-mode");

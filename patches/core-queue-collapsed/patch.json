@@ -1,0 +1,18 @@
+{
+  "bbVersion": "0.51.0",
+  "file": "app/dist/assets/thread-detail-CaeqoGBU.js",
+  "gzipLevel": 9,
+  "brotliQuality": 10,
+  "originalSha256": {
+    "thread-detail-CaeqoGBU.js": "85f06bca5f5d0f2ce9a5c6b4306a03fb3a0d457e075d6f5f1f304587891535b2",
+    "thread-detail-CaeqoGBU.js.gz": "57c41311941bfb0c961d7a7d26c85b6098e7ca0f44d11e0fff88724bac208b0a",
+    "thread-detail-CaeqoGBU.js.br": "562c995d7c53086c7b9e536dbe74e2f85b67bb3029e2ad3c41ab36a8d273aa9b"
+  },
+  "anchor": "var c4=I(new Map),l4=I(new Map);function u4(e,t){return e.some(e=>t.has(e.id))}function d4(e,t,n,r,i=!0){if(n===(i!==e.has(t)))return e;let a=new Map(e);return n===i?a.delete(t):a.set(t,new Set((r??[]).map(e=>e.id))),a}function f4(e,t,n){let r=e.get(t);if(r===void 0)return e;if(!u4(n,r)){let n=new Map(e);return n.delete(t),n}if(n.every(e=>r.has(e.id)))return e;let i=new Map(e);return i.set(t,new Set([...r,...n.map(e=>e.id)])),i}function p4(e,t,n){let r=e.get(t);return r===void 0||n!==null&&!u4(n,r)}function m4(e){let t=(0,$.c)(13),{threadId:n,queuedMessages:r}=e,i=!tc(),[a,o]=u(i?c4:l4),s;t[0]!==i||t[1]!==r||t[2]!==o||t[3]!==n?(s=e=>{o(t=>d4(t,n,e,r,i))},t[0]=i,t[1]=r,t[2]=o,t[3]=n,t[4]=s):s=t[4];let c=s,l,d;t[5]!==r||t[6]!==o||t[7]!==n?(l=()=>{r!==null&&o(e=>f4(e,n,r))},d=[r,o,n],t[5]=r,t[6]=o,t[7]=n,t[8]=l,t[9]=d):(l=t[8],d=t[9]),(0,Z.useEffect)(l,d);let f=p4(a,n,r)?i:!i,p;return t[10]!==c||t[11]!==f?(p=[f,c],t[10]=c,t[11]=f,t[12]=p):p=t[12],p}",
+  "replacement": "var l4=I(new Map);function d4(e,t,n,r,i=!0){if(n===(i!==e.has(t)))return e;let a=new Map(e);return n===i?a.delete(t):a.set(t,new Set((r??[]).map(e=>e.id))),a}function m4(e){let t=(0,$.c)(7),{threadId:n,queuedMessages:r}=e,[a,o]=u(l4),s;t[0]!==r||t[1]!==o||t[2]!==n?(s=e=>{o(t=>d4(t,n,e,r,!1))},t[0]=r,t[1]=o,t[2]=n,t[3]=s):s=t[3];let c=a.has(n),l;return t[4]!==s||t[5]!==c?(l=[c,s],t[4]=s,t[5]=c,t[6]=l):l=t[6],l}",
+  "patchedSha256": {
+    "thread-detail-CaeqoGBU.js": "df2e810767d8295ed6835dd43df0bfc9ce12444f1757f0525b33f0a7ef8a33f7",
+    "thread-detail-CaeqoGBU.js.gz": "9208cd013159c7459d964b511f5d4422e9e5c10d55c2e1fdd11d358fa8291d36",
+    "thread-detail-CaeqoGBU.js.br": "1d65317d4a6093bdec6d4fd82ff89f9a84b45f106a0bdffebb0776efa82032be"
+  }
+}

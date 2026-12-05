@@ -7,7 +7,7 @@
     "home": "project",
     "project": "bb-agent-roster",
     "source": "https://github.com/ainurminibaev/bb-agent-roster",
-    "install": "bb plugin install 'git:https://github.com/ainurminibaev/bb-agent-roster.git@semver:^0.5.0' --yes",
+    "install": "bb plugin install 'git:https://github.com/ainurminibaev/bb-agent-roster.git@semver:^0.6.0' --yes",
     "note": "Agents: roster of agent and orchestrator roles; installed from its own repository"
   },
   "codex-hook-trust": {
