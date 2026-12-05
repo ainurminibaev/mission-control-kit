@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-shared-guides",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "test": "node --experimental-strip-types --test *.test.ts"
@@ -11,7 +11,7 @@
   },
   "bb": {
     "name": "Общие правила для агентов",
-    "description": "Навыки за короткими блоками общих инструкций (сохранение доработок в bb-config, перенос треда, совместимость агентов, память проекта, карта инфраструктуры) и блоки, которые видит каждый тред: [project memory] и, если задано в настройках, [infrastructure map].",
+    "description": "Навыки за короткими блоками общих инструкций (сохранение доработок в bb-config, перенос треда, совместимость агентов, память проекта, карта инфраструктуры, упаковка страниц для inline-vis) и блоки, которые видит каждый тред: [project memory], [inline-vis files] и, если задано в настройках, [infrastructure map].",
     "branding": {
       "icon": "BookOpen"
     },

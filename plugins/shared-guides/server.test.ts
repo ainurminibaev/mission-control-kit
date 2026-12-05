@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import plugin, { PROJECT_MEMORY } from "./server.ts";
+import plugin, { INLINE_VIS, PROJECT_MEMORY } from "./server.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 // Fake host: settings and the instruction provider only.
@@ -18,16 +18,18 @@ async function load(initial: { mapProject: string; mapLocation: string }) {
   };
 }
 
-test("empty setting: only the project memory block", async () => {
+const BASE = `${PROJECT_MEMORY}\n\n${INLINE_VIS}`;
+
+test("empty setting: project memory and inline-vis blocks only", async () => {
   const h = await load({ mapProject: "", mapLocation: "" });
-  assert.equal(h.text(), PROJECT_MEMORY);
+  assert.equal(h.text(), BASE);
   assert.ok(!h.text()!.includes("[infrastructure map]"));
 });
 
 test("configured map: both blocks, short map block with name and place", async () => {
   const h = await load({ mapProject: "Карта", mapLocation: "на сервере: /x" });
   const text = h.text()!;
-  assert.ok(text.startsWith(PROJECT_MEMORY));
+  assert.ok(text.startsWith(BASE));
   const map = text.slice(text.indexOf("[infrastructure map]"));
   assert.ok(map.includes("«Карта» (на сервере: /x)"));
   assert.ok(map.includes("машины-и-доступы.md"));
@@ -44,5 +46,11 @@ test("setting change applies to the next thread; clearing removes the block", as
   assert.ok(h.text()!.includes("проекте BB «Карта»: карта"));
   assert.ok(!h.text()!.includes("()"));
   h.update({ mapProject: "  ", mapLocation: "x" });
-  assert.equal(h.text(), PROJECT_MEMORY);
+  assert.equal(h.text(), BASE);
+});
+
+test("inline-vis block is short and names the skill", () => {
+  assert.ok(INLINE_VIS.includes("навык inline-vis-pack"));
+  assert.ok(INLINE_VIS.endsWith("[/inline-vis files]"));
+  assert.ok(INLINE_VIS.length <= 220, `inline-vis block is ${INLINE_VIS.length} chars`);
 });

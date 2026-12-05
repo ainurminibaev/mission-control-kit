@@ -2720,6 +2720,19 @@ Shared Guides 0.4.0 (03.12.2026): карта собирается сама (Proj
 Shared Guides 0.4.1: в формате `INFRASTRUCTURE.md` необязательный раздел
 «Расписания»; навык называет, где в карте слой агентов машин и роли. Шаг —
 `shared-guides-0-4-1`.
+Shared Guides 0.5.0 (05.12.2026): навык `inline-vis-pack` и блок
+`[inline-vis files]`. Встроенный inline-vis (BB 0.51.0, inline-vis 0.1.0)
+рисует HTML из файла в `iframe srcdoc sandbox="allow-scripts allow-forms"` с
+`<base href>` на `/api/v1/environments/<env>/files/…`; из песочницы с opaque
+origin cookie входа getbb.app не уходит, удалённо соседние картинки, CSS и JS
+получают 401 (локально 200). Ядро не правим (патч Keeper на сжатый app.js
+хрупок): `pack.py` встраивает соседние файлы как `data:` (PNG/JPEG шире
+1600 px — в WebP через Pillow) и кладёт копию в
+`$BB_THREAD_STORAGE/inline-vis/`; лимит inline-vis 5 МБ проверяется. Тесты:
+`npm test` (блок) и `python3 -I skills/inline-vis-pack/pack_test.py`.
+Дорожка A, шага нет. Снять навык и блок, когда BB сам начнёт грузить соседние
+файлы в inline-vis (проверка: картинка по относительному пути видна в превью
+при удалённом входе).
 
 Приватная часть в репозитории карты (03.12.2026, по желанию). Карту можно
 сделать общим приватным репозиторием инфраструктуры: в нём `map/`,

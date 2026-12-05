@@ -7,6 +7,12 @@ export const PROJECT_MEMORY = `[project memory]
 Что стоит помнить о проекте (решения, договорённости, как запускать, грабли) — сохраняй в файлах проекта так, как принято в нём (AGENTS.md, docs/, ADR, README). Места нет — сам предложи владельцу, куда, одной строкой. Авто-память агента (~/.claude, ~/.codex) привязана к машине и не в Git — её не считай хранилищем, полезное переноси в проект. Личное межпроектное — в базу знаний. Подробности — навык project-memory.
 [/project memory]`;
 
+// inline-vis (BB 0.51.0) loads a file page's neighbours from a sandboxed frame
+// without the remote login cookie; the skill packs them into the page.
+export const INLINE_VIS = `[inline-vis files]
+HTML-файл с соседними картинками, CSS или JS показывай в inline-vis только упакованным — навык inline-vis-pack: при удалённом BB соседние файлы иначе не грузятся.
+[/inline-vis files]`;
+
 export interface MapSettings { mapProject: string; mapLocation: string }
 
 // The infrastructure map is personal (a private BB project), so its name and
@@ -22,7 +28,8 @@ export function infrastructureMap({ mapProject, mapLocation }: MapSettings): str
 
 export function instructions(settings: MapSettings): string {
   const map = infrastructureMap(settings);
-  return map ? `${PROJECT_MEMORY}\n\n${map}` : PROJECT_MEMORY;
+  const base = `${PROJECT_MEMORY}\n\n${INLINE_VIS}`;
+  return map ? `${base}\n\n${map}` : base;
 }
 
 export default async function sharedGuides(bb: BbPluginApi) {
