@@ -1,4 +1,8 @@
 {
+  "agent-memory-rollout": {
+    "home": "bb-config",
+    "note": "own plugin: checks Claude Code and Codex auto-memory on BB hosts; opt-in writes"
+  },
   "agent-roster": {
     "home": "project",
     "project": "bb-agent-roster",

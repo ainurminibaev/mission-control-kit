@@ -54,3 +54,13 @@ test("inline-vis block is short and names the skill", () => {
   assert.ok(INLINE_VIS.endsWith("[/inline-vis files]"));
   assert.ok(INLINE_VIS.length <= 220, `inline-vis block is ${INLINE_VIS.length} chars`);
 });
+
+test("instruction provider contributes the file-based memory policy", async () => {
+  const h = await load({ mapProject: "", mapLocation: "" });
+  const text = h.text()!;
+  assert.ok(text.includes("## Память проекта"));
+  assert.ok(text.includes("[Название](docs/memory/<slug>.md) — суть одной фразой"));
+  assert.ok(text.includes("type, date и source"));
+  assert.ok(text.includes("kb_search и kb_add"));
+  assert.ok(text.includes("не пиши в ~/.claude/projects/*/memory и Codex memories"));
+});

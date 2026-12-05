@@ -184,6 +184,13 @@
     "source": "builtin:connect"
   },
   {
+    "id": "agent-memory-rollout",
+    "version": "0.1.0",
+    "enabled": true,
+    "name": "Agent Memory Rollout",
+    "source": "path:plugins/agent-memory-rollout"
+  },
+  {
     "id": "context-mode-rollout",
     "version": "0.4.0",
     "enabled": true,
@@ -490,7 +497,7 @@
   },
   {
     "id": "shared-guides",
-    "version": "0.1.0",
+    "version": "0.6.0",
     "enabled": true,
     "name": "Shared Guides",
     "source": "path:plugins/shared-guides"

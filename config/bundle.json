@@ -378,6 +378,13 @@
    "description": "Страница в боковом меню с вашими PR и issue на GitHub: где нужно ваше действие, что ждёт других, что закрыто."
   },
   {
+   "id": "agent-memory-rollout",
+   "kind": "local",
+   "name": "Agent Memory Rollout",
+   "optional": true,
+   "description": "Проверка авто-памяти Claude Code и Codex на машинах BB. Запись настроек включается отдельно."
+  },
+  {
    "id": "context-mode-rollout",
    "kind": "local",
    "name": "Context Mode Rollout",

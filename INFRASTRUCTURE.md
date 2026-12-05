@@ -13,6 +13,7 @@
 | Плагины набора (свои и внешние) | prod | сервер BB; части отдельных плагинов — на машинах-исполнителях, указанных в их настройках | этот репозиторий: свои — `plugins/<id>`, теги `<id>/vX.Y.Z`; внешние — каталог BB или их Git; состав — `config/bundle.json`, [docs/components.md](docs/components.md) | GitHub (чтение релизов и исходников) — без ключа для публичных репозиториев; личные токены плагинов — в их секретных настройках BB | `python3 scripts/updates.py apply` или `scripts/restore.py --plugins --apply`, см. [docs/customizations.md](docs/customizations.md) |
 | Канал обновлений (`config-updates`) | prod | сервер BB | `plugins/config-updates`, опубликованные релизы `vX.Y.Z` | GitHub Releases этого репозитория — без ключа | ставится вместе с набором; порядок — [docs/updates.md](docs/updates.md) |
 | Настройки CLI (Codex) | prod | каждая машина, где работают агенты | `config/codex.json` | — | `python3 scripts/codex_defaults.py --apply --verify` на машине |
+| Проверка авто-памяти CLI (`agent-memory-rollout`, по выбору) | подготовлено в репозитории | сервер BB опрашивает подключённые машины-исполнители | `plugins/agent-memory-rollout` | BB host RPC и локальные файлы настроек CLI | шаг обновления и [порядок включения записи](docs/customizations.md) |
 | Личный снимок настроек | локально | checkout на сервере BB, папка `.local/` (в Git не попадает) | `scripts/snapshot.py --settings-only` | — | зашифрованный бэкап `scripts/private_backup.py`; при потере сервера — [В СЛУЧАЕ ПОТЕРИ СЕРВЕРА.md](В%20СЛУЧАЕ%20ПОТЕРИ%20СЕРВЕРА.md) |
 
 ## Серверы и окружения

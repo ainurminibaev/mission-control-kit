@@ -4,7 +4,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 // is short triggers appended to every thread's instructions: the global Custom
 // instructions field is full (4096 characters).
 export const PROJECT_MEMORY = `[project memory]
-Что стоит помнить о проекте (решения, договорённости, как запускать, грабли) — сохраняй в файлах проекта так, как принято в нём (AGENTS.md, docs/, ADR, README). Места нет — сам предложи владельцу, куда, одной строкой. Авто-память агента (~/.claude, ~/.codex) привязана к машине и не в Git — её не считай хранилищем, полезное переноси в проект. Личное межпроектное — в базу знаний. Подробности — навык project-memory.
+Память проекта веди в разделе «## Память проекта» в AGENTS.md. Строка индекса: - [Название](docs/memory/<slug>.md) — суть одной фразой. Около 40 строк максимум; более объёмный материал переносится в docs/, README или INFRASTRUCTURE.md. У заметки поля type, date и source, затем факт или правило, «Почему» и «Как применять».
+В командном проекте сохраняй общее для команды, личное по проекту — в личной части проекта, межпроектное — через kb_search и kb_add. Чувствительное личное оставь на решение владельца. Указывай только место ключа и порядок доступа. Общие правила из блоков BB не дублируй. Авто-память CLI должна быть выключена: не пиши в ~/.claude/projects/*/memory и Codex memories. Формат и шаблон — в навыке project-memory.
 [/project memory]`;
 
 // inline-vis (BB 0.51.0) loads a file page's neighbours from a sandboxed frame

@@ -31,7 +31,7 @@ bb-config — единая точка входа во всю кастомиза�
 | `[agent compatibility]` | Custom instructions (текст — `config/agent-compat-instructions.txt`) | правила для Claude и Codex одновременно; навык `agent-compat` |
 | `[browser relay]` | Custom instructions | Chrome пользователя только через `bb browser-relay` |
 | `[subthreads]` | Custom instructions | подтреды через каскад, модели, архивирование, ступени выбора инструмента |
-| `[project memory]` | `shared-guides` («Общие правила для агентов») | что помнить о проекте — в файлах проекта; навык `project-memory` |
+| `[project memory]` | `shared-guides` («Общие правила для агентов») | индекс «Память проекта» в `AGENTS.md`, заметки в `docs/memory/`, шаблон и правила в навыке `project-memory` |
 | `[infrastructure map]` | `shared-guides`, если задана настройка `mapProject` | где собранная карта и ручной файл доступов, что править при смене сервера/деплоя/доступа/MCP; навык `infrastructure-map` |
 | Git Thread Provenance | `git-thread-provenance` (bb-config) | трейлер `BB-Thread:` в коммитах и PR |
 | Лимиты | `limit-guard` (bb-config) | работа у порога лимита подписки |
@@ -55,6 +55,7 @@ bb-config — единая точка входа во всю кастомиза�
 
 | Дом | Что это | Где код | Как ставится |
 |---|---|---|---|
+| Настройки авто-памяти CLI | `agent-memory-rollout` (запись по отдельному разрешению) | `plugins/agent-memory-rollout/`, [скрипт проверки](../scripts/agent_memory_defaults.py) | шаг обновления и инструкция в [docs/customizations.md](customizations.md) |
 | Набор bb-config | свои плагины (`config-updates`, `shared-guides`, `project-catalog`, `limit-guard`, `image-gen`, `thread-description` и др.; у автора стоят из Git-тегов bb-config) | `plugins/<id>/`, теги `<id>/vX.Y.Z` | `scripts/updates.py apply` (шаг `bundle`), состав — [components.md](components.md) |
 | Свои отдельные репозитории (дом — bb-config: манифест и снимок настроек здесь) | `local-transcribe`, `codex-delegation-watch`, `voice-mode` (форк), `kodaforge` (форк) — в наборе; `mac-computer-use`, `browser-relay` — только в манифесте | собственные репозитории (ссылки — `config/bundle.json`, `config/plugins.json`) | Git-источник BB, обновления — `bb plugin update`; восстановление — `restore.py` |
 | Проектные | `agent-roster`, `personal-assistant`, `knowledge-base`, `telegram-projects`, `codex-hook-trust`, `codex-project-trust` и др. | репозиторий своего проекта | команда `install` из `config/plugin-homes.json`; восстановление — их проект |

@@ -1,0 +1,12 @@
+{
+  "id": "agent-memory-rollout",
+  "title": "Добавить проверку авто-памяти Claude Code и Codex",
+  "component": "agent-memory-rollout",
+  "where": "server",
+  "kind": "local-plugin",
+  "plugin": "agent-memory-rollout",
+  "introduces": true,
+  "requiresPlugins": [{"id": "shared-guides", "min": "0.6.0"}],
+  "rerun": "Проверка версии и источника идемпотентна. Хосты проверяются в фоне, запись по умолчанию выключена.",
+  "rollback": "Выключить autoApply, затем при необходимости отключить плагин. Уже изменённые настройки можно вернуть из копий рядом с файлами CLI."
+}
