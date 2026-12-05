@@ -54,7 +54,7 @@ export const turnPlanSchema = z.object({
     stage: stageRefSchema,
     differentModel: z.boolean(),
     status: z.enum(['selected', 'exhausted', 'unknown', 'offline', 'busy', 'owner-skipped',
-      'reserve', 'excluded', 'no-model', 'subthread', 'unavailable', 'deferred', 'preparation-failed']),
+      'reserve', 'excluded', 'no-model', 'subthread', 'unavailable', 'deferred', 'preparation-failed', 'above-ceiling', 'acp-local-only']),
     reason: text(120).optional(),
     window: text(60).optional(),
     resetsAt: at.optional(),

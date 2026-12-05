@@ -91,19 +91,18 @@ test('квота Codex: usageLimits ответил 403 — адаптер спр
   assert.equal((await none.read(stage, new AbortController().signal)).kind, 'unknown');
 });
 
-test('названия говорят о модели; прежние имена в настройках переименовываются, свои — нет; ID прежние', () => {
+test('0.5.0: старые имена встроенных → имя цепочки «(прежний)», свои — нет; ID прежние; правило подтредов Codex — цепочка подтредов', () => {
   const c = normalizeConfig({ machines: [], steps: [], models: [], profiles: [
     { id: 'auto', name: 'Авто' }, { id: 'opus-then-auto', name: 'Opus → Авто', policy: 'prefer-then-any', modelKey: 'opus-5.5' },
     { id: 'auto-codex-children', name: 'Авто · подтреды на Codex', descendants: 'subthread-codex' }, { id: 'mine', name: 'Мой профиль' }] });
-  assert.deepEqual(c.profiles.map(p => [p.id, p.name]), [
-    ['auto', 'Авто Opus · с Codex'], ['opus-then-auto', 'Opus, потом лучшая (прежний)'],
-    ['auto-codex-children', 'Авто Opus · подтреды только Codex'], ['mine', 'Мой профиль'], ['only-codex', 'Только Codex']]);
+  assert.deepEqual(c.profiles.slice(12).map(p => [p.id, p.name, p.descendantsChain ?? null, p.hidden ?? false]), [
+    ['auto', 'Opus → Neon → Codex (прежний)', null, true], ['opus-then-auto', 'Opus → Neon → Codex (прежний)', null, true],
+    ['auto-codex-children', 'Opus → Neon → Codex · подтреды Codex (прежний)', ['codex'], true], ['mine', 'Мой профиль', null, false]]);
 });
 
-test('подзаголовок — цепочка моделей; Fable, которую не может запустить ни одна ступень, не показывается', () => {
+test('0.5.0: подзаголовок «Авто» — цепочка Opus → Neon → Codex; Fable в неё не попадает никогда', () => {
   const c = config();
   const noFable = { ...c, models: c.models.map(r => (r.key === 'fable-5.2' ? { ...r, cells: Object.fromEntries(c.machines.map(m => [m.hostId, { modelId: null, source: 'none' as const }])) } : r)) };
-  const auto = noFable.profiles.find(p => p.id === 'auto')!;
-  assert.match(describeProfile(noFable, auto, ACCOUNTS), /^Opus → Sonnet → Codex\. /u);
-  assert.match(describeProfile(c, c.profiles.find(p => p.id === 'auto')!, ACCOUNTS), /^Opus → Fable → Sonnet → Codex\. /u);
+  assert.match(describeProfile(noFable, noFable.profiles.find(p => p.id === 'auto')!, ACCOUNTS), /^Opus → Neon → Codex\. /u);
+  assert.match(describeProfile(c, c.profiles.find(p => p.id === 'auto')!, ACCOUNTS), /^Opus → Neon → Codex\. /u);
 });

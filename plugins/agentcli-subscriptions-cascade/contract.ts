@@ -75,8 +75,18 @@ export const stepSchema = z.object({
   /**
    * Откуда брать квоту: provider — штатно (usageLimits и события CLI);
    * vclaude — пакет шлюза vclaude из плагина thread-account-usage (остаток в единицах пакета).
+   * antigravity (0.5.0) — окна Gemini аккаунта Antigravity из thread-account-usage (5 ч; неделя Google не отдаёт).
    */
-  quotaSource: z.enum(['provider', 'vclaude']).default('provider'),
+  quotaSource: z.enum(['provider', 'vclaude', 'antigravity']).default('provider'),
+  /**
+   * 0.5.0: запуск ACP-агента ступени (`acp-*`) для штатного ACP-моста BB: команда и
+   * аргументы из `customAgents` плагина provider-acp. Без env и секретов.
+   */
+  launch: z.object({
+    displayName: z.string().min(1).max(200).optional(),
+    command: z.string().min(1).max(1000),
+    args: z.array(z.string().max(1000)).max(64).default([]),
+  }).nullable().optional(),
   /** Квота неизвестна: skip — перейти к следующей ступени, try — идти и ловить лимит в ходе. */
   onUnknown: z.enum(['skip', 'try']).default('skip'),
   /** Подпись для строк («Max 20», «Codex Plus»). Пусто — из обнаружения. */
@@ -200,7 +210,9 @@ export type Policies = z.infer<typeof policiesSchema>;
  * - prefer-then-any — сначала X на всех ступенях, когда X нигде недоступна — любые по приоритету;
  * - any — на каждой ступени лучшая доступная модель по общему приоритету.
  */
-export const profilePolicySchema = z.enum(['only', 'prefer-then-any', 'any']);
+export const profilePolicySchema = z.enum(['only', 'prefer-then-any', 'any', 'chain']);
+/** 0.5.0: звено ранга моделей (chain.ts): Fable > Opus > Neon > Codex. */
+export const tierSchema = z.enum(['fable', 'opus', 'neon', 'codex']);
 export type ProfilePolicy = z.infer<typeof profilePolicySchema>;
 
 /**
@@ -250,6 +262,17 @@ export const profileSchema = z.object({
   confirmDefault: z.boolean().optional(),
   /** 0.4.1: не показывать в списке моделей (прежний профиль: старые треды на нём работают). */
   hidden: z.boolean().optional(),
+  /**
+   * 0.5.0 (`policy: 'chain'`): цепочка треда — непрерывный отрезок ранга сверху вниз
+   * (chain.ts). Ход не идёт выше начала цепочки; конец исчерпан — ожидание сброса.
+   * Схема не проверяет цепочку (неверный профиль не должен обнулять настройки):
+   * проверка — `profileProblem` при сохранении и в движке.
+   */
+  chain: z.array(z.string()).optional(),
+  /** 0.5.0: цепочка подтредов (descendants); нет поля — как у треда. Не выше начала `chain`. */
+  descendantsChain: z.array(z.string()).optional(),
+  /** 0.5.0: пометка «Топ» в настройках каскада. */
+  top: z.boolean().optional(),
 });
 export type Profile = z.infer<typeof profileSchema>;
 

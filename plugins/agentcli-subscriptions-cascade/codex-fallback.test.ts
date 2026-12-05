@@ -69,23 +69,20 @@ test('квота Codex неизвестна у одной ступени и ис
   assert.ok(r.action === 'run' && r.stepId === UA_CODEX, JSON.stringify(r));
 });
 
-test('откат на «Авто» без S11: Codex исчерпан, Tru (машина родителя) исчерпан — подтред на Claude другой машины', async () => {
+test('0.5.0: откат на «Авто» не поднимает подтред выше родителя — Codex и Tru исчерпаны, подтред ждёт сброса Codex', async () => {
   const h = harness(liveConfig(fallbackMode), {
     [TRU_MAX]: exhausted(NOW + WEEK), [MAC_CODEX]: exhausted(NOW + 3_600_000), [UA_CODEX]: exhausted(NOW + 3_600_000),
   });
   const r = await turn(h);
-  assert.equal(r.action, 'run', JSON.stringify(r));
-  assert.ok(r.action === 'run' && r.providerId === 'claude-code' && r.stepId === MAC_GW, JSON.stringify(r));
-  assert.ok(r.action === 'run' && r.notes.some(n => n.kind === 'notice' && /^Codex недоступен: лимит Codex исчерпан до .+ — подтред на Claude$/u.test(n.message)));
-  assert.ok(r.action === 'run' && !r.notes.some(n => n.kind === 'notice' && /Машина родителя/u.test(n.message)));
-  // Повтор после сбоя (provider-retry) видит то же: ход возможен.
-  assert.equal((await h.routes.retryAvailability(CHILD)).kind, 'ready');
+  assert.ok(!(r.action === 'run' && r.providerId === 'claude-code'), JSON.stringify(r));
+  // Повтор после сбоя (provider-retry) — ждёт сброса Codex, а не «ready» на Claude.
+  assert.equal((await h.routes.retryAvailability(CHILD)).kind, 'blocked');
 });
 
-test('откат по исчерпанию Codex остаётся: обе ступени исчерпаны — на Claude; выключены — на Claude', async () => {
+test('0.5.0: обе ступени Codex выключены при режиме fallback — подтред на Claude не уходит', async () => {
   const off = liveConfig(c => fallbackMode({ ...c, steps: c.steps.map(s => (s.providerId === 'codex' ? { ...s, enabled: false } : s)) }));
   const r = await turn(harness(off, {}));
-  assert.ok(r.action === 'run' && r.providerId === 'claude-code' && r.notes.some(n => n.kind === 'notice' && /ступени Codex выключены/u.test(n.message)), JSON.stringify(r));
+  assert.ok(!(r.action === 'run' && r.providerId === 'claude-code'), JSON.stringify(r));
 });
 
 test('лимит из хода Codex (turnLimits, rejected) помечает ступень исчерпанной — следующий ход на другой Codex', async () => {

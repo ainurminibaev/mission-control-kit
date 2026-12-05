@@ -9,7 +9,7 @@ import { RETIRED } from '../sync/rpc-diagnostics.ts';
 // Маршрутизатор хода на сервере плагина: решение движка до запуска CLI,
 // синхронизация файлов до и после хода, состояние треда, паспорт треда.
 // Все обращения к BB и sync/ — через зависимости: тестируется без SDK.
-import { profileName } from '../pins.ts';
+import { isPinId, profileName } from '../pins.ts';
 import { bindingEpoch } from '../config.ts';
 import { grant, pruneConsents, type Consent } from '../consent.ts';
 import type { CascadeConfig, DiscoveredAccount, Step } from '../contract.ts';
@@ -19,6 +19,8 @@ import { buildHandoff, type ThreadEventRow } from './handoff.ts';
 import { briefRefusalText, briefTextFromEvents, checkBrief, BRIEF_PART_TITLES } from '../brief.ts';
 import { AUTO_MODEL_ID, MODEL_ID_PREFIX, SUBTHREAD_CODEX_ID } from '../contract.ts';
 import { effectiveModelId } from '../models.ts';
+import { TIER_NAME, isChainSubprofileId, lowerCeiling, type Tier } from '../chain.ts';
+import { descendantsStart } from '../subthreads.ts';
 import { MAX_ANCESTOR_DEPTH, SUBTHREAD_FALLBACK_PROFILE_ID, codexFallbackReason, codexUnavailableLine, descendantsRule, inheritsRule, isSubthreadCodexId, type DescendantsRule } from '../subthreads.ts';
 import { subthreadsPreview } from '../profiles.ts';
 import type {
@@ -105,6 +107,11 @@ type InputReceipt = { id: string; seq: number; steer: boolean; expiresAt: number
 
 /** Состояние треда в хранилище плагина: состояние движка + последний ход. */
 export interface StoredThreadState {
+  /**
+   * 0.5.0: потолок подтреда — звено ранга, выше которого он не стартует (начало цепочки
+   * подтредов родителя; у родителя-подтреда — не выше его потолка). Внуки наследуют.
+   */
+  ceiling?: Tier | null;
   /** Исходный ввод, которому каскад отказал до передачи в CLI. */
   refusedInput?: RetryInput | null;
   inputCursor?: InputCursor;
@@ -279,7 +286,8 @@ export function recoverProfile(config: CascadeConfig, accounts: readonly Discove
   if (storedProfileId && storedProfileId !== requested && !unknownProfile(config, storedProfileId)) {
     return { profileId: storedProfileId, note: `Профиль «${requested}» не найден — ход по прежнему профилю треда «${storedProfileId}».` };
   }
-  const fallback = config.profiles.find(p => p.id === AUTO_MODEL_ID && p.enabled)?.id ?? config.profiles.find(p => p.enabled)?.id ?? null;
+  // 0.5.0: неизвестная модель — профиль по умолчанию (первый видимый, №1), а не прежнее «Авто».
+  const fallback = config.profiles.find(p => p.enabled && !p.hidden)?.id ?? config.profiles.find(p => p.enabled)?.id ?? null;
   if (!fallback) return { profileId: requested, note: null };
   return { profileId: fallback, note: `Профиль «${requested}» не найден — ход по «${config.profiles.find(p => p.id === fallback)?.name ?? fallback}». Выберите профиль каскада в списке моделей.` };
 }
@@ -821,6 +829,42 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
    * явно (`inheritsRule`). Явный выбор — только на этот тред: его потомки снова
    * найдут правило выше. Предок вне каскада пропускается.
    */
+  /**
+   * 0.5.0: потолок подтреда — самый низкий по предкам (не глубже MAX_ANCESTOR_DEPTH): у каждого
+   * предка — его сохранённый потолок и начало цепочки подтредов его профиля. Предок без
+   * состояния (ход ещё не шёл или отклонён) не обрывает поиск — смотрим выше.
+   */
+  async function subthreadCeiling(config: CascadeConfig, parentThreadId: string): Promise<Tier | null> {
+    let ceiling: Tier | null = null;
+    const seen = new Set<string>();
+    let current: string | null = parentThreadId;
+    for (let depth = 0; current && depth < MAX_ANCESTOR_DEPTH && !seen.has(current); depth += 1) {
+      seen.add(current);
+      const state = await deps.load(current).catch(() => undefined);
+      ceiling = lowerCeiling(ceiling, lowerCeiling(state?.ceiling ?? null, descendantsStart(config, state?.profileId)));
+      const up: ThreadInfo | null = await deps.threadInfo(current).catch(() => null);
+      current = up?.parentThreadId ?? null;
+    }
+    return ceiling;
+  }
+
+  /**
+   * 0.5.0: потолок подтреда и явный профиль выше него. Профиль целиком выше потолка — ход по
+   * правилу родителя (строка в ленте); закреплённая ступень выше — остаётся (движок откажет с
+   * причиной: её выбрали ради этой модели).
+   */
+  async function capToCeiling(config: CascadeConfig, info: ThreadInfo | null, profileId: string): Promise<{ ceiling: Tier | null; profileId: string; note: string | null }> {
+    const ceiling = info?.parentThreadId ? await subthreadCeiling(config, info.parentThreadId) : null;
+    if (!ceiling || !info?.parentThreadId || isPinId(profileId)) return { ceiling, profileId, note: null };
+    const plan = buildPlan({ config, requestedModel: profileId, accounts: deps.accounts(), thread: { isSubthread: true, homeHostId: null }, ceiling, ignoreHome: true });
+    if (!Array.isArray(plan) || plan.length === 0 || plan.some(a => a.skip === null) || !plan.some(a => a.skip === 'above-ceiling')) return { ceiling, profileId, note: null };
+    const parent = await deps.load(info.parentThreadId).catch(() => undefined);
+    const own = parent?.profileId ?? null;
+    const ruleId = descendantsRule(config, own)?.profileId ?? (own && (isSubthreadCodexId(own) || isChainSubprofileId(own)) ? own : null);
+    if (!ruleId || ruleId === profileId) return { ceiling, profileId, note: null };
+    return { ceiling, profileId: ruleId, note: `Подтред не стартует выше родителя (${TIER_NAME[ceiling]}): «${profileName(config, profileId)}» выше — ход по правилу родителя «${profileName(config, ruleId)}».` };
+  }
+
   async function inheritedRule(config: CascadeConfig, threadId: string, info: ThreadInfo | null, requested: string | null): Promise<(DescendantsRule & { ownerThreadId: string }) | null> {
     if (!info?.parentThreadId) return null;
     const parentState = await deps.load(info.parentThreadId).catch(() => undefined);
@@ -833,7 +877,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const rule = descendantsRule(config, state?.profileId);
       if (rule && state?.profileId) {
         const inherit = inheritsRule(requested, {
-          defaultProfileId: config.profiles.find(p => p.enabled)?.id ?? null, parentProfileId: parentState?.profileId ?? null,
+          defaultProfileId: config.profiles.find(p => p.enabled && !p.hidden)?.id ?? null, parentProfileId: parentState?.profileId ?? null,
           ownerProfileId: state.profileId, ruleProfileId: rule.profileId,
         });
         return inherit ? { ...rule, ownerThreadId: current } : null;
@@ -851,7 +895,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
   function selectWithFallback(input: Omit<Parameters<typeof selectStep>[0], 'requestedModel'>, profileId: string, rule: DescendantsRule | null = null): { decision: Decision; profileId: string; fallback: string | null } {
     const codex = isSubthreadCodexId(profileId);
     const decision = selectStep({ ...input, requestedModel: profileId, ignoreHome: codex });
-    const reason = rule?.onExhausted === 'fallback' && rule.profileId === profileId ? codexFallbackReason(decision, utcTime) : null;
+    // 0.5.0: при потолке подтреда откат на «Авто» не действует — подтред не поднимается выше родителя.
+    const reason = rule?.onExhausted === 'fallback' && rule.profileId === profileId && !input.ceiling ? codexFallbackReason(decision, utcTime) : null;
     if (!reason) return { decision, profileId, fallback: null };
     // Откат на «Авто» — без S11 (0.3.5), как и сам маршрут Codex-подтреда.
     return { decision: selectStep({ ...input, requestedModel: SUBTHREAD_FALLBACK_PROFILE_ID, ignoreHome: true }), profileId: SUBTHREAD_FALLBACK_PROFILE_ID, fallback: codexUnavailableLine(reason) };
@@ -1033,9 +1078,14 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       let prefer: string | null = null;
       // Codex-подтред (0.3.5): и маршрут Codex, и откат на «Авто» не держат его на машине
       // родителя (S11) — иначе при исчерпанной машине родителя подтред никуда не идёт.
-      const codexRouted = isSubthreadCodexId(profileId);
+      // 0.5.0: подтред не стартует выше родителя; потолок хранится и наследуется вниз по дереву.
+      const capped = await capToCeiling(config, info, profileId);
+      const ceiling = capped.ceiling;
+      if ((stored.ceiling ?? null) !== ceiling) stored = { ...stored, ceiling };
+      if (capped.note) { settingsNote = settingsNote ? `${settingsNote} ${capped.note}` : capped.note; profileId = capped.profileId; }
+      const codexRouted = isSubthreadCodexId(profileId) || isChainSubprofileId(profileId);
       const selection = (at: number) => ({
-        preferHostId: prefer, ignoreHome: codexRouted,
+        preferHostId: prefer, ignoreHome: codexRouted, ceiling, bridgeHostId: bridgeHost,
         config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] }, health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, worktree), now: at,
         running: (stepId: string) => activeTurns.count(stepId, input.threadId, at),
       });
@@ -1107,7 +1157,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       // Неизвестная квота Codex — не повод (профиль пробует ступень, onUnknown: try).
       // Занятая ступень (maxConcurrent) — тоже не повод: подтред ждёт места, как все.
       let codexFallback: string | null = null;
-      if (rule?.onExhausted === 'fallback' && profileId === rule.profileId) {
+      // 0.5.0: при потолке подтреда откат не действует — подтред не поднимается выше родителя.
+      if (rule?.onExhausted === 'fallback' && profileId === rule.profileId && !ceiling) {
         const codexSteps = config.steps.filter(st => st.enabled && st.providerId === 'codex').map(st => st.id);
         const allSkipped = codexSteps.length > 0 && codexSteps.every(id => skipped.includes(id) || cardSkipped.includes(id));
         const reason = codexFallbackReason(decision, utcTime) === null ? null : allSkipped ? 'вход на ступени Codex не удался' : codexFallbackReason(decision, utcTime);
@@ -1154,9 +1205,9 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const save = (next: StoredThreadState) => deps.save(input.threadId, next).catch(error => warn(`состояние треда: ${String(error)}`));
 
       if (decision.kind === 'unavailable') {
-        const reason = decision.reason === 'no-steps'
-          ? `${explainNoSteps({ config, requestedModel: profileId, accounts: deps.accounts(), thread: engine, ignoreHome: codexRouted })}.`
-          : REFUSE_TEXT[decision.reason] ?? 'не найдена ступень для хода.';
+        const reason = decision.reason === 'no-steps' || decision.reason === 'above-ceiling'
+          ? `${explainNoSteps({ config, requestedModel: profileId, accounts: deps.accounts(), thread: engine, ignoreHome: codexRouted, ceiling, bridgeHostId: bridgeHost })}.`
+          : decision.detail ? `${decision.detail}.` : REFUSE_TEXT[decision.reason] ?? 'не найдена ступень для хода.';
         const message = refusalText('настройки', reason);
         return { action: 'refuse', retryable: false, message, notes: [{ kind: 'problem', message: message.slice(0, 300), note: REFUSAL_ACTIONS }] };
       }
@@ -1232,7 +1283,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         // provider-retry спрашивает доступность (ready) и повторяет ход — мост каскада
         // отдаёт повтор мосту ${decision.providerId}; согласие на ступень переживает повтор.
         const message = `Переход на ${to.provider ?? decision.providerId} · ${to.machine}: ход повторится автоматически уже на ${to.provider ?? decision.providerId}.`;
-        await save({ ...stored, carryConsent: stored.carryConsent && stored.carryConsent.stepId === decision.stepId ? stored.carryConsent : null });
+        // 0.5.0: профиль запоминается и здесь — повтор (provider-retry) считается по нему, а не по профилю по умолчанию.
+        await save({ ...stored, profileId, carryConsent: stored.carryConsent && stored.carryConsent.stepId === decision.stepId ? stored.carryConsent : null });
         return { action: 'refuse', retryable: true, retryAs: 'limit', message, notes: [{ kind: 'switch', reason: decision.returning ? 'return' : 'limit', from: stored.lastRun ? stageLabel(config, stored.lastRun) : null, to, stepId: decision.stepId, plan, ...ownerZone(config) }] };
       }
       const prev = stored.lastRun;
@@ -1733,7 +1785,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const now = deps.now();
       // «Подтред · Codex» без Codex идёт на «Авто» (0.3.4) — повтор готов, если готово «Авто».
       const { decision } = selectWithFallback({
-        config, accounts: deps.accounts(),
+        config, accounts: deps.accounts(), ceiling: stored.ceiling ?? null,
         thread: { ...stored.engine, turnId: `retry-${now}`, lastRunAt: stored.lastRun?.at ?? null }, health: withObserved(deps.health(config, threadId), stored.observed, now, stored.modelBlocks), now,
       }, stored.inherited ? stored.inherited.profileId : recoverProfile(config, deps.accounts(), stored.profileId ?? config.profiles.find(p => p.enabled)?.id ?? 'auto', null).profileId, stored.inherited ?? null);
       switch (decision.kind) {
@@ -1822,7 +1874,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     const requested = recoverProfile(config, deps.accounts(), input.requestedModel ?? state.profileId ?? deps.profileHint?.(input.threadId) ?? config.profiles.find(p => p.enabled)?.id ?? 'auto', state.profileId).profileId;
     // Правило потомков предка (0.3.5) — тот же выбор, что у routeTurn.
     const rule = await inheritedRule(config, input.threadId, info, input.requestedModel ?? null);
-    const profileId = rule ? rule.profileId : requested;
+    const capped = await capToCeiling(config, info, rule ? rule.profileId : requested);
+    const profileId = capped.profileId;
     // 0.4.4: первое задание Codex-потомка неполное — ход ответит текстом (мягкий отказ) через мост
     // Claude: сессию Codex ради ответа без модели не открываем.
     if (rule && isSubthreadCodexId(rule.profileId) && state.lastRun === null && !state.briefAccepted && deps.threadEvents) {
@@ -1837,6 +1890,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     if (carry) forever.push(grant('turn', { stepId: carry.id, bindingEpoch: bindingEpoch(carry), threadId: input.threadId, turnId, projectId, now }, null));
     const { decision } = selectWithFallback({
       config, accounts: deps.accounts(), health: worktreeGuard(withObserved(deps.health(config, input.threadId), state.observed, now, state.modelBlocks), config, worktreeInfo(input.threadId, info, state.workspace)), now,
+      ceiling: capped.ceiling, bridgeHostId: info?.hostId ?? null,
       thread: { ...state.engine, projectId, homeHostId: state.engine.homeHostId ?? info?.hostId ?? null, turnId, skippedStepIds: [], consents: [...state.engine.consents, ...forever], lastRunAt: state.lastRun && state.lastRun.stepId === state.engine.currentStepId ? state.lastRun.at : null },
     }, profileId, rule);
     // Только решённый ход: при «нужно подтверждение» мост остаётся на текущем провайдере,

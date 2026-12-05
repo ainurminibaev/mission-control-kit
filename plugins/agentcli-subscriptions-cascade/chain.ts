@@ -1,0 +1,215 @@
+// 0.5.0: цепочки моделей «только вниз». Чистые функции, без SDK.
+//
+// Ранг моделей владельца: Fable 5.2 > Opus 5.5 > Gemini 4 Neon > Codex (любые модели
+// Codex/GPT). Цепочка — непрерывный отрезок ранга сверху вниз; ход никогда не идёт
+// выше начала цепочки. Профиль = цепочка самого треда + цепочка подтредов; цепочка
+// подтредов не начинается выше цепочки треда. Конец цепочки исчерпан — ход ждёт
+// сброса или спрашивает владельца, на другую модель не уходит.
+import type { ModelRow, Profile } from './contract.ts';
+
+export const TIERS = ['fable', 'opus', 'neon', 'codex'] as const;
+export type Tier = typeof TIERS[number];
+
+export const TIER_NAME: Record<Tier, string> = { fable: 'Fable', opus: 'Opus', neon: 'Neon', codex: 'Codex' };
+
+/** Провайдер BB ступени Neon: Antigravity CLI (`agy acp`) через штатный ACP-мост. */
+export const NEON_PROVIDER_ID = 'acp-antigravity-acp';
+/** Строка таблицы моделей «Gemini 4 Neon». */
+export const NEON_MODEL_KEY = 'gemini-4-neon';
+export const NEON_MODEL_NAME = 'Gemini 4 Neon';
+/** Вариант Neon по умолчанию (как в settings.json agy). */
+export const NEON_DEFAULT_VARIANT = 'high';
+export const NEON_VARIANTS = ['low', 'medium', 'high', 'xhigh'] as const;
+
+/** Префикс синтетического профиля подтредов: `chain:neon-codex`. */
+export const CHAIN_PROFILE_PREFIX = 'chain:';
+
+export const isTier = (value: unknown): value is Tier => typeof value === 'string' && (TIERS as readonly string[]).includes(value);
+/** Чем меньше, тем выше модель. */
+export const tierRank = (tier: Tier): number => TIERS.indexOf(tier);
+export const higher = (a: Tier, b: Tier): boolean => tierRank(a) < tierRank(b);
+
+/** Отрезок ранга от `from` до `to` включительно (from не ниже to). */
+export function segment(from: Tier, to: Tier): Tier[] {
+  const a = tierRank(from); const b = tierRank(to);
+  return a <= b ? TIERS.slice(a, b + 1) as Tier[] : [];
+}
+
+/** Ошибка цепочки или null. `what` — «треда» / «подтредов» для текста. */
+export function validateChain(chain: readonly unknown[] | null | undefined, what = 'треда'): string | null {
+  if (!chain || chain.length === 0) return `Цепочка ${what} пуста`;
+  const bad = chain.find(t => !isTier(t));
+  if (bad !== undefined) return `Цепочка ${what}: неизвестная модель «${String(bad)}» (допустимы ${TIERS.map(t => TIER_NAME[t]).join(', ')})`;
+  const tiers = chain as readonly Tier[];
+  for (let i = 1; i < tiers.length; i += 1) {
+    const prev = tiers[i - 1]!; const next = tiers[i]!;
+    if (tierRank(next) <= tierRank(prev)) return `Цепочка ${what} идёт вверх: ${TIER_NAME[prev]} → ${TIER_NAME[next]} (только вниз: ${TIERS.map(t => TIER_NAME[t]).join(' > ')})`;
+    if (tierRank(next) !== tierRank(prev) + 1) return `Цепочка ${what} с пропуском: ${TIER_NAME[prev]} → ${TIER_NAME[next]} (без ${segment(prev, next).slice(1, -1).map(t => TIER_NAME[t]).join(', ')})`;
+  }
+  return null;
+}
+
+/** Ошибка профиля-цепочки (тред + подтреды) или null. */
+export function validateChainProfile(p: { chain?: readonly unknown[] | null; descendantsChain?: readonly unknown[] | null }): string | null {
+  const own = validateChain(p.chain, 'треда');
+  if (own) return own;
+  if (p.descendantsChain === undefined || p.descendantsChain === null) return null;
+  const sub = validateChain(p.descendantsChain, 'подтредов');
+  if (sub) return sub;
+  const top = p.chain![0] as Tier; const subTop = p.descendantsChain[0] as Tier;
+  if (higher(subTop, top)) return `Цепочка подтредов начинается с ${TIER_NAME[subTop]} — выше цепочки треда (${TIER_NAME[top]})`;
+  return null;
+}
+
+/** Ошибка профиля любого вида (для сохранения настроек и движка); null — профиль годен. */
+export function profileProblem(p: Pick<Profile, 'policy'> & { chain?: readonly unknown[] | null; descendantsChain?: readonly unknown[] | null }): string | null {
+  // Политика не «цепочка» — поля цепочки не действуют (читаем терпимо).
+  return p.policy === 'chain' ? validateChainProfile(p) : null;
+}
+
+const sameChain = (a: readonly Tier[] | null | undefined, b: readonly Tier[] | null | undefined) =>
+  !!a && !!b && a.length === b.length && a.every((t, i) => t === b[i]);
+
+/** «Opus → Neon» / «Только Opus» (тред) или «Neon» (подтреды). */
+export function chainLabel(chain: readonly Tier[], part: 'thread' | 'sub' = 'thread'): string {
+  const names = chain.map(t => TIER_NAME[t]);
+  if (names.length === 1) return part === 'thread' ? `Только ${names[0]}` : names[0]!;
+  return names.join(' → ');
+}
+
+/** Имя профиля по формуле владельца: «<цепочка треда> · подтреды <цепочка подтредов>». */
+export function chainProfileName(chain: readonly Tier[], descendantsChain?: readonly Tier[] | null): string {
+  const own = chainLabel(chain, 'thread');
+  return descendantsChain && !sameChain(chain, descendantsChain) ? `${own} · подтреды ${chainLabel(descendantsChain, 'sub')}` : own;
+}
+
+/** Детерминированный ID: `ch-opus-neon.sub-neon`; подтреды как тред — без `.sub-`. */
+export function chainProfileId(chain: readonly Tier[], descendantsChain?: readonly Tier[] | null): string {
+  const own = `ch-${chain.join('-')}`;
+  return descendantsChain && !sameChain(chain, descendantsChain) ? `${own}.sub-${descendantsChain.join('-')}` : own;
+}
+
+/** ID синтетического профиля подтредов: `chain:neon-codex`. */
+export const chainSubprofileId = (chain: readonly Tier[]): string => `${CHAIN_PROFILE_PREFIX}${chain.join('-')}`;
+export const isChainSubprofileId = (id: string | null | undefined): boolean => typeof id === 'string' && id.startsWith(CHAIN_PROFILE_PREFIX);
+
+/** `chain:neon-codex` → ['neon','codex']; неверный — null. */
+export function parseChainSubprofileId(id: string): Tier[] | null {
+  if (!isChainSubprofileId(id)) return null;
+  const tiers = id.slice(CHAIN_PROFILE_PREFIX.length).split('-');
+  return validateChain(tiers) ? null : tiers as Tier[];
+}
+
+/** Цепочка подтредов профиля; нет поля — как у треда. */
+export function descendantsChainOf(p: Pick<Profile, 'chain' | 'descendantsChain'>): Tier[] | null {
+  const own = (p.chain ?? null) as Tier[] | null;
+  return (p.descendantsChain ?? own) as Tier[] | null;
+}
+
+/** Профиль-цепочка с умолчаниями схемы. */
+export function chainProfile(chain: readonly Tier[], descendantsChain: readonly Tier[] | null = null, patch: Partial<Profile> = {}): Profile {
+  const sub = descendantsChain && !sameChain(chain, descendantsChain) ? [...descendantsChain] : undefined;
+  return {
+    id: chainProfileId(chain, sub), name: chainProfileName(chain, sub), enabled: true, policy: 'chain', modelKey: null,
+    stepOrder: null, excludedSteps: [], excludedProviders: [], confirm: {},
+    chain: [...chain], ...(sub ? { descendantsChain: sub, onDescendantsExhausted: 'wait' as const } : {}),
+    ...patch,
+  };
+}
+
+/** Профили №1–12 владельца: порядок в выборе модели, №1 — по умолчанию, №1–8 — «Топ». */
+export const BUILTIN_CHAINS: readonly { chain: Tier[]; sub: Tier[] | null; top: boolean }[] = [
+  { chain: ['opus'], sub: ['neon'], top: true },
+  { chain: ['opus'], sub: ['neon', 'codex'], top: true },
+  { chain: ['opus', 'neon'], sub: ['neon'], top: true },
+  { chain: ['opus', 'neon'], sub: ['neon', 'codex'], top: true },
+  { chain: ['fable'], sub: ['neon'], top: true },
+  { chain: ['fable'], sub: ['neon', 'codex'], top: true },
+  { chain: ['fable', 'opus', 'neon'], sub: ['neon'], top: true },
+  { chain: ['fable', 'opus', 'neon'], sub: ['neon', 'codex'], top: true },
+  { chain: ['opus', 'neon', 'codex'], sub: null, top: false },
+  { chain: ['opus', 'neon', 'codex'], sub: ['codex'], top: false },
+  { chain: ['neon'], sub: null, top: false },
+  { chain: ['codex'], sub: null, top: false },
+];
+
+export function builtinChainProfiles(): Profile[] {
+  return BUILTIN_CHAINS.map(({ chain, sub, top }) => chainProfile(chain, sub, top ? { top: true } : {}));
+}
+export const BUILTIN_CHAIN_IDS: readonly string[] = BUILTIN_CHAINS.map(({ chain, sub }) => chainProfileId(chain, sub));
+
+/**
+ * Старые ID профилей (до 0.5.0) → цепочки. Профиль остаётся в настройках со своим ID
+ * (живые треды с BB_CASCADE_PROFILE), скрыт из выбора и исполняется по цепочке.
+ * `only-*` по сути без изменений (одна модель).
+ */
+export const LEGACY_CHAINS: Record<string, { chain: Tier[]; sub: Tier[] | null }> = {
+  auto: { chain: ['opus', 'neon', 'codex'], sub: null },
+  'opus-then-auto': { chain: ['opus', 'neon', 'codex'], sub: null },
+  'auto-no-codex': { chain: ['opus', 'neon'], sub: null },
+  'auto-codex-children': { chain: ['opus', 'neon', 'codex'], sub: ['codex'] },
+  'fable-then-auto': { chain: ['fable', 'opus', 'neon', 'codex'], sub: null },
+  'fable-no-codex': { chain: ['fable', 'opus', 'neon'], sub: null },
+  'fable-codex-children': { chain: ['fable', 'opus', 'neon', 'codex'], sub: ['codex'] },
+  'only-opus-5.5': { chain: ['opus'], sub: null },
+  'only-fable-5.2': { chain: ['fable'], sub: null },
+  'only-codex': { chain: ['codex'], sub: null },
+};
+
+/** Модель строки таблицы → звено ранга; не из ранга (Sonnet, Haiku) — null. */
+export function tierOfRow(row: Pick<ModelRow, 'key' | 'providerId' | 'displayName'>): Tier | null {
+  if (row.providerId === 'codex') return 'codex';
+  if (row.providerId === NEON_PROVIDER_ID) return /neon/i.test(`${row.key} ${row.displayName}`) ? 'neon' : null;
+  if (row.providerId !== 'claude-code') return null;
+  if (/^fable/i.test(row.key) || /^fable/i.test(row.displayName)) return 'fable';
+  if (/^opus/i.test(row.key) || /^opus/i.test(row.displayName)) return 'opus';
+  return null;
+}
+
+/** Звено модели CLI по умолчанию (строки нет): Claude Code — Opus, Codex — Codex, Antigravity — Neon. */
+export function tierOfProvider(providerId: string): Tier | null {
+  if (providerId === 'codex') return 'codex';
+  if (providerId === NEON_PROVIDER_ID) return 'neon';
+  if (providerId === 'claude-code') return 'opus';
+  return null;
+}
+
+/** Цепочка, обрезанная потолком подтреда (звенья не выше `ceiling`). */
+export function capChain(chain: readonly Tier[], ceiling: Tier | null | undefined): Tier[] {
+  return ceiling ? chain.filter(t => !higher(t, ceiling)) : [...chain];
+}
+
+/** Ниже из двух потолков (потолок по дереву только опускается). */
+export function lowerCeiling(a: Tier | null | undefined, b: Tier | null | undefined): Tier | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return higher(a, b) ? b : a;
+}
+
+/** Все допустимые пары «цепочка треда × цепочка подтредов» для конструктора «+ Профиль». */
+export function constructorPairs(): { chain: Tier[]; sub: Tier[] | null; id: string; name: string }[] {
+  const out: { chain: Tier[]; sub: Tier[] | null; id: string; name: string }[] = [];
+  for (const from of TIERS) for (const to of TIERS) {
+    const chain = segment(from, to);
+    if (!chain.length) continue;
+    out.push({ chain, sub: null, id: chainProfileId(chain), name: chainProfileName(chain) });
+    for (const subFrom of TIERS) for (const subTo of TIERS) {
+      const sub = segment(subFrom, subTo);
+      if (!sub.length || sameChain(sub, chain) || validateChainProfile({ chain, descendantsChain: sub })) continue;
+      out.push({ chain, sub, id: chainProfileId(chain, sub), name: chainProfileName(chain, sub) });
+    }
+  }
+  return out;
+}
+
+/** Effort треда → вариант Neon: low/medium/high/xhigh как есть, max → xhigh, прочее — high. */
+export function neonVariant(effort: string | null | undefined): string {
+  if (effort === 'max') return 'xhigh';
+  return (NEON_VARIANTS as readonly string[]).includes(effort ?? '') ? effort! : NEON_DEFAULT_VARIANT;
+}
+
+/** ID модели agy для Neon: `gemini-4-neon-high`; база из ячейки таблицы (`gemini-4-neon-high` → `gemini-4-neon`). */
+export function neonModelId(base: string | null | undefined, effort: string | null | undefined): string {
+  const root = (base ?? 'gemini-4-neon').replace(/-(low|medium|high|xhigh)$/u, '');
+  return `${root}-${neonVariant(effort)}`;
+}

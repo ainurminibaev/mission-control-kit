@@ -13,7 +13,8 @@ import { AUTO_MODEL_ID, MODEL_ID_PREFIX, type CascadeConfig, type DiscoveredAcco
 import type { StepHealth } from './limits.ts';
 import { effectiveModelId } from './models.ts';
 import { isPinId, pinnedProfile, stepTitle } from './pins.ts';
-import { isSubthreadCodexId, subthreadCodexProfile } from './subthreads.ts';
+import { isSubthreadCodexId, subthreadCodexProfile, chainSubprofile } from './subthreads.ts';
+import { TIER_NAME, higher, isChainSubprofileId, parseChainSubprofileId, profileProblem, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
 
 export type { StepHealth } from './limits.ts';
 export type HealthLookup = (stepId: string, modelId: string | null) => StepHealth;
@@ -60,6 +61,16 @@ export interface PlanInput {
    * «Авто»: маршрут Codex S11 не держит — и откат тоже не должен.
    */
   ignoreHome?: boolean;
+  /**
+   * 0.5.0: потолок подтреда — звено ранга, выше которого подтред не стартует (начало
+   * цепочки подтредов предка). Попытки выше — `skip: 'above-ceiling'`.
+   */
+  ceiling?: Tier | null;
+  /**
+   * 0.5.0: машина, где работает мост треда. Ступень ACP исполняется только там
+   * (клиентские файлы и терминал ACP — локальные). Нет — машина дома треда.
+   */
+  bridgeHostId?: string | null;
 }
 
 export interface SelectInput extends PlanInput {
@@ -82,11 +93,11 @@ export interface Attempt extends Target {
   /** Ключ строки таблицы; null — модель CLI по умолчанию. */
   rowKey: string | null;
   /** Фаза профиля: только X, сначала X, любые по приоритету. */
-  phase: 'only' | 'preferred' | 'any';
+  phase: 'only' | 'preferred' | 'any' | 'chain';
   /** «Спрашивать при входе» с учётом профиля. */
   confirm: boolean;
   /** Почему попытка не участвует: исключена профилем, нет модели на машине, подтред. */
-  skip: 'excluded' | 'no-model' | 'subthread' | null;
+  skip: 'excluded' | 'no-model' | 'subthread' | 'above-ceiling' | 'acp-local-only' | null;
 }
 
 export type Decision =
@@ -105,7 +116,9 @@ export type Decision =
       /** 0.4.23: reason unknown — машина ступени не на связи (не квота). */
       offline?: boolean }
   | { kind: 'ask-owner'; reason: 'wait-too-long' | 'no-reset-known'; earliestReset: number | null }
-  | { kind: 'unavailable'; reason: 'no-steps' | 'profile-disabled' | 'unknown-profile' | 'unknown-model' };
+  | { kind: 'unavailable'; reason: 'no-steps' | 'profile-disabled' | 'unknown-profile' | 'unknown-model' | 'invalid-profile' | 'above-ceiling';
+      /** 0.5.0: понятный текст (неверная цепочка, потолок подтреда). */
+      detail?: string };
 
 type Unavailable = Extract<Decision, { kind: 'unavailable' }>;
 
@@ -114,7 +127,16 @@ type Unavailable = Extract<Decision, { kind: 'unavailable' }>;
 /** Профиль по ID модели провайдера. `m:<ключ>` — устаревший выбор модели = «только X». */
 export function resolveProfile(config: CascadeConfig, requestedModel: string): Profile | Unavailable {
   const found = config.profiles.find(p => p.id === requestedModel);
-  if (found) return found.enabled ? found : { kind: 'unavailable', reason: 'profile-disabled' };
+  if (found) {
+    if (!found.enabled) return { kind: 'unavailable', reason: 'profile-disabled' };
+    const problem = profileProblem(found);
+    return problem ? { kind: 'unavailable', reason: 'invalid-profile', detail: `Профиль «${found.name}»: ${problem}` } : found;
+  }
+  // 0.5.0: синтетический профиль подтредов `chain:<звенья>`.
+  if (isChainSubprofileId(requestedModel)) {
+    const tiers = parseChainSubprofileId(requestedModel);
+    return tiers ? chainSubprofile(config, tiers) : { kind: 'unavailable', reason: 'invalid-profile', detail: `Неверная цепочка подтредов «${requestedModel}»` };
+  }
   // Закреплённая ступень `pin:<stepId>[:<модель>]` (0.3.0): только эта ступень.
   if (isPinId(requestedModel)) return pinnedProfile(config, requestedModel) ?? { kind: 'unavailable', reason: 'unknown-profile' };
   // «Подтред · Codex» (0.3.4): синтетический, строится из ступеней каскада.
@@ -163,13 +185,14 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
   const { config, accounts, thread } = input;
   const profile = resolveProfile(config, input.requestedModel);
   if ('kind' in profile) return profile;
-  const row = profile.policy === 'any' ? null : config.models.find(r => r.key === profile.modelKey && r.enabled);
-  if (profile.policy !== 'any' && !row) return { kind: 'unavailable', reason: 'unknown-model' };
+  const chain = profile.policy === 'chain' ? (profile.chain ?? []) as Tier[] : null;
+  const row = profile.policy === 'any' || chain ? null : config.models.find(r => r.key === profile.modelKey && r.enabled);
+  if (profile.policy !== 'any' && !chain && !row) return { kind: 'unavailable', reason: 'unknown-model' };
   const account = (hostId: string, providerId: string) => accounts.find(a => a.hostId === hostId && a.providerId === providerId);
   const steps = profileSteps(config, profile);
   // Закреплённую ступень выбрал владелец явно — запрет «подтред только на машине родителя» на неё не действует.
   // «Подтред · Codex» (0.3.4) идёт на Codex любой машины — S11 тоже не действует.
-  const pinned = isPinId(profile.id) || isSubthreadCodexId(profile.id) || input.ignoreHome === true;
+  const pinned = isPinId(profile.id) || isSubthreadCodexId(profile.id) || isChainSubprofileId(profile.id) || input.ignoreHome === true;
   // S11 действует, только пока машина родителя есть среди ступеней каскада (0.3.1):
   // машину убрали или выключили — подтред идёт по общему профилю.
   const homeInCascade = parentHomeInCascade(config, thread.homeHostId);
@@ -183,6 +206,30 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
     out.push({ stepId: step.id, hostId: step.hostId, providerId: step.providerId, modelId, rowKey: r?.key ?? null, phase, confirm: stepConfirm(profile, step), skip });
   };
 
+  if (chain) {
+    // 0.5.0: звенья цепочки сверху вниз; внутри звена — его модели (Codex — по общему
+    // приоритету), внутри модели — ступени в порядке профиля. Фазы any нет: конец
+    // цепочки исчерпан — ожидание сброса или вопрос владельцу (как «Только X»).
+    const priority = modelPriority(config);
+    for (const tier of chain) {
+      const rows = priority.filter(r => tierOfRow(r) === tier);
+      const placed = new Set<string>();
+      for (const r of rows) {
+        for (const { step, excluded } of steps) {
+          if (step.providerId !== r.providerId) continue;
+          const modelId = effectiveModelId(r, step.hostId, account(step.hostId, step.providerId));
+          if (modelId) placed.add(step.id);
+          push(step, 'chain', r, modelId, excluded ? 'excluded' : offHome(step) ? 'subthread' : modelId ? null : 'no-model');
+        }
+      }
+      // Ступень звена без строк своей модели (Codex без строк в таблице) — модель CLI по умолчанию.
+      for (const { step, excluded } of steps) {
+        if (placed.has(step.id) || tierOfProvider(step.providerId) !== tier) continue;
+        if (rows.some(r => r.providerId === step.providerId)) continue;
+        push(step, 'chain', null, null, excluded ? 'excluded' : offHome(step) ? 'subthread' : null);
+      }
+    }
+  }
   if (row) {
     const phase = profile.policy === 'only' ? 'only' : 'preferred';
     for (const { step, excluded } of steps) {
@@ -191,7 +238,7 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
       push(step, phase, row, modelId, excluded ? 'excluded' : offHome(step) ? 'subthread' : modelId ? null : 'no-model');
     }
   }
-  if (profile.policy !== 'only') {
+  if (profile.policy !== 'only' && !chain) {
     // 0.4.0: модель важнее машины. Сначала модель по общему приоритету, внутри модели —
     // ступени по порядку профиля. Первая готовая попытка — лучшая доступная модель:
     // ход не уходит на ступень с моделью хуже, пока текущая модель есть на другой, а
@@ -213,7 +260,26 @@ export function buildPlan(input: PlanInput): Attempt[] | Unavailable {
     for (const { step } of live) if (!placedOn.has(step.id) && !priority.some(r => r.providerId === step.providerId && effectiveModelId(r, step.hostId, account(step.hostId, step.providerId)) !== null)) push(step, 'any', null, null, null);
     for (const { step, excluded } of steps) if (excluded || offHome(step)) push(step, 'any', null, null, excluded ? 'excluded' : 'subthread');
   }
-  return out;
+  return limitPlan(out, config, input);
+}
+
+/** Звено попытки: по строке таблицы, иначе по провайдеру (модель CLI по умолчанию). */
+export function attemptTier(config: CascadeConfig, a: Pick<Attempt, 'rowKey' | 'providerId'>): Tier | null {
+  const row = a.rowKey ? config.models.find(r => r.key === a.rowKey) : null;
+  return (row ? tierOfRow(row) : null) ?? tierOfProvider(a.providerId);
+}
+
+/** 0.5.0: потолок подтреда и «ACP только на машине моста» поверх плана любого профиля. */
+function limitPlan(out: Attempt[], config: CascadeConfig, input: PlanInput): Attempt[] {
+  const ceiling = input.ceiling ?? null;
+  const bridgeHost = input.bridgeHostId ?? input.thread.homeHostId ?? null;
+  return out.map(a => {
+    if (a.skip !== null && a.skip !== 'no-model') return a;
+    const tier = attemptTier(config, a);
+    if (ceiling && tier && higher(tier, ceiling)) return { ...a, skip: 'above-ceiling' as const };
+    if (a.skip === null && a.providerId.startsWith('acp-') && bridgeHost !== null && a.hostId !== bridgeHost) return { ...a, skip: 'acp-local-only' as const };
+    return a;
+  });
 }
 
 /** Есть ли у машины включённая ступень на включённой машине (правилу S11 есть куда вести). */
@@ -251,7 +317,14 @@ export function explainNoSteps(input: PlanInput): string {
     if (skips.has(null)) return null;
     if (skips.has('excluded')) return `${title} — исключена профилем`;
     if (skips.has('subthread')) return `${title} — S11: подтред только на машине родителя ${home}`;
-    if (skips.has('no-model')) return `${title} — нет модели ${modelName} на этой машине`;
+    if (skips.has('above-ceiling')) return `${title} — выше потолка подтреда${input.ceiling ? ` (${TIER_NAME[input.ceiling]})` : ''}`;
+    if (skips.has('acp-local-only')) return `${title} — Neon только для тредов на машине ступени`;
+    if (skips.has('no-model')) {
+      const rowKey = attempts.find(a => a.stepId === step.id && a.skip === 'no-model')?.rowKey ?? null;
+      const name = (rowKey ? config.models.find(r => r.key === rowKey)?.displayName : null) ?? modelName;
+      return `${title} — нет модели ${name} на этой машине`;
+    }
+    if (skips.size === 0 && profile && !('kind' in profile) && profile.policy === 'chain') return `${title} — не в цепочке профиля`;
     return `${title} — не участвует`;
   }).filter((r): r is string => r !== null);
   return `в профиле нет доступных ступеней: ${reasons.join('; ')}`;
@@ -273,7 +346,11 @@ export function selectStep(input: SelectInput): Decision {
   const { config, thread, now } = input;
   const all: Candidate[] = plan.filter(a => a.skip === null)
     .map(a => ({ ...a, step: config.steps.find(s => s.id === a.stepId)!, health: input.health(a.stepId, a.modelId) }));
-  if (all.length === 0) return { kind: 'unavailable', reason: 'no-steps' };
+  if (all.length === 0) {
+    const above = plan.filter(a => a.skip === 'above-ceiling');
+    if (above.length && input.ceiling) return { kind: 'unavailable', reason: 'above-ceiling', detail: `подтред не стартует выше родителя (${TIER_NAME[input.ceiling]})` };
+    return { kind: 'unavailable', reason: 'no-steps' };
+  }
   const resolved = resolveProfile(config, input.requestedModel);
   const onUnknown = 'kind' in resolved ? undefined : resolved.onUnknown;
   // 0.3.7: ступень, на которой тред работал недавно, с неизвестной квотой — готова
@@ -446,7 +523,7 @@ export function downgradeReason(input: SelectInput, chosen: Target, label: (step
 }
 
 export type RouteAttemptStatus = 'selected' | 'exhausted' | 'unknown' | 'offline' | 'busy' | 'owner-skipped' |
-  'reserve' | 'excluded' | 'no-model' | 'subthread' | 'unavailable' | 'deferred' | 'preparation-failed';
+  'reserve' | 'excluded' | 'no-model' | 'subthread' | 'unavailable' | 'deferred' | 'preparation-failed' | 'above-ceiling' | 'acp-local-only';
 
 export interface RouteAttempt extends Attempt {
   status: RouteAttemptStatus;
@@ -484,7 +561,7 @@ export const routeAttemptLabels: Record<RouteAttemptStatus, string> = {
   selected: 'ход идёт здесь', exhausted: 'исчерпан', unknown: 'квота неизвестна', offline: 'нет связи',
   busy: 'занята', 'owner-skipped': 'пропущена владельцем', reserve: 'запасная', excluded: 'исключена профилем',
   'no-model': 'модель недоступна', subthread: 'вне машины родителя', unavailable: 'недоступна', deferred: 'возврат позже',
-  'preparation-failed': 'сбой подготовки',
+  'preparation-failed': 'сбой подготовки', 'above-ceiling': 'выше потолка подтреда', 'acp-local-only': 'только для тредов на машине ступени',
 };
 
 /** 0.4.14: короткая строка о ступенях, пропущенных до выбранной. */

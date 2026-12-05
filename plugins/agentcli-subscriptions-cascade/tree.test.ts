@@ -2,6 +2,7 @@
 // Опирается только на API 0.3.4 (route-service, config), кроме полей профиля.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { descendantsOf } from './subthreads.ts';
 import type { CascadeConfig, Profile } from './contract.ts';
 import { normalizeConfig } from './config.ts';
 import { ACCOUNTS, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, UA_CODEX, config, exhausted, ok, thread } from './fixtures.ts';
@@ -56,19 +57,22 @@ test('потомок без явного профиля (нет --model, про�
   }
 });
 
-test('явный выбор действует только на этот подтред; его потомки наследуют правило предка', async () => {
+test('0.5.0: подтред не выше родителя — закреплённая ступень выше потолка отклоняется с причиной; явный профиль выше — ход по правилу родителя', async () => {
   const t = tree(cfg(), PROFILE, { thr_pin: 'thr_root', thr_grand: 'thr_pin' });
   const pin = `pin:${MAC_GW}`;
   const own = await t.turn('thr_pin', pin);
-  assert.ok(own.action === 'run' && own.stepId === MAC_GW && own.env.BB_CASCADE_PROFILE === pin, JSON.stringify(own));
-  // Внук запущен с BB_CASCADE_PROFILE родителя (pin:…) — правило корня, а не закреплённая ступень.
-  const grand = await t.turn('thr_grand', pin);
+  assert.ok(own.action === 'refuse' && /выше потолка подтреда \(Codex\)/u.test(own.message), JSON.stringify(own));
+  // Потолок идёт по всем предкам: внук с тем же pin:… тоже не выше Codex.
+  const grandPin = await t.turn('thr_grand', pin);
+  assert.ok(grandPin.action === 'refuse' && /выше потолка подтреда/u.test(grandPin.message), JSON.stringify(grandPin));
+  // Внук без явного профиля — правило корня.
+  const grand = await t.turn('thr_grand', null);
   assert.ok(grand.action === 'run' && grand.providerId === 'codex' && grand.env.BB_CASCADE_PROFILE === 'subthread-codex', JSON.stringify(grand));
-  // Явный профиль у внука (другой, чем у родителя) — только на него.
-  const t2 = tree(cfg(), PROFILE, { thr_pin: 'thr_root', thr_grand: 'thr_pin' });
-  await t2.turn('thr_pin', pin);
-  const explicit = await t2.turn('thr_grand', 'only-opus-5.5');
-  assert.ok(explicit.action === 'run' && explicit.providerId === 'claude-code', JSON.stringify(explicit));
+  // Явный профиль у подтреда (Opus) выше потолка Codex — ход по правилу родителя со строкой в ленте.
+  const t2 = tree(cfg(), PROFILE, { thr_child: 'thr_root' });
+  const explicit = await t2.turn('thr_child', 'only-opus-5.5');
+  assert.ok(explicit.action === 'run' && explicit.providerId === 'codex', JSON.stringify(explicit));
+  assert.ok(explicit.action === 'run' && explicit.notes.some(n => n.kind === 'notice' && /Подтред не стартует выше родителя \(Codex\)/u.test(n.message)), JSON.stringify(explicit.notes));
 });
 
 test('глубина: правило корня доходит до правнука', async () => {
@@ -97,10 +101,10 @@ test('потомок на Codex, Claude освободился — остаёт�
   assert.ok(r.action === 'run' && r.providerId === 'codex', JSON.stringify(r));
 });
 
-test('режим fallback: ушёл на Claude, Codex сбросился — на ближайшем ходе снова Codex', async () => {
+test('0.5.0: режим fallback не поднимает подтред выше родителя — Codex исчерпан, подтред ждёт сброса, а не идёт на Claude', async () => {
   const t = tree(cfg('fallback'), PROFILE, { thr_child: 'thr_root' }, { current: { [MAC_CODEX]: exhausted(NOW + 600_000), [UA_CODEX]: exhausted(NOW + 600_000) } });
   const first = await t.turn('thr_child', PROFILE);
-  assert.ok(first.action === 'run' && first.providerId === 'claude-code', JSON.stringify(first));
+  assert.ok(!(first.action === 'run' && first.providerId === 'claude-code'), JSON.stringify(first));
   t.health.current = {};
   t.advance(11 * 60_000);
   const back = await t.turn('thr_child', PROFILE);
@@ -117,7 +121,7 @@ test('descendants — любой профиль: потомки «Opus → Ав�
 test('настройки 0.3.4 (`subthreads: codex`) читаются как descendants: subthread-codex, режим wait', () => {
   const c = normalizeConfig({ machines: [], steps: [], models: [], profiles: [{ id: PROFILE, name: 'X', subthreads: 'codex' }] });
   const p = c.profiles.find(x => x.id === PROFILE)!;
-  assert.equal(p.descendants, 'subthread-codex');
+  assert.equal(descendantsOf(p), 'subthread-codex', '0.5.0: старый ID → цепочка подтредов Codex = прежнее правило');
   assert.equal(p.onDescendantsExhausted, 'wait');
   assert.equal(p.subthreads, undefined);
 });

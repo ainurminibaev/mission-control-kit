@@ -41,7 +41,7 @@ test('родитель на «подтреды только Codex»: в окру
 test('resolve отдаёт шаблон задания, если правило дерева требует 4 части; закреплённой ступени — нет', () => {
   const codex = resolveRequest({ config: cfg(), accounts: ACCOUNTS, hosts: [], text: 'передай Codex' });
   assert.ok('match' in codex && codex.match.brief === BRIEF_TEMPLATE, JSON.stringify(codex));
-  const auto = resolveRequest({ config: cfg(), accounts: ACCOUNTS, hosts: [], text: 'Авто Opus · с Codex', briefRequired: true });
+  const auto = resolveRequest({ config: cfg(), accounts: ACCOUNTS, hosts: [], text: 'Opus → Neon → Codex', briefRequired: true });
   assert.ok('match' in auto && auto.match.brief === BRIEF_TEMPLATE, 'подтред унаследует правило родителя');
   const pin = resolveRequest({ config: cfg(), accounts: ACCOUNTS, hosts: [], text: 'Codex на маке', briefRequired: true });
   assert.ok('match' in pin && pin.match.profileId === `pin:${MAC_CODEX}` && pin.match.brief === undefined, JSON.stringify(pin));

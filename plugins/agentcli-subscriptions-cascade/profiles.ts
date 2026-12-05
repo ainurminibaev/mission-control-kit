@@ -7,8 +7,12 @@ import type { StepHealth } from './limits.ts';
 import { parsePin, pinnedEntries, type BlockedModel } from './pins.ts';
 import { descendantsOf, isSubthreadCodexId } from './subthreads.ts';
 import { profileName } from './pins.ts';
+import {
+  BUILTIN_CHAIN_IDS, LEGACY_CHAINS, NEON_PROVIDER_ID, TIERS, builtinChainProfiles, chainProfile, chainProfileId, chainProfileName,
+  TIER_NAME, chainLabel, parseChainSubprofileId, segment, tierOfRow, validateChainProfile, type Tier,
+} from './chain.ts';
 
-const PROVIDER_SHORT: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', 'gemini-cli': 'Gemini' };
+const PROVIDER_SHORT: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', 'gemini-cli': 'Gemini', [NEON_PROVIDER_ID]: 'Antigravity' };
 export const providerShort = (id: string) => PROVIDER_SHORT[id] ?? id;
 
 const OPUS = 'opus-5.5';
@@ -84,19 +88,57 @@ const LEGACY_NAMES: Record<string, readonly string[]> = {
 };
 
 /**
- * Встроенный профиль с прежним, не изменённым владельцем именем → определение 0.4.1 (имя,
- * политика, модель, правило потомков). Своё у владельца (ступени, исключения, подтверждения,
- * выключатель) сохраняется. «Opus → Авто» — дубль «Авто Opus · с Codex»: остаётся для старых
- * тредов, скрыт из списка моделей и помечен «(прежний)».
+ * 0.5.0: профиль до цепочек → цепочка «только вниз». Идемпотентно (профиль-цепочка не
+ * меняется). Своё у владельца (ступени, порядок, исключения, подтверждения, выключатель)
+ * сохраняется.
+ * - старые встроенные ID (`LEGACY_CHAINS`): цепочка по таблице сопоставления, скрыт из
+ *   выбора (живые треды с BB_CASCADE_PROFILE работают), не изменённое владельцем имя →
+ *   имя цепочки с пометкой «(прежний)»;
+ * - свои профили владельца: `prefer-then-any X` → от X вниз (без Codex, если Codex
+ *   исключён); `any` → от лучшей доступной профилю модели (Opus, без Codex — до Neon);
+ *   `only X` — X (модель вне ранга, например Sonnet, остаётся «только X»: выше не идёт).
+ * - «Помощник · Tru» (`assistant-tru`): скрыт из выбора, работает (решение владельца).
  */
 export function migrateBuiltinProfile(p: Profile, config: Pick<CascadeConfig, 'models'>): Profile {
-  if (!LEGACY_NAMES[p.id]?.includes(p.name)) return p;
-  if (p.id === 'opus-then-auto') return { ...p, name: `${thenBestName('Opus')}${LEGACY_SUFFIX}`, hidden: true };
-  const next = builtinProfile(p.id, config);
-  if (!next) return p;
+  if (p.policy === 'chain') return p;
+  const legacy = LEGACY_CHAINS[p.id];
   const { subthreads: _legacy, ...rest } = p;
-  return { ...rest, name: next.name, policy: next.policy, modelKey: next.modelKey,
-    ...(next.descendants ? { descendants: next.descendants, onDescendantsExhausted: p.onDescendantsExhausted ?? next.onDescendantsExhausted } : {}) };
+  const keepDescendants = (prof: Profile): Profile => {
+    const d = descendantsOf(p);
+    return d && !prof.descendantsChain ? { ...prof, descendants: d, onDescendantsExhausted: p.onDescendantsExhausted ?? 'wait' } : prof;
+  };
+  if (legacy) {
+    const ownName = !isOldBuiltinName(p, config);
+    const { descendants: _d, onDescendantsExhausted: _o, ...base } = rest;
+    return {
+      ...base, policy: 'chain', modelKey: null, chain: [...legacy.chain],
+      ...(legacy.sub ? { descendantsChain: [...legacy.sub], onDescendantsExhausted: 'wait' as const } : {}),
+      ...(legacy.chain[0] === 'codex' ? { onUnknown: p.onUnknown ?? 'try' } : {}),
+      name: ownName ? p.name : `${chainProfileName(legacy.chain, legacy.sub)}${LEGACY_SUFFIX}`, hidden: true,
+    };
+  }
+  const row = p.modelKey ? config.models.find(r => r.key === p.modelKey) : null;
+  const tier = row ? tierOfRow(row) : null;
+  const noCodex = p.excludedProviders.includes('codex');
+  const bottom: Tier = noCodex ? 'neon' : 'codex';
+  let chain: Tier[] | null = null;
+  if (p.policy === 'only') chain = tier ? [tier] : null;
+  else if (p.policy === 'prefer-then-any') chain = tier ? segment(tier, bottom) : null;
+  else {
+    const providerOk = (t: Tier) => !p.excludedProviders.includes(t === 'codex' ? 'codex' : t === 'neon' ? NEON_PROVIDER_ID : 'claude-code');
+    const start = (['opus', 'neon', 'codex'] as Tier[]).find(providerOk) ?? 'opus';
+    chain = segment(start, bottom).filter(providerOk);
+    if (!chain.length) chain = null;
+  }
+  if (!chain) return { ...rest, ...(p.id === 'assistant-tru' ? { hidden: true } : {}) } as Profile;
+  return keepDescendants({ ...rest, policy: 'chain', modelKey: null, chain, ...(p.id === 'assistant-tru' ? { hidden: true } : {}) });
+}
+
+/** Имя профиля — одно из прежних имён встроенного (владелец его не менял). */
+function isOldBuiltinName(p: Profile, config: Pick<CascadeConfig, 'models'>): boolean {
+  if (LEGACY_NAMES[p.id]?.includes(p.name)) return true;
+  if (p.name === builtinProfile(p.id, config)?.name) return true;
+  return p.id === 'opus-then-auto' && p.name === `${thenBestName('Opus')}${LEGACY_SUFFIX}`;
 }
 
 /** Короткое имя модели для цепочек: «Opus 5.5» → «Opus». */
@@ -108,29 +150,41 @@ export function shortModel(displayName: string): string {
  * Профили из коробки (0.4.1): «Авто Opus · с Codex / без Codex / подтреды только Codex»,
  * «Авто Fable · …», «Только Opus 5.5», «Только Fable 5.2», «Только Codex».
  */
+/** Профили из коробки 0.5.0: №1–12 (chain.ts), №1 — по умолчанию, №1–8 — «Топ». */
 export function defaultProfiles(config: Pick<CascadeConfig, 'models'>): Profile[] {
-  return BUILTIN_ORDER.map(id => builtinProfile(id, config)).filter((p): p is Profile => p !== null);
+  // Старые встроенные ID (до 0.5.0) — скрыты из выбора и исполняются по цепочке
+  // (LEGACY_CHAINS): треды и подтреды со старым BB_CASCADE_PROFILE работают.
+  const legacy = BUILTIN_ORDER.map(id => builtinProfile(id, config)).filter((p): p is Profile => p !== null).map(p => migrateBuiltinProfile(p, config));
+  return [...builtinChainProfiles(), ...legacy];
+}
+export { BUILTIN_CHAIN_IDS };
+
+/** 0.5.0: варианты конструктора «+ Профиль» — звенья ранга по порядку. */
+export const CHAIN_TIERS: readonly Tier[] = TIERS;
+
+/**
+ * Конструктор «+ Профиль» (0.5.0): цепочка треда `from…to`, цепочка подтредов `subFrom…subTo`
+ * (null — как тред). Недопустимая пара — ошибка с текстом; такой профиль уже есть —
+ * `existing` (ID детерминирован по цепочкам).
+ */
+export function constructorProfile(config: Pick<CascadeConfig, 'profiles'>, thread: { from: Tier; to: Tier }, sub: { from: Tier; to: Tier } | null):
+  { profile: Profile; existing: boolean } | { error: string } {
+  const chain = segment(thread.from, thread.to);
+  if (!chain.length) return { error: 'Конец цепочки треда выше её начала' };
+  const subChain = sub ? segment(sub.from, sub.to) : null;
+  if (sub && !subChain!.length) return { error: 'Конец цепочки подтредов выше её начала' };
+  const problem = validateChainProfile({ chain, descendantsChain: subChain });
+  if (problem) return { error: problem };
+  const id = chainProfileId(chain, subChain);
+  const found = config.profiles.find(p => p.id === id);
+  if (found) return { profile: found, existing: true };
+  return { profile: chainProfile(chain, subChain), existing: false };
 }
 
-export type PresetKind = 'only-model' | 'model-then-auto' | 'no-codex';
-export const PRESETS: readonly { kind: PresetKind; label: string }[] = [
-  { kind: 'only-model', label: 'Только модель' },
-  { kind: 'model-then-auto', label: 'Модель, потом лучшая' },
-  { kind: 'no-codex', label: 'Без Codex' },
-];
-
-/** Новый профиль из заготовки «+ Профиль». Модель — первая в общем приоритете. */
-export function presetProfile(kind: PresetKind, config: CascadeConfig): Profile {
-  const first = config.policies.modelPriority.map(k => config.models.find(r => r.key === k && r.enabled)).find(Boolean)
-    ?? config.models.find(r => r.enabled);
-  const taken = config.profiles.map(p => p.id);
-  const model = first ? shortModel(first.displayName) : 'Модель';
-  switch (kind) {
-    case 'only-model': return profile({ id: uniqueId(`only-${first?.key ?? 'model'}`, taken), name: `Только ${first?.displayName ?? 'модель'}`, policy: 'only', modelKey: first?.key ?? null });
-    case 'model-then-auto': return profile({ id: uniqueId(`${model.toLowerCase()}-then-auto`, taken), name: thenBestName(model), policy: 'prefer-then-any', modelKey: first?.key ?? null });
-    case 'no-codex': return profile({ id: uniqueId('auto-no-codex', taken), name: 'Лучшая модель · без Codex', excludedProviders: ['codex'] });
-  }
-}
+/** Допустимые концы цепочки при выбранном начале (конструктор: только вниз). */
+export const chainEnds = (from: Tier): Tier[] => segment(from, 'codex');
+/** Допустимые начала цепочки подтредов: не выше начала цепочки треда. */
+export const subStarts = (threadFrom: Tier): Tier[] => segment(threadFrom, 'codex');
 
 export function duplicateProfile(source: Profile, config: CascadeConfig): Profile {
   return { ...structuredClone(source), id: uniqueId(`${source.id}-copy`, config.profiles.map(p => p.id)), name: `${source.name} (копия)` };
@@ -194,7 +248,7 @@ function confirmPhrase(config: CascadeConfig, live: readonly Attempt[]): string 
  */
 export function describeProfile(config: CascadeConfig, profile: Profile, accounts: readonly DiscoveredAccount[], blocked: BlockedModel = () => false): string {
   const plan = buildPlan({ config, requestedModel: profile.id, accounts, thread: NEUTRAL_THREAD });
-  if (!Array.isArray(plan)) return plan.reason === 'unknown-model' ? 'Модель профиля не найдена в таблице' : 'Профиль выключен';
+  if (!Array.isArray(plan)) return plan.reason === 'unknown-model' ? 'Модель профиля не найдена в таблице' : plan.detail ?? 'Профиль выключен';
   const configured = plan.filter(a => a.skip === null);
   if (configured.length === 0) return 'Нет ступеней для этого профиля';
   const live = configured.filter(a => a.modelId === null || !blocked(a.hostId, a.modelId));
@@ -203,7 +257,11 @@ export function describeProfile(config: CascadeConfig, profile: Profile, account
   const parts: string[] = [];
   const row = profile.modelKey ? config.models.find(r => r.key === profile.modelKey) : undefined;
   const hostsOf = (items: readonly Attempt[]) => [...new Set(items.map(a => machineLabel(config, a.hostId)))].join(' → ');
-  if (profile.policy === 'any') {
+  if (profile.policy === 'chain') {
+    // 0.5.0: цепочка «только вниз»: звенья профиля, старт и что будет в конце цепочки.
+    parts.push(chainLabel((profile.chain ?? []) as Tier[]));
+    parts.push(`Старт: ${attemptLabel(config, first)}; только вниз, конец исчерпан — ждёт сброса`);
+  } else if (profile.policy === 'any') {
     // 0.4.0: подзаголовок — цепочка моделей («Opus → Fable → Sonnet»): только модели,
     // которые может запустить хоть одна ступень профиля; модель CLI по умолчанию — именем CLI.
     parts.push(modelChain(config, live));
@@ -236,6 +294,8 @@ export const SUBTHREADS_CODEX_NOTE = 'Потомки — только Codex на
 export function descendantsNote(config: CascadeConfig, profile: Profile): string | null {
   const target = descendantsOf(profile);
   if (!target || target === profile.id) return null;
+  const sub = parseChainSubprofileId(target);
+  if (sub) return `Подтреды — ${chainLabel(sub, 'sub')}, не выше ${TIER_NAME[sub[0]!]}${sub[0] === 'codex' ? ', задание из 4 частей' : ''}; конец исчерпан — подтред ждёт сброса`;
   const exhausted = (profile.onDescendantsExhausted ?? 'wait') === 'fallback' ? 'исчерпан — потомок на Авто' : 'исчерпан — потомок ждёт сброса';
   return isSubthreadCodexId(target) ? `${SUBTHREADS_CODEX_NOTE}; Codex ${exhausted}` : `Потомки — по профилю «${profileName(config, target)}»; он ${exhausted}`;
 }
@@ -294,6 +354,9 @@ export function selectedOnlyModels(config: CascadeConfig, models: readonly Provi
     aliases.set(row.key, row.displayName);
     for (const cell of Object.values(row.cells)) if (cell.modelId) aliases.set(cell.modelId, row.displayName);
   }
+  // 0.5.0: скрытые профили (старые ID до цепочек, «Помощник · Tru») — BB принимает их для
+  // живых тредов с BB_CASCADE_PROFILE, в меню их нет.
+  for (const p of config.profiles) if (p.enabled && p.hidden) aliases.set(p.id, p.name);
   const visible = new Set(models.map(m => m.id));
   return [...aliases].filter(([id]) => !visible.has(id)).slice(0, 1000).map(([id, displayName]) => ({
     id, model: id, displayName, description: 'Выбранная ранее модель CLI. Маршрут определяет каскад.',
@@ -393,6 +456,7 @@ export function previewText(config: CascadeConfig, decision: Decision, attempts:
     case 'unavailable': return ({
       'no-steps': 'нет ступеней для этого профиля', 'profile-disabled': 'профиль выключен',
       'unknown-profile': 'профиль не найден', 'unknown-model': 'модель профиля не найдена в таблице',
+      'invalid-profile': decision.detail ?? 'неверная цепочка профиля', 'above-ceiling': decision.detail ?? 'выше потолка подтреда',
     } as const)[decision.reason];
   }
 }

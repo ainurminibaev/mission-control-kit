@@ -5,8 +5,9 @@ import { Fragment, useState } from 'react';
 import type { CascadeConfig, CascadeState, Profile, ProfilePolicy, QuotaState, Step } from './contract.ts';
 import type { ExplainedAttempt } from './engine.ts';
 import {
-  PRESETS, attemptLabel, describeProfile, duplicateProfile, presetProfile, previewLookup, profilePreview, providerShort, stepChips,
+  CHAIN_TIERS, attemptLabel, chainEnds, constructorProfile, describeProfile, duplicateProfile, previewLookup, profilePreview, providerShort, stepChips, subStarts,
 } from './profiles.ts';
+import { TIER_NAME, chainLabel, type Tier } from './chain.ts';
 import { startLine } from './settings-summary.ts';
 import { Hint, Switch, moveItem, useReorder } from './ui-kit.tsx';
 
@@ -43,7 +44,7 @@ export function ProfilesView({ state, draft, set, now, initialInfo = null, initi
   const health = previewLookup(draft, state.stepLimits);
   const update = (index: number, next: Profile) => set({ profiles: draft.profiles.map((p, i) => i === index ? next : p) });
   const reorder = useReorder((from, to) => set({ profiles: moveItem(draft.profiles, from, to) }));
-  const defaultId = draft.profiles.find(p => p.enabled)?.id ?? null;
+  const defaultId = draft.profiles.find(p => p.enabled && !p.hidden)?.id ?? null;
 
   return (
     <>
@@ -61,6 +62,8 @@ export function ProfilesView({ state, draft, set, now, initialInfo = null, initi
                 <button type="button" className="asc-line-main" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : profile.id)}>
                   <span className="asc-line-title">{profile.name}</span>
                   {profile.id === defaultId && <span className="asc-tag">по умолчанию</span>}
+                  {profile.top && <span className="asc-tag">Топ</span>}
+                  {profile.hidden && <span className="asc-tag asc-muted">скрыт из выбора</span>}
                   <span className="asc-line-sub">{startLine(description)}</span>
                 </button>
                 <button type="button" className={`asc-info ${info === profile.id ? 'asc-info-on' : ''}`} aria-pressed={info === profile.id}
@@ -81,12 +84,10 @@ export function ProfilesView({ state, draft, set, now, initialInfo = null, initi
       </ul>
       <div className="asc-toolbar">
         <button type="button" className="asc-btn asc-btn-quiet" aria-expanded={adding} onClick={() => setAdding(!adding)}>+ Профиль</button>
-        {adding && PRESETS.map(p => (
-          <button type="button" key={p.kind} className="asc-btn asc-btn-small" onClick={() => {
-            const created = presetProfile(p.kind, draft);
-            set({ profiles: [...draft.profiles, created] }); setAdding(false); setOpen(created.id);
-          }}>{p.label}</button>
-        ))}
+        {adding && <ChainBuilder draft={draft} onDone={(id, created) => {
+          if (created) set({ profiles: [...draft.profiles, created] });
+          setAdding(false); setOpen(id);
+        }} />}
       </div>
     </>
   );
@@ -109,6 +110,19 @@ function ProfileCard({ profile, draft, description, preview, onChange, onDuplica
         <input value={profile.name} onChange={e => onChange({ ...profile, name: e.target.value })} />
       </label>
       <p className="asc-muted asc-small-text">{description}</p>
+      {profile.policy === 'chain' ? (
+        <div className="asc-field">
+          <span>Цепочка <Hint>Модели только вниз: Fable → Opus → Neon → Codex. Ход не идёт выше начала цепочки; конец исчерпан — ждёт сброса или спрашивает вас. Подтреды не начинают выше треда.</Hint></span>
+          <p className="asc-small-text">Тред: {chainLabel((profile.chain ?? []) as Tier[])}</p>
+          <p className="asc-small-text">Подтреды: {profile.descendantsChain ? chainLabel(profile.descendantsChain as Tier[], 'sub') : 'как тред'}</p>
+          <div className="asc-row">
+            <Switch checked={!profile.hidden} label="Показывать в выборе модели" onChange={v => onChange({ ...profile, hidden: !v })} />
+            <span className="asc-small-text">в выборе модели</span>
+            <Switch checked={profile.top === true} label="Пометка «Топ»" onChange={v => onChange({ ...profile, top: v })} />
+            <span className="asc-small-text">Топ</span>
+          </div>
+        </div>
+      ) : (
       <div className="asc-field">
         <span id={`pol-${profile.id}`}>Модели <Hint>«Только» — одна модель. «Сначала → потом Авто» — сначала она на всех ступенях, потом любые. «Авто» — лучшая доступная по приоритету моделей.</Hint></span>
         <div className="asc-row">
@@ -122,6 +136,7 @@ function ProfileCard({ profile, draft, description, preview, onChange, onDuplica
           )}
         </div>
       </div>
+      )}
       <div className="asc-field">
         <span>Ступени <Hint>Перетащите — свой порядок. Щелчок по имени — исключить ступень. «?» — спрашивать перед входом на неё.</Hint>
           {custom
@@ -307,3 +322,46 @@ function toLocalInput(iso: string | null): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+
+/**
+ * Конструктор «+ Профиль» (0.5.0): цепочка треда и цепочка подтредов — отрезки ранга
+ * сверху вниз. В списках только допустимые значения (конец не выше начала, подтреды не
+ * выше треда); имя — по формуле, такой профиль уже есть — открывается он.
+ */
+export function ChainBuilder({ draft, onDone }: { draft: CascadeConfig; onDone(id: string, created: Profile | null): void }) {
+  const [from, setFrom] = useState<Tier>('opus');
+  const [to, setTo] = useState<Tier>('opus');
+  const [sameSub, setSameSub] = useState(false);
+  const [subFrom, setSubFrom] = useState<Tier>('neon');
+  const [subTo, setSubTo] = useState<Tier>('neon');
+  const ends = chainEnds(from);
+  const end = ends.includes(to) ? to : from;
+  const starts = subStarts(from);
+  const sFrom = starts.includes(subFrom) ? subFrom : from;
+  const sEnds = chainEnds(sFrom);
+  const sTo = sEnds.includes(subTo) ? subTo : sFrom;
+  const sub = sameSub ? null : { from: sFrom, to: sTo };
+  const result = constructorProfile(draft, { from, to: end }, sub);
+  const name = 'error' in result ? result.error : result.profile.name;
+  const pick = (label: string, value: Tier, options: readonly Tier[], set: (t: Tier) => void) => (
+    <select aria-label={label} value={value} onChange={e => set(e.target.value as Tier)}>
+      {options.map(t => <option key={t} value={t}>{TIER_NAME[t]}</option>)}
+    </select>
+  );
+  return (
+    <div className="asc-card">
+      <div className="asc-row"><span>Тред: с</span>{pick('Начало цепочки треда', from, CHAIN_TIERS, setFrom)}<span>до</span>{pick('Конец цепочки треда', end, ends, setTo)}</div>
+      <div className="asc-row">
+        <span>Подтреды:</span>
+        <label className="asc-row"><input type="checkbox" checked={sameSub} onChange={e => setSameSub(e.target.checked)} /> как тред</label>
+        {!sameSub && <>{' с '}{pick('Начало цепочки подтредов', sFrom, starts, setSubFrom)}<span>до</span>{pick('Конец цепочки подтредов', sTo, sEnds, setSubTo)}</>}
+      </div>
+      <p className="asc-small-text">Профиль: <b>{name}</b>{'error' in result ? '' : result.existing ? ' — уже есть' : ''}</p>
+      <button type="button" className="asc-btn asc-btn-small" disabled={'error' in result}
+        onClick={() => { if (!('error' in result)) onDone(result.profile.id, result.existing ? null : result.profile); }}>
+        {'error' in result ? 'Недопустимо' : result.existing ? 'Открыть его' : 'Создать'}
+      </button>
+    </div>
+  );
+}
+
