@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-thread-account-usage",
-  "version": "0.3.6",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "test": "node --test *.test.ts",

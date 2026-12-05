@@ -226,3 +226,4 @@
 /* VClaude (0.3.2): отметка шлюза рядом с подписью аккаунта в шапке треда и в карточке. */
 .tau-owner-mark{display:inline-block;width:10px;height:10px;margin-right:3px;vertical-align:-1px;flex:none;color:var(--foreground)}
 .tau-account-heading .tau-owner-mark{width:12px;height:12px;margin-right:5px;vertical-align:-1px}
+.tau-bar[data-unknown=true]{opacity:.5;background:repeating-linear-gradient(135deg,var(--muted) 0 4px,transparent 4px 8px)}

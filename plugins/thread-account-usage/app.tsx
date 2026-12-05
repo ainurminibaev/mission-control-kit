@@ -94,6 +94,9 @@ function WindowRows({ account, filter, model, now }: { account: Account; filter:
 }
 
 function InlineWindow({ w, a, now, name }: { w: QuotaWindow; a: Account; now: number; name?: string }) {
+  if (w.unknown) return <div className="tau-inline-window" data-level="normal" title={`${w.label}: неизвестно — нет источника`}>
+    <div className="tau-bar" data-unknown="true" /><span className="tau-inline-type">{name ?? short(w)}</span><strong>?</strong><small>неизвестно</small>
+  </div>;
   const gone = pace(w, now);
   const fast = ahead(w, now);
   const waste = wasteRisk(w, now);
@@ -118,11 +121,16 @@ function PairRow({ r, a, now }: { r: WindowRow; a: Account; now: number }) {
   const fast = ahead(r.five, now) || ahead(r.week, now);
   const base = level(lead.usedPercent);
   const bar = (w: QuotaWindow, thin: boolean) => {
+    if (w.unknown) return <div className="tau-bar" data-thin={thin} data-unknown="true" />;
     const gone = pace(w, now);
     return <div className="tau-bar" data-thin={thin}><span style={{ width: `${Math.min(100, Math.max(0, w.usedPercent))}%` }} />
       {gone !== null && w.usedPercent < 100 && <i className="tau-pace" data-ahead={ahead(w, now)} style={{ left: `${gone}%` }} />}</div>;
   };
-  const line = (w: QuotaWindow, name: string) => { const t = resetText(w.resetsAt, now); return `${name}: ${pct(w.usedPercent)} использовано, ${t.relative.toLowerCase()} (${t.exact})`; };
+  const asOf = (w: QuotaWindow) => w.asOf ? `; по снимку agy usage от ${new Date(w.asOf).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
+  const line = (w: QuotaWindow, name: string) => {
+    if (w.unknown) return `${name}: неизвестно — нет источника`;
+    const t = resetText(w.resetsAt, now); return `${name}: ${pct(w.usedPercent)} использовано, ${t.relative.toLowerCase()} (${t.exact})${asOf(w)}`;
+  };
   return <div className="tau-inline-window tau-pair" data-level={base === 'normal' && fast ? 'warning' : base}
     title={`${r.name}\n${line(r.five, '5 часов')}\n${line(r.week, 'Неделя')}`}>
     <div className="tau-pair-bars">{bar(r.five, false)}{bar(r.week, true)}</div>

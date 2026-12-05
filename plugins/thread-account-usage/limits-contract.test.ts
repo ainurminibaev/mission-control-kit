@@ -7,12 +7,14 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { usageWindows, vclaudeUsedPercent } from './logic.ts';
 import { parseVClaudeUsage } from './vclaude.ts';
+import { parseAgyUsage } from './antigravity.ts';
 
 const S = JSON.parse(readFileSync(new URL('./fixtures/limits-samples.json', import.meta.url), 'utf8')) as {
   receivedAt: string;
   usageLimits: Record<string, { response: unknown; expected: { status: string; windows: Record<string, number> } }>;
   vclaude: { cabinet: unknown; rpc: { usage: { limitUnits: number; remainingUnits: number } }; expected: { status: string; usedPercent: number; remainingUnits: number } };
   vclaudeCabinetCache: { rpc: { usage: { limitUnits: number; remainingUnits: number } }; expected: { usedPercent: number; remainingUnits: number } };
+  antigravity: { agyUsage: unknown; rpc: { account: { windows: unknown[] } }; expected: { windows: Record<string, number>; card: Record<string, number> } };
 };
 
 test('usageLimits: статус и проценты окон по каждому провайдеру — как ожидает каскад', () => {
@@ -35,4 +37,12 @@ test('0.3.8: живой ответ RPC vclaude из кэша — тот же п�
   const u = S.vclaudeCabinetCache.rpc.usage;
   assert.equal(Math.round(vclaudeUsedPercent(u)), S.vclaudeCabinetCache.expected.usedPercent);
   assert.equal(u.remainingUnits, S.vclaudeCabinetCache.expected.remainingUnits);
+});
+
+test('0.4.0: Antigravity — `agy usage --json` даёт окна RPC antigravity; каскад видит те же проценты Gemini', () => {
+  const windows = parseAgyUsage(S.antigravity.agyUsage)!;
+  assert.deepEqual(windows, S.antigravity.rpc.account.windows, 'RPC antigravity отдаёт окна карточки как есть');
+  assert.deepEqual(Object.fromEntries(windows.map(w => [w.label, w.usedPercent])), S.antigravity.expected.card);
+  const gemini = windows.filter(w => w.scope?.includes('gemini'));
+  assert.deepEqual(Object.fromEntries(gemini.map(w => [w.label, w.usedPercent])), S.antigravity.expected.windows, 'окна ступени Neon');
 });

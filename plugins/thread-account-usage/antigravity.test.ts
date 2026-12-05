@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, stat, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAntigravityReader, googlePlan, parseAntigBalance, parseGoogleQuota, settle } from './antigravity.ts';
+import { createAgyUsageSource, createAntigravityReader, fillFromSnapshot, googlePlan, parseAgyUsage, parseAntigBalance, parseGoogleQuota, runAgyUsage, settle } from './antigravity.ts';
 import { accountExhausted, appliesToModel } from './logic.ts';
 import type { Account } from './contract.ts';
 
@@ -102,11 +102,13 @@ test('reader: Google via Cloud Code, Antig via the cabinet only — never the ga
     if (url.endsWith('/api/lk/balance')) return json({ balance_seconds: 1800, total_purchased_seconds: 3600, expires_at: '2026-12-26T04:16:34Z' });
     return new Response('no', { status: 404 });
   }) as typeof fetch;
-  const read = createAntigravityReader({ home, send, now: () => Date.parse('2026-11-26T05:00:00Z') });
+  const read = createAntigravityReader({ home, send, now: () => Date.parse('2026-11-26T05:00:00Z'), agyUsage: async () => ({ ok: false, snapshot: null }) });
   const result = await read();
   assert.equal(result.google?.email, 'google@example.com');
   assert.equal(result.google?.plan, 'Google AI Pro');
-  assert.equal(result.google?.windows.length, 3);
+  // `agy usage` failed and never succeeded: API windows + the Gemini week «неизвестно».
+  assert.equal(result.google?.windows.length, 4);
+  assert.deepEqual(result.google?.windows.filter(w => w.unknown).map(w => w.label), ['Gemini · неделя']);
   assert.equal(result.antig?.email, 'antig@example.com');
   assert.equal(result.antig?.windows[0]?.usedPercent, 50);
   assert.ok(calls.every(c => !c.url.includes('antig.ru') || c.url.startsWith('https://antig.ru/')), 'only the cabinet');
@@ -122,7 +124,7 @@ test('reader: Google via Cloud Code, Antig via the cabinet only — never the ga
   assert.equal(calls.length, before);
 });
 
-test('reader: expired Google token reports stale, never starts agy and never calls Google', async () => {
+test('reader: expired Google token and a failed `agy usage` (not an agy binary) — stale, never calls Google', async () => {
   const home = await fakeHome();
   await writeFile(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ token: { access_token: 'g', expiry: '2020-01-01T00:00:00Z' }, id_token_email: 'g@example.com' }));
   await mkdir(join(home, '.local', 'bin'), { recursive: true });
@@ -153,4 +155,96 @@ test('Antig: zero balance, nothing bought or an expired package is 100% spent, n
   assert.equal(expired.windows[0]!.usedPercent, 100);
   assert.match(expired.note!, /^пакет сгорел/);
   assert.equal(accountExhausted(account('acp-gemini-antig', empty.windows)), true);
+});
+
+// ---- 0.4.0: `agy usage --json` — source of every Antigravity window (owner, 05.12.2026)
+
+const samples = JSON.parse(await readFile(new URL('./fixtures/limits-samples.json', import.meta.url), 'utf8')) as {
+  antigravity: { agyUsage: unknown; expected: { card: Record<string, number> } };
+};
+
+test('agy usage: groups[].buckets[] → week and 5 h for Gemini and Claude/GPT; other shapes → null', () => {
+  const windows = parseAgyUsage(samples.antigravity.agyUsage)!;
+  assert.deepEqual(Object.fromEntries(windows.map(w => [w.label, w.usedPercent])), samples.antigravity.expected.card);
+  assert.deepEqual(windows.map(w => w.kind), ['weekly', 'five-hour', 'weekly', 'five-hour']);
+  assert.deepEqual(windows[0]!.scope, ['gemini']);
+  assert.equal(parseAgyUsage({ command: { data: {} } }), null);
+  assert.equal(parseAgyUsage('Error: not signed in'), null);
+  assert.equal(parseAgyUsage({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ id: 'x' }] }] } } }), null);
+});
+
+test('agy usage: at most once in 10 minutes, one run in flight, a failure keeps the last snapshot', async () => {
+  let t = 0, runs = 0, fail = false;
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const source = createAgyUsageSource({ now: () => t, run: async () => { runs++; await gate; if (fail) throw new Error('x'); return samples.antigravity.agyUsage; } });
+  const a = source(), b = source();
+  release();
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.equal(runs, 1, 'one in flight');
+  assert.equal(ra, rb);
+  assert.equal(ra.ok, true);
+  t = 9 * 60_000;
+  await source();
+  assert.equal(runs, 1, 'not again within 10 min');
+  t = 10 * 60_000; fail = true;
+  const failed = await source();
+  assert.equal(runs, 2);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.snapshot?.at, 0, 'last successful snapshot kept with its time');
+});
+
+test('reader: `agy usage` succeeded — its windows, no quota endpoints; failed later — API + snapshot week with its time', async () => {
+  const home = await fakeHome();
+  const urls: string[] = [];
+  const send = (async (url: string) => {
+    urls.push(url);
+    const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    if (url.endsWith('retrieveUserQuotaSummary')) return json(summary);
+    if (url.endsWith('fetchAvailableModels')) return json(models);
+    if (url.endsWith('loadCodeAssist')) return json({ paidTier: { name: 'Google AI Pro' } });
+    return new Response('no', { status: 404 });
+  }) as typeof fetch;
+  let t = Date.parse('2026-11-28T12:00:00Z'), ok = true;
+  const agyUsage = createAgyUsageSource({ now: () => t, run: async () => { if (!ok) throw new Error('x'); return samples.antigravity.agyUsage; } });
+  const read = createAntigravityReader({ home, send, now: () => t, agyUsage });
+  const first = (await read()).google!;
+  assert.equal(first.status, 'ok');
+  assert.deepEqual(Object.fromEntries(first.windows.map(w => [w.label, w.usedPercent])), samples.antigravity.expected.card);
+  assert.ok(!urls.some(u => u.includes('retrieveUserQuotaSummary') || u.includes('fetchAvailableModels')), 'no quota endpoints');
+  t += 11 * 60_000; ok = false;
+  const second = (await read(true)).google!;
+  assert.equal(second.status, 'ok');
+  const week = second.windows.find(w => w.label === 'Gemini · неделя')!;
+  assert.equal(week.usedPercent, 25);
+  assert.equal(week.asOf, '2026-11-28T12:00:00.000Z', 'stale week with the time of the last agy run');
+  assert.ok(!second.windows.some(w => w.unknown));
+  assert.ok(urls.some(u => u.includes('retrieveUserQuotaSummary')), 'fallback: the endpoints');
+});
+
+test('agy usage runner: stdout JSON only, stderr unread, non-zero exit and timeout fail', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agy-run-'));
+  const script = async (name: string, body: string) => {
+    const path = join(dir, name);
+    await writeFile(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return path;
+  };
+  const good = await script('good', `echo 'owner@example.com' >&2; echo '${JSON.stringify(samples.antigravity.agyUsage)}'`);
+  assert.deepEqual(parseAgyUsage(await runAgyUsage(good)), parseAgyUsage(samples.antigravity.agyUsage));
+  const args = await script('args', `[ "$1 $2" = "usage --json" ] && echo '{"ok":1}' || exit 3`);
+  assert.deepEqual(await runAgyUsage(args), { ok: 1 });
+  await assert.rejects(runAgyUsage(await script('bad', 'echo nope; exit 1')), /код 1/);
+  await assert.rejects(runAgyUsage(await script('text', 'echo not-json')), /не JSON/);
+  await assert.rejects(runAgyUsage(await script('slow', 'sleep 5'), 200), /таймаут/);
+  await assert.rejects(runAgyUsage(join(dir, 'missing')), /ENOENT/);
+});
+
+test('fillFromSnapshot: missing windows from the snapshot with its time; no Gemini week anywhere — «неизвестно»', () => {
+  const api = parseGoogleQuota(summary, models);
+  const none = fillFromSnapshot(api, null, Date.parse('2026-11-28T12:00:00Z'));
+  assert.deepEqual(none.filter(w => w.unknown).map(w => [w.label, w.kind]), [['Gemini · неделя', 'weekly']]);
+  const snap = { at: Date.parse('2026-11-28T11:00:00Z'), windows: parseAgyUsage(samples.antigravity.agyUsage)! };
+  const filled = fillFromSnapshot(api, snap, Date.parse('2026-11-28T12:00:00Z'));
+  assert.equal(filled.filter(w => w.label === 'Gemini · 5 ч').length, 1, 'API window wins');
+  assert.equal(filled.find(w => w.label === 'Gemini · неделя')?.asOf, '2026-11-28T11:00:00.000Z');
 });

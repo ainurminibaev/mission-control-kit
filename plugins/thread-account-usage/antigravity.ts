@@ -3,14 +3,18 @@
 // Google Antigravity (provider acp-antigravity-acp): the same Cloud Code
 // endpoints the official CLI polls itself (quota_manager → retrieveUserQuotaSummary,
 // fetchAvailableModels, loadCodeAssist), with the access token the CLI stores.
-// Read-only: the token is never refreshed here and agy is never started (a CLI
-// run rewrites its keyring marker); an expired token waits for agy's own run.
+// The plugin starts only `agy usage --json`, at most once in 10 minutes, by the
+// owner's decision of 05.12.2026 (запускает только `agy usage` раз в ≥10 мин, по
+// решению владельца от 05.12.2026): it is the source of every Antigravity window
+// on this machine, including the Gemini week no API returns. If that run fails,
+// the endpoints above are the fallback; the token is never refreshed here.
 //
 // Antig (provider acp-gemini-antig): the gateway gate.antig.ru must only be
 // reached by agy itself — pool accounts are banned for scripted calls. Nothing
 // here talks to the gateway. Balance and usage come from the antig.ru cabinet
 // (a separate site) with the owner's session cookie, renewed through the
 // NextAuth session endpoint the cabinet page calls itself.
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -21,6 +25,10 @@ import { createAgyTokenReader, type GroupTotals } from './agy-tokens.ts';
 export type AgWindow = {
   label: string; kind: 'five-hour' | 'weekly' | 'model' | 'other'; usedPercent: number;
   resetsAt: string | null; endsAt?: string | null; scope?: string[];
+  // No source gives this window now (Gemini week without `agy usage`): «неизвестно».
+  unknown?: boolean;
+  // Carried from the last successful `agy usage` run: the time of that run.
+  asOf?: string | null;
 };
 export type AgAccount = {
   email: string | null; plan: string | null; status: 'ok' | 'stale' | 'unavailable';
@@ -52,22 +60,123 @@ export function settle(windows: AgWindow[], now: number): AgWindow[] {
   return windows.map(w => w.resetsAt && Date.parse(w.resetsAt) <= now ? { ...w, usedPercent: 0 } : w);
 }
 
+// The owner reads the Claude+GPT group as «Claude»; GPT is not named.
+const groupShort = (scope: string[], name: string) => scope.includes('gemini') ? 'Gemini' : scope.includes('claude') ? 'Claude' : name;
+
+/** One quota bucket of a model group → a card window («Gemini · неделя»). */
+function bucketWindow(short: string, scope: string[], window: string, left: number | null, resetsAt: string | null): AgWindow | null {
+  if (left === null) return null;
+  const kind = /week/i.test(window) ? 'weekly' : /5h|hour/i.test(window) ? 'five-hour' : 'other';
+  return { label: `${short} · ${kind === 'weekly' ? 'неделя' : kind === 'five-hour' ? '5 ч' : window}`,
+    kind, usedPercent: clamp(100 * (1 - left)), resetsAt, scope };
+}
+
+/**
+ * `agy usage --json` → windows of every model group (Gemini and Claude/GPT, week
+ * and 5 h). Only `command.data.groups[].buckets[]` is read: id, window,
+ * remaining_fraction, reset_time. null — not the expected shape.
+ */
+export function parseAgyUsage(output: unknown): AgWindow[] | null {
+  const groups = record(record(record(output).command).data).groups;
+  if (!Array.isArray(groups)) return null;
+  const windows: AgWindow[] = [];
+  for (const raw of groups) {
+    const group = record(raw);
+    const name = text(group.name) ?? 'Модели';
+    const scope = families(`${name} ${text(group.description, 2000) ?? ''}`);
+    for (const item of Array.isArray(group.buckets) ? group.buckets as unknown[] : []) {
+      const bucket = record(item);
+      const w = bucketWindow(groupShort(scope, name), scope, text(bucket.window) ?? text(bucket.id) ?? '',
+        fraction(bucket.remaining_fraction), text(bucket.reset_time));
+      if (w) windows.push(w);
+    }
+  }
+  return windows.length ? windows : null;
+}
+
+export type AgyUsageSnapshot = { at: number; windows: AgWindow[] };
+export type AgyUsageState = { ok: boolean; snapshot: AgyUsageSnapshot | null };
+export const AGY_USAGE_INTERVAL = 10 * 60_000;
+export const AGY_USAGE_TIMEOUT = 30_000;
+
+/**
+ * Runs `<bin> usage --json` with the plugin's own environment unchanged. Only
+ * stdout is read (as JSON); stderr is discarded unread — it may carry the email.
+ */
+export function runAgyUsage(bin: string, timeoutMs = AGY_USAGE_TIMEOUT): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ['usage', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('agy usage: таймаут')); }, timeoutMs);
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 1_000_000) { child.kill('SIGKILL'); return; }
+      chunks.push(chunk);
+    });
+    child.on('error', error => { clearTimeout(timer); reject(new Error(`agy usage: ${(error as NodeJS.ErrnoException).code ?? 'не запустился'}`)); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(`agy usage: код ${code}`));
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { reject(new Error('agy usage: ответ не JSON')); }
+    });
+  });
+}
+
+/**
+ * `agy usage` at most once per interval and never two at once. Returns whether
+ * the latest run succeeded and the last successful snapshot (kept after a failure
+ * as a stale source with its time).
+ */
+export function createAgyUsageSource(options: { run: () => Promise<unknown>; now?: () => number; interval?: number }) {
+  const now = options.now ?? Date.now;
+  const interval = options.interval ?? AGY_USAGE_INTERVAL;
+  let attempted = -Infinity;
+  let state: AgyUsageState = { ok: false, snapshot: null };
+  let flight: Promise<AgyUsageState> | null = null;
+  return (): Promise<AgyUsageState> => {
+    if (flight) return flight;
+    if (now() - attempted < interval) return Promise.resolve(state);
+    attempted = now();
+    flight = options.run().then(parseAgyUsage).then(
+      windows => { state = windows ? { ok: true, snapshot: { at: now(), windows } } : { ok: false, snapshot: state.snapshot }; },
+      () => { state = { ok: false, snapshot: state.snapshot }; },
+    ).then(() => state).finally(() => { flight = null; });
+    return flight;
+  };
+}
+
+/**
+ * Fallback windows (API) + what only `agy usage` knows: windows of the last
+ * successful run missing from the API answer, marked with that run's time; the
+ * Gemini week without any source — «неизвестно».
+ */
+export function fillFromSnapshot(windows: AgWindow[], snapshot: AgyUsageSnapshot | null, now: number): AgWindow[] {
+  const key = (w: AgWindow) => `${groupShort(w.scope ?? [], w.label)}|${w.kind}`;
+  const have = new Set(windows.map(key));
+  const out = [...windows];
+  for (const w of settle(snapshot?.windows ?? [], now)) {
+    if (have.has(key(w))) continue;
+    have.add(key(w));
+    out.push({ ...w, asOf: new Date(snapshot!.at).toISOString() });
+  }
+  if (out.some(w => w.scope?.includes('gemini')) && !have.has('Gemini|weekly'))
+    out.push({ label: 'Gemini · неделя', kind: 'weekly', usedPercent: 0, resetsAt: null, scope: ['gemini'], unknown: true });
+  return out;
+}
+
 export function parseGoogleQuota(summary: unknown, models: unknown): AgWindow[] {
   const windows: AgWindow[] = [];
   for (const raw of Array.isArray(record(summary).groups) ? record(summary).groups as unknown[] : []) {
     const group = record(raw);
     const name = text(group.displayName) ?? 'Модели';
     const scope = families(`${name} ${text(group.description, 2000) ?? ''}`);
-    // The owner reads the Claude+GPT group as «Claude»; GPT is not named.
-    const short = scope.includes('gemini') ? 'Gemini' : scope.includes('claude') ? 'Claude' : name;
+    const short = groupShort(scope, name);
     for (const item of Array.isArray(group.buckets) ? group.buckets as unknown[] : []) {
       const bucket = record(item);
-      const left = fraction(bucket.remainingFraction);
-      if (left === null) continue;
-      const window = text(bucket.window) ?? '';
-      const kind = /week/i.test(window) ? 'weekly' : /5h|hour/i.test(window) ? 'five-hour' : 'other';
-      windows.push({ label: `${short} · ${kind === 'weekly' ? 'неделя' : kind === 'five-hour' ? '5 ч' : window}`,
-        kind, usedPercent: clamp(100 * (1 - left)), resetsAt: text(bucket.resetTime), scope });
+      const w = bucketWindow(short, scope, text(bucket.window) ?? '', fraction(bucket.remainingFraction), text(bucket.resetTime));
+      if (w) windows.push(w);
     }
   }
   // Gemini models carry their own quota in the model list; they share one bucket.
@@ -150,10 +259,13 @@ async function tokenFile(path: string): Promise<{ access: string | null; expiry:
 
 export function createAntigravityReader(options: {
   home?: string; send?: typeof fetch; now?: () => number;
+  /** `agy usage --json` (tests pass their own); default — `~/.local/bin/agy`. */
+  agyUsage?: () => Promise<AgyUsageState>;
 } = {}) {
   const home = options.home ?? homedir();
   const send = options.send ?? fetch;
   const now = options.now ?? Date.now;
+  const agyUsage = options.agyUsage ?? createAgyUsageSource({ run: () => runAgyUsage(join(home, '.local', 'bin', 'agy')), now });
   const googleDir = join(home, '.gemini', 'antigravity-cli');
   const antigDir = join(process.env.ANTIG_HOME || join(home, '.antig-home'), '.gemini', 'antigravity-cli');
   const stateDir = join(process.env.XDG_STATE_HOME || join(home, '.local', 'state'), 'bb-antig');
@@ -166,34 +278,48 @@ export function createAntigravityReader(options: {
   let lastRenew = 0;
   let pending: Promise<AntigravityResult> | null = null;
 
+  async function callGoogle(access: string, method: string, body: unknown): Promise<unknown> {
+    const response = await send(GOOGLE_API + method, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', 'User-Agent': 'antigravity' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`Google вернул HTTP ${response.status}`);
+    return response.json();
+  }
+
   async function readGoogle(): Promise<AgAccount | null> {
     let token = await tokenFile(join(googleDir, 'antigravity-oauth-token'));
     if (!token) return null;
     const previous = google?.value;
+    // Source of every window: `agy usage --json`, at most once in 10 minutes (owner, 05.12.2026).
+    const usage = await agyUsage().catch((): AgyUsageState => ({ ok: false, snapshot: null }));
+    if (usage.ok && usage.snapshot) {
+      if (!plan && token.access && token.expiry - now() > 60_000)
+        plan = { at: now(), value: googlePlan(await callGoogle(token.access, 'loadCodeAssist', { metadata: { ideType: 'ANTIGRAVITY' } }).catch(() => null)) };
+      return { email: token.email, plan: plan?.value ?? null, status: 'ok', message: null,
+        fetchedAt: new Date(usage.snapshot.at).toISOString(), windows: settle(usage.snapshot.windows, now()), note: null };
+    }
+    const fill = (windows: AgWindow[]) => fillFromSnapshot(windows, usage.snapshot, now());
     const stale = (message: string): AgAccount => previous
-      ? { ...previous, windows: settle(previous.windows, now()), status: previous.windows.length ? 'stale' : 'unavailable', message }
-      : { email: token?.email ?? null, plan: null, status: 'unavailable', message, fetchedAt: null, windows: [], note: null };
-    // The plugin never runs agy and never writes into its state: a CLI run touches
-    // the keyring marker and the token store. Expired token = wait for agy itself.
+      ? { ...previous, windows: fill(settle(previous.windows.filter(w => !w.unknown && !w.asOf), now())), status: previous.windows.length ? 'stale' : 'unavailable', message }
+      : usage.snapshot
+        ? { email: token?.email ?? null, plan: null, status: 'stale', message, fetchedAt: new Date(usage.snapshot.at).toISOString(), windows: fill([]), note: null }
+        : { email: token?.email ?? null, plan: null, status: 'unavailable', message, fetchedAt: null, windows: [], note: null };
+    // Fallback: the endpoints agy polls itself, read-only. The token is never refreshed
+    // here; an expired one waits for the next agy run.
     if (!token.access || !(token.expiry - now() > 60_000))
       return stale('Токен agy истёк; лимиты обновятся при следующем запуске Antigravity');
     const project = (await readFile(join(googleDir, 'cache', 'default_project_id.txt'), 'utf8').catch(() => '')).trim();
-    const call = async (method: string, body: unknown) => {
-      const response = await send(GOOGLE_API + method, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-        headers: { Authorization: `Bearer ${token!.access}`, 'Content-Type': 'application/json', 'User-Agent': 'antigravity' },
-        body: JSON.stringify(body),
-      });
-      if (!response.ok) throw new Error(`Google вернул HTTP ${response.status}`);
-      return response.json() as Promise<unknown>;
-    };
+    const access = token.access;
+    const call = (method: string, body: unknown) => callGoogle(access, method, body);
     try {
       const body = project ? { project } : {};
       const [summary, models] = await Promise.all([call('retrieveUserQuotaSummary', body), call('fetchAvailableModels', body)]);
       if (!plan || now() - plan.at > renewInterval)
         plan = { at: now(), value: googlePlan(await call('loadCodeAssist', { metadata: { ideType: 'ANTIGRAVITY' } }).catch(() => null)) ?? plan?.value ?? null };
       return { email: token.email, plan: plan.value, status: 'ok', message: null,
-        fetchedAt: new Date(now()).toISOString(), windows: parseGoogleQuota(summary, models), note: null };
+        fetchedAt: new Date(now()).toISOString(), windows: fill(parseGoogleQuota(summary, models)), note: null };
     } catch (error) {
       return stale(error instanceof Error ? error.message : 'Квота Google недоступна');
     }
