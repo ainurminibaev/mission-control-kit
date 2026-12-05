@@ -19,12 +19,12 @@ import { buildHandoff, type ThreadEventRow } from './handoff.ts';
 import { briefRefusalText, briefTextFromEvents, checkBrief, BRIEF_PART_TITLES } from '../brief.ts';
 import { AUTO_MODEL_ID, MODEL_ID_PREFIX, SUBTHREAD_CODEX_ID } from '../contract.ts';
 import { effectiveModelId } from '../models.ts';
-import { TIER_NAME, isChainSubprofileId, lowerCeiling, type Tier } from '../chain.ts';
+import { NEON_PROVIDER_ID, TIER_NAME, isChainSubprofileId, lowerCeiling, type Tier } from '../chain.ts';
 import { descendantsStart } from '../subthreads.ts';
 import { MAX_ANCESTOR_DEPTH, SUBTHREAD_FALLBACK_PROFILE_ID, codexFallbackReason, codexUnavailableLine, descendantsRule, inheritsRule, isSubthreadCodexId, type DescendantsRule } from '../subthreads.ts';
 import { subthreadsPreview } from '../profiles.ts';
 import type {
-  AnswerConfirmationInput, AnswerConfirmationOutput, ConfirmPrompt, FinishTurnInput, LimitObservation, NativeProvider, NativeSessions,
+  AcpRoute, AnswerConfirmationInput, AnswerConfirmationOutput, ConfirmPrompt, FinishTurnInput, LimitObservation, NativeProvider, NativeSessions,
   RetryAvailability, RouteNote, RouteTurnInput, RouteTurnOutput, StageLabel, ThreadStatus,
 } from './route-contract.ts';
 import { answerConfirmationInputSchema, finishTurnInputSchema, fitRouteOutput, handoffBriefInputSchema, nativeSessionsSchema, routeTurnInputSchema, type HandoffBriefInput, type ReplayTurnInput, type StageTurnInput } from './route-contract.ts';
@@ -445,7 +445,12 @@ function machineLabel(config: CascadeConfig, hostId: string): string {
 }
 
 function providerLabel(providerId: string): string {
-  return providerId === 'claude-code' ? 'Claude' : providerId === 'codex' ? 'Codex' : providerId;
+  return providerId === 'claude-code' ? 'Claude' : providerId === 'codex' ? 'Codex' : providerId === NEON_PROVIDER_ID ? 'Antigravity' : providerId;
+}
+
+/** Штатный мост, который ведёт ход ступени: Claude Code, Codex или ACP (ступень Neon, 0.5.0). */
+export function bridgeProviderOf(providerId: string): NativeProvider | null {
+  return providerId === 'codex' || providerId === 'claude-code' ? providerId : providerId.startsWith('acp-') ? 'acp' : null;
 }
 
 export function stageLabel(config: CascadeConfig, target: { stepId: string; hostId: string; providerId: string; modelId: string | null }): StageLabel {
@@ -597,7 +602,7 @@ export interface RouteService {
   /** Ответ карточки подтверждения: согласие со сроком, пропуск ступени, ожидание, отмена. */
   answerConfirmation(input: AnswerConfirmationInput): Promise<AnswerConfirmationOutput>;
   /** Провайдер следующего хода без побочных эффектов (мост выбирает штатный мост). */
-  peekProvider(input: { threadId: string; projectId?: string | null; requestedModel?: string | null }): Promise<{ providerId: NativeProvider | null; modelId: string | null; stage: StageLabel | null }>;
+  peekProvider(input: { threadId: string; projectId?: string | null; requestedModel?: string | null }): Promise<{ providerId: NativeProvider | null; modelId: string | null; stage: StageLabel | null; acp?: AcpRoute | null }>;
   /** Сводка или дельта для другой нативной сессии треда. */
   handoffBrief(input: HandoffBriefInput): Promise<{ text: string; throughSeq: number }>;
   stageTurnInput(input: StageTurnInput): Promise<ReplayTurnInput | null>;
@@ -1273,7 +1278,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         if (skippedLine && isSwitch) notes.push({ kind: 'notice', message: skippedLine.slice(0, 300) });
       }
       const to = stageLabel(config, decision);
-      if (!input.probe && decision.providerId !== input.provider) {
+      if (!input.probe && bridgeProviderOf(decision.providerId) !== input.provider) {
         // Другой провайдер (Claude ↔ Codex): его ход ведёт штатный мост другого
         // провайдера со своей нативной сессией — мост каскада переключает его на
         // turn/start (peekProvider). Сюда попадает только гонка (например,
@@ -1864,7 +1869,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
-  async function peekProvider(input: { threadId: string; projectId?: string | null; requestedModel?: string | null }): Promise<{ providerId: NativeProvider | null; modelId: string | null; stage: StageLabel | null }> {
+  async function peekProvider(input: { threadId: string; projectId?: string | null; requestedModel?: string | null }): Promise<{ providerId: NativeProvider | null; modelId: string | null; stage: StageLabel | null; acp?: AcpRoute | null }> {
     const none = { providerId: null, modelId: null, stage: null };
     const config = await deps.loadConfig();
     if (config.policies.executionMode !== 'provider') return none;
@@ -1896,7 +1901,13 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     // Только решённый ход: при «нужно подтверждение» мост остаётся на текущем провайдере,
     // карточку покажет его ход, а сессия другого провайдера откроется уже после «Да».
     if (decision.kind !== 'run') return none;
-    const providerId: NativeProvider | null = decision.providerId === 'codex' || decision.providerId === 'claude-code' ? decision.providerId : null;
+    const providerId = bridgeProviderOf(decision.providerId);
+    // 0.5.0: ступень Neon — штатный ACP-мост; запуск агента берётся из ступени (без env).
+    if (providerId === 'acp') {
+      const launch = config.steps.find(st => st.id === decision.stepId)?.launch;
+      if (!launch) return none;
+      return { providerId, modelId: decision.modelId, stage: stageLabel(config, decision), acp: { launch: { ...launch, args: launch.args ?? [] } } };
+    }
     return { providerId, modelId: decision.modelId, stage: stageLabel(config, decision) };
   }
 

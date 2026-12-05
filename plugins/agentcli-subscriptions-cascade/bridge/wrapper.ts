@@ -23,12 +23,13 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BridgeAnswer } from '../launcher/confirm.ts';
+import { resolveRoute, type BridgeAnswer } from '../launcher/confirm.ts';
+import { neonModelId } from '../chain.ts';
 import { inputReceiptItem } from '../launcher/input-receipt.ts';
 import { LAUNCHER_ENV } from '../launcher/main.ts';
 import { historyHint } from './context-brief.ts';
 import { CodexOwners, installChildRecorder } from './codex-owner.ts';
-import type { ConfirmPrompt, NativeSessions, ReplayTurnInput, RouteNote } from './route-contract.ts';
+import type { AcpRoute, AnswerConfirmationOutput, ConfirmPrompt, NativeSessions, ReplayTurnInput, RouteNote, RouteTurnOutput } from './route-contract.ts';
 import { catalogFrom, selectedOnlyFrom } from './static-catalog.ts';
 import { isContinuation, NO_CONTEXT_BLOCK } from './handoff.ts';
 import {
@@ -103,7 +104,23 @@ export interface CascadeBridgeOptions {
 interface Inner { loaded: LoadedNativeBridge; started: boolean; initialized: boolean }
 
 const shellQuote = (value: string) => `'${value.replace(/'/gu, `'\\''`)}'`;
-const PROVIDER_LABEL: Record<NativeProviderId, string> = { 'claude-code': 'Claude', codex: 'Codex' };
+const PROVIDER_LABEL: Record<NativeProviderId, string> = { 'claude-code': 'Claude', codex: 'Codex', acp: 'Neon' };
+
+/** 0.5.0: отказ каскада в ходе ACP (ступень Neon) — ход не идёт; retryAs как у запускателя. */
+class AcpRefusal extends Error {
+  readonly retryable: boolean;
+  readonly retryAs: 'limit' | 'overload' | 'answer' | null;
+  constructor(message: string, retryable: boolean, retryAs: 'limit' | 'overload' | 'answer' | null) {
+    super(message);
+    this.retryable = retryable;
+    this.retryAs = retryAs;
+  }
+}
+
+/** 0.5.0: текст ошибки ACP-хода — исчерпание квоты Google (429 / RESOURCE_EXHAUSTED / quota). */
+export function isAcpQuotaError(text: string): boolean {
+  return /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit|limit (?:reached|exceeded)/iu.test(text);
+}
 
 export function launcherScript(args: { nodePath: string; artifact: string; provider: NativeProviderId; self: string; feed: string | null; log: string; pluginId: string }): string {
   const env = [
@@ -151,14 +168,29 @@ function sessionTemplate(params: Json): Json {
   return rest;
 }
 
-/** options для штатного моста провайдера: свой мост в cascade.provider, модель ступени для Codex. */
-function optionsFor(options: unknown, provider: NativeProviderId, modelId: string | null): Json {
+/**
+ * options для штатного моста провайдера: свой мост в cascade.provider, модель ступени для Codex.
+ * 0.5.0, ACP (ступень Neon): запуск агента (`acpLaunchSpec`, без env) и модель Neon с вариантом
+ * по effort треда (`reasoningLevel`: low/medium/high/xhigh, max → xhigh, по умолчанию high).
+ */
+export function optionsFor(options: unknown, provider: NativeProviderId, modelId: string | null, acp: AcpRoute | null = null): Json {
   const base = structuredClone(rec(options));
   const providerOptions = rec(base.providerOptions);
   base.providerOptions = { ...providerOptions, cascade: { ...rec(providerOptions.cascade), provider } };
   // Профиль каскада («auto») для Claude подменяет запускатель; Codex берёт модель из turn/start.
   if (provider === 'codex') {
     if (modelId) base.model = modelId; else delete base.model;
+  }
+  if (provider === 'acp') {
+    if (acp) {
+      base.providerOptions = { ...rec(base.providerOptions), acpLaunchSpec: {
+        displayName: acp.launch.displayName || 'Antigravity', command: acp.launch.command, args: [...acp.launch.args], env: {},
+      } };
+    }
+    base.model = neonModelId(modelId, typeof base.reasoningLevel === 'string' ? base.reasoningLevel : null);
+    // Штатный ACP-мост не поддерживает режим «auto» (автопроверка разрешений): ступень Neon
+    // идёт в более строгом «accept-edits» — правки в рабочей папке, остальное спрашивает пользователя.
+    if (base.permissionMode === 'auto') Object.assign(base, { permissionMode: 'accept-edits', permissionScope: 'workspace', approvalReviewer: 'user' });
   }
   return base;
 }
@@ -187,6 +219,10 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
    * Codex, сессия Codex восстанавливается перед этим ходом.
    */
   const deferredResume = new Set<string>();
+  /** 0.5.0: запуск ACP-агента ступени Neon по треду (из peekProvider). */
+  const acpRoutes = new Map<string, AcpRoute>();
+  /** 0.5.0: идущий ход ACP — для finishTurn на границе хода (ступень, начало, ошибки квоты). */
+  const acpTurns = new Map<string, { stepId: string; hostId: string; at: number; quota: string | null }>();
   let initParams: unknown = null;
   let context: BridgeContext | null = null;
   let loadError: NativeLoadError | null = null;
@@ -286,8 +322,17 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         }
         if (merged.length !== (params.deltas as unknown[]).length) { params.deltas = merged; changed = true; }
       }
+      const acpTurn = threadId ? acpTurns.get(threadId) : undefined;
       for (const delta of Array.isArray(params.deltas) ? params.deltas as unknown[] : []) {
         const d = rec(delta);
+        if (acpTurn && threadId) {
+          // 0.5.0: ошибка квоты в ходе ACP — исчерпание ступени Neon (finishTurn, лимит).
+          // Штатный ACP-мост: `provider.error` (detail — текст агента, settlesTurn — ход окончен).
+          const text = [d.message, d.detail, d.error, rec(d.error).message].filter((v): v is string => typeof v === 'string').join(' ');
+          if (/error/iu.test(String(d.kind ?? '')) && text && isAcpQuotaError(text)) acpTurn.quota = text;
+          if (d.kind === 'turn.boundary') finishAcpTurn(threadId, typeof d.status === 'string' ? d.status : 'completed');
+          else if (d.kind === 'provider.error' && d.settlesTurn === true) finishAcpTurn(threadId, 'failed');
+        }
         // Штатный мост Claude открывает ход без providerTurnId (`{kind:'turn.open'}`,
         // `input.accepted` только с clientRequestId), Codex — с ним. Отложенные строки
         // перехода отпускаются в обоих случаях; ID хода Codex после возврата на Claude
@@ -340,7 +385,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     if (depth > 6) return false;
     let changed = false;
     for (const [key, child] of Object.entries(value)) {
-      if (key === 'providerId' && (child === 'claude-code' || child === 'codex')) { value[key] = options.providerId; changed = true; continue; }
+      if (key === 'providerId' && (child === 'claude-code' || child === 'codex' || (typeof child === 'string' && child.startsWith('acp-')))) { value[key] = options.providerId; changed = true; continue; }
       if (child !== null && typeof child === 'object') {
         if (Array.isArray(child)) { for (const item of child) if (item && typeof item === 'object') changed = rewriteProviderId(item as Json, depth + 1) || changed; }
         else changed = rewriteProviderId(child as Json, depth + 1) || changed;
@@ -483,16 +528,19 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     if (feedPath) process.env[LAUNCHER_ENV.feed] = feedPath;
     else delete process.env[LAUNCHER_ENV.feed];
     for (const provider of Object.keys(NATIVE_BRIDGES) as NativeProviderId[]) {
+      const executableEnv = NATIVE_BRIDGES[provider].executableEnv;
+      // ACP: запуск агента приходит в options (acpLaunchSpec), запускатель не подменяется.
+      if (!executableEnv) continue;
       const self = join(dir, `${provider}.sh`);
       writeFileSync(self, launcherScript({
         nodePath: options.nodePath ?? process.execPath, artifact, provider, self, feed: feedPath,
         log: join(dir, 'launcher.log'), pluginId: ctx.pluginId,
       }));
       chmodSync(self, 0o755);
-      process.env[NATIVE_BRIDGES[provider].executableEnv.command] = self;
+      process.env[executableEnv.command] = self;
       // Штатный мост Codex при заданной COMMAND без ARGS запускает её без аргументов —
       // codex стартует TUI («stdin is not a terminal»). Аргументы app-server — явно.
-      const argsEnv = NATIVE_BRIDGES[provider].executableEnv.args;
+      const argsEnv = executableEnv.args;
       if (argsEnv && !process.env[argsEnv]) process.env[argsEnv] = JSON.stringify(['app-server']);
     }
   }
@@ -527,7 +575,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
 
   function cascadeOptions(params: Json): { provider: NativeProviderId | null; digests: Record<string, string>; forceIncompatible: boolean } {
     const cascade = rec(rec(rec(params.options).providerOptions).cascade);
-    const provider = cascade.provider === 'codex' || cascade.provider === 'claude-code' ? cascade.provider : null;
+    const provider = cascade.provider === 'codex' || cascade.provider === 'claude-code' || cascade.provider === 'acp' ? cascade.provider : null;
     const digests = Object.fromEntries(Object.entries(rec(cascade.digests)).filter((e): e is [string, string] => typeof e[1] === 'string'));
     return { provider, digests, forceIncompatible: cascade.testBridgeIncompatible === true };
   }
@@ -602,29 +650,32 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     let state = await nativeOf(threadId);
     if (!state && outer) state = { outerId: outer, active: fallback, sessions: { [fallback]: { nativeId: outer, coveredSeq: 0 } } };
     const active: NativeProviderId = state?.active ?? fallback;
-    const peek = await server.call<{ providerId: NativeProviderId | null; modelId: string | null }>('peekProvider', {
+    const peek = await server.call<{ providerId: NativeProviderId | null; modelId: string | null; acp?: AcpRoute | null }>('peekProvider', {
       threadId, requestedModel: typeof rec(params.options).model === 'string' ? rec(params.options).model : null,
     }).catch(error => { log(`peekProvider ${threadId}: ${String(error)}`); return null; });
+    if (peek?.acp) acpRoutes.set(threadId, peek.acp);
     const target = peek?.providerId ?? active;
+    const stepModel = (provider: NativeProviderId) => peek?.providerId === provider && (provider === 'codex' || provider === 'acp') ? peek.modelId : null;
+    const acpRoute = acpRoutes.get(threadId) ?? null;
     const template = threadTemplate.get(threadId);
     if (target === active || !state || !template) {
       if (target !== active) log(`switch ${threadId} ${active}→${target} skipped: ${!state ? 'нет сессии треда' : 'нет параметров сессии'}`);
       const next = { ...params };
       toNative(next, state);
-      const modelId = peek?.providerId === 'codex' ? peek.modelId : null;
-      if (active === 'codex') next.options = optionsFor(params.options, 'codex', modelId);
-      if (active === 'codex' && deferredResume.has(threadId) && state && template) {
-        // Resume был отложен (ждали перехода на Claude), а ход остаётся на Codex: сначала сессия.
-        const inner = await ensureInner('codex', digests.codex ?? null);
-        const session = state.sessions.codex;
+      const modelId = stepModel(active);
+      if (active === 'codex' || active === 'acp') next.options = optionsFor(params.options, active, modelId, active === 'acp' ? acpRoute : null);
+      if ((active === 'codex' || active === 'acp') && deferredResume.has(threadId) && state && template) {
+        // Resume был отложен (ждали перехода на Claude), а ход остаётся на Codex/ACP: сначала сессия.
+        const inner = await ensureInner(active, digests[active] ?? null);
+        const session = state.sessions[active];
         if (session) {
-          noteCodexStart(threadId);
-          const resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: session.nativeId, options: optionsFor(template.options ?? params.options, 'codex', modelId) });
-          if (resumed.error) throw new Error(`Codex: прежняя сессия не восстановилась — ${String(rec(resumed.error).message ?? 'ошибка')}`);
+          if (active === 'codex') noteCodexStart(threadId);
+          const resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: session.nativeId, options: optionsFor(template.options ?? params.options, active, modelId, active === 'acp' ? acpRoute : null) });
+          if (resumed.error) throw new Error(`${PROVIDER_LABEL[active]}: прежняя сессия не восстановилась — ${String(rec(resumed.error).message ?? 'ошибка')}`);
         }
         deferredResume.delete(threadId);
         threadInner.set(threadId, inner);
-        log(`resume ${threadId} codex (отложенный) перед ходом`);
+        log(`resume ${threadId} ${active} (отложенный) перед ходом`);
       }
       return { provider: active, params: next };
     }
@@ -646,7 +697,8 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       // самому; обычный ход — его собственный ввод и есть задача. Курсор не двигаем.
       return { text: !replay && isContinuation(currentText) ? NO_CONTEXT_BLOCK : `<cascade-handoff from="${from}" to="${to}">\nСводка предыдущей работы недоступна. Выполни просьбу пользователя ниже; окружение, ключи, другие треды не исследуй.\n</cascade-handoff>`, throughSeq: afterSeq };
     });
-    const sessionOptions = optionsFor(template.options ?? params.options, target, target === 'codex' ? peek?.modelId ?? null : null);
+    if (target === 'acp' && !acpRoute) throw new Error('Neon: нет запуска ACP-агента (customAgents provider-acp) — ступень пропущена');
+    const sessionOptions = optionsFor(template.options ?? params.options, target, stepModel(target), target === 'acp' ? acpRoute : null);
     const existing = state.sessions[target];
     let handoff = await brief(existing?.coveredSeq ?? 0, existing ? 'delta' : 'snapshot');
     let nativeId: string | null = null;
@@ -695,10 +747,50 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       params: {
         ...params,
         providerThreadId: nativeId,
-        options: optionsFor(params.options, target, target === 'codex' ? peek?.modelId ?? null : null),
+        options: optionsFor(params.options, target, stepModel(target), target === 'acp' ? acpRoute : null),
         input: withHandoff(input, handoff.text),
       },
     };
+  }
+
+  /**
+   * 0.5.0: маршрут хода ACP (ступень Neon) — то, что для Claude и Codex делает запускатель:
+   * routeTurn (с карточками подтверждения), строки ленты; отказ — AcpRefusal. Ход идёт только
+   * на машине моста (ступень Neon локальна: acp-local-only), канала до машины нет.
+   */
+  async function routeAcpTurn(threadId: string, params: Json, requestId: string | null, requestedModel: string | null): Promise<void> {
+    const template = rec(threadTemplate.get(threadId));
+    const cwd = typeof template.cwd === 'string' && template.cwd ? template.cwd : typeof params.cwd === 'string' && params.cwd ? params.cwd : process.cwd();
+    const turnKey = requestId ?? `acp-${threadId}-${Date.now()}`;
+    const signal = AbortSignal.timeout(options.innerTimeoutMs ?? 600_000);
+    const route = await resolveRoute({
+      routeTurn: (key, refreshQuota) => server.call<RouteTurnOutput>('routeTurn', { threadId, provider: 'acp', requestedModel, cwd, turnKey: key, ...(refreshQuota ? { refreshQuota } : {}) }),
+      ask: prompt => askConfirmation(threadId, prompt, signal),
+      answer: a => server.call<AnswerConfirmationOutput>('answerConfirmation', { threadId, ...a }),
+      feed: async notes => { if (notes.length) emitNotes(threadId, notes); },
+      log,
+    }, turnKey);
+    if (route.action === 'refuse') {
+      if (route.notes.length) emitNotes(threadId, route.notes);
+      throw new AcpRefusal(route.message, route.retryable, route.retryAs ?? null);
+    }
+    if (route.notes.length) {
+      const held = awaitingTurn.get(threadId);
+      if (held) held.push(...route.notes); else emitNotes(threadId, route.notes);
+    }
+    acpTurns.set(threadId, { stepId: route.stepId, hostId: route.hostId, at: Date.now(), quota: null });
+    log(`acp route ${threadId} ${route.stepId} model=${route.modelId ?? '-'}`);
+  }
+
+  /** 0.5.0: граница хода ACP — итог хода серверу (лимит, если агент ответил ошибкой квоты). */
+  function finishAcpTurn(threadId: string, status: string): void {
+    const turn = acpTurns.get(threadId);
+    if (!turn) return;
+    acpTurns.delete(threadId);
+    const limits = turn.quota ? [{ status: 'rejected' as const, resetsAt: null, windowType: 'gemini', raw: { message: turn.quota.slice(0, 300) } }] : [];
+    void server.call('finishTurn', {
+      threadId, stepId: turn.stepId, hostId: turn.hostId, exitCode: status === 'completed' ? 0 : 1, durationMs: Math.max(0, Date.now() - turn.at), limits,
+    }).catch(error => log(`finishTurn acp ${threadId}: ${String(error)}`));
   }
 
   async function routeThreadCommand(message: Json, line: string): Promise<void> {
@@ -757,6 +849,9 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         const next = replay ? { ...params, input: replay.input } : params;
         const switched = await prepareTurnStart(threadId, next, provider, digests, replay);
         provider = switched.provider;
+        // 0.5.0: ход ACP (ступень Neon) не проходит через запускатель CLI — маршрут хода
+        // (учёт ступени, карточки, отказ по лимиту) спрашивает сам мост каскада.
+        if (provider === 'acp') await routeAcpTurn(threadId, switched.params, requestId, typeof rec(next.options).model === 'string' ? String(rec(next.options).model) : null);
         outgoing = JSON.stringify({ ...message, params: withReceipt(switched.params) });
       } else {
         const next = withReceipt({ ...params });
@@ -783,6 +878,23 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
           next.options = optionsFor(params.options, 'codex', modelId);
           deferredResume.delete(threadId);
         }
+        if (threadId && provider === 'acp' && opening) {
+          // 0.5.0: сессия ACP открывается с запуском агента ступени Neon (acpLaunchSpec) и моделью Neon.
+          const peek = await server.call<{ providerId: NativeProviderId | null; modelId: string | null; acp?: AcpRoute | null }>('peekProvider', {
+            threadId, requestedModel: typeof rec(params.options).model === 'string' ? rec(params.options).model : null,
+          }).catch(error => { log(`peekProvider ${threadId}: ${String(error)}`); return null; });
+          if (peek?.acp) acpRoutes.set(threadId, peek.acp);
+          if (method === 'thread/resume' && peek?.providerId && peek.providerId !== 'acp' && state?.sessions.acp && message.id !== undefined) {
+            // Следующий ход возьмёт другой провайдер — агента ACP ради resume не поднимаем.
+            deferredResume.add(threadId);
+            reply(message.id, { providerThreadId: typeof params.providerThreadId === 'string' ? params.providerThreadId : state.outerId, sessionRestorable: true });
+            return;
+          }
+          const route = acpRoutes.get(threadId) ?? null;
+          if (!route) throw new Error('Neon: нет запуска ACP-агента (customAgents provider-acp)');
+          next.options = optionsFor(params.options, 'acp', peek?.providerId === 'acp' ? peek.modelId : null, route);
+          deferredResume.delete(threadId);
+        }
         const changed = JSON.stringify(next) !== JSON.stringify(params);
         if (changed) outgoing = JSON.stringify({ ...message, params: next });
       }
@@ -793,7 +905,11 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       // Переход не состоялся: отложенные строки — сразу (с ходом, который его просил).
       const held = threadId ? awaitingTurn.get(threadId) : undefined;
       if (threadId && held) { awaitingTurn.delete(threadId); if (held.length) emitNotes(threadId, held); }
-      if (message.id !== undefined) fail(message.id, `Каскад подписок: ${text}`, error instanceof NativeLoadError ? { recovery: { kind: 'restartRecommended', message: text, retryable: true } } : undefined);
+      // 0.5.0: отказ маршрута ACP-хода — как у запускателя: «лимит» идёт штатным автоповтором BB.
+      const recovery = error instanceof NativeLoadError ? { recovery: { kind: 'restartRecommended', message: text, retryable: true } }
+        : error instanceof AcpRefusal && error.retryable ? { recovery: { kind: error.retryAs === 'overload' ? 'restartRecommended' : 'rateLimited', message: text, retryable: true } }
+          : undefined;
+      if (message.id !== undefined) fail(message.id, `Каскад подписок: ${text}`, recovery);
       return;
     }
     const digest = digests[provider] ?? null;

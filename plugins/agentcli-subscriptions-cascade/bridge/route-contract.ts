@@ -59,7 +59,13 @@ export const routeNoteSchema = z.discriminatedUnion('kind', [
 ]);
 export type RouteNote = z.infer<typeof routeNoteSchema>;
 
-export const nativeProviderSchema = z.enum(['claude-code', 'codex']);
+/** 0.5.0: `acp` — штатный ACP-мост (ступень Neon). */
+export const nativeProviderSchema = z.enum(['claude-code', 'codex', 'acp']);
+/** 0.5.0: запуск ACP-агента ступени (из ступени, без env и секретов). */
+export const acpRouteSchema = z.object({
+  launch: z.object({ displayName: z.string().optional(), command: z.string().min(1), args: z.array(z.string()).default([]) }),
+});
+export type AcpRoute = z.infer<typeof acpRouteSchema>;
 export type NativeProvider = z.infer<typeof nativeProviderSchema>;
 
 export const routeTurnInputSchema = z.object({
@@ -390,7 +396,7 @@ export const executorRpcContract = defineRpcContract({
   /** Какой провайдер возьмёт следующий ход (без побочных эффектов) — мост выбирает штатный мост ступени. */
   peekProvider: {
     input: z.object({ threadId: z.string().min(1), projectId: z.string().nullable().default(null), requestedModel: z.string().nullable().default(null) }),
-    output: z.object({ providerId: nativeProviderSchema.nullable(), modelId: z.string().nullable(), stage: stageLabelSchema.nullable() }),
+    output: z.object({ providerId: nativeProviderSchema.nullable(), modelId: z.string().nullable(), stage: stageLabelSchema.nullable(), acp: acpRouteSchema.nullable().optional() }),
   },
   /** Сводка (первый переход) или дельта событий после курсора (возврат) для другой нативной сессии. */
   handoffBrief: { input: handoffBriefInputSchema, output: handoffBriefOutputSchema },
