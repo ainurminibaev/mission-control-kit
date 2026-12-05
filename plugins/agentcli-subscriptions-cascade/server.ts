@@ -4,6 +4,8 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { defaultRegistry } from './adapters.ts';
+import { neonLaunchFrom, offerNeonStep } from './neon.ts';
+import { NEON_PROVIDER_ID } from './chain.ts';
 import { normalizeConfig, seedConfig, sharedPathFor, stageOf, stepId } from './config.ts';
 import {
   PROVIDER_ID, hostContract, rpcContract, stepSchema,
@@ -75,7 +77,12 @@ export default async function plugin(bb: BbPluginApi) {
     outputSchema: z.object({ usage: z.unknown(), error: z.string().nullable() }),
   });
   const codexRateLimits = (hostId: string, signal: AbortSignal) => hostClient.call('codexRateLimits', {}, { hostId, signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]) });
-  const registry = defaultRegistry({ usageLimits, vclaudeUsage, codexRateLimits, now: () => Date.now() });
+  // 0.5.0: окна Antigravity (ступень Neon) — те же, что на карточке thread-account-usage (`agy usage`).
+  const antigravityUsage = (hostId: string, signal: AbortSignal) => bb.sdk.plugins.callRpc({
+    pluginId: 'thread-account-usage', method: 'antigravity', input: { hostId, refresh: false }, signal,
+    outputSchema: z.object({ account: z.unknown(), error: z.string().nullable() }),
+  });
+  const registry = defaultRegistry({ usageLimits, vclaudeUsage, codexRateLimits, antigravityUsage, now: () => Date.now() });
   // Модуль мониторинга лимитов: по LimitsAdapter на провайдер; движок читает его через healthFromReading.
   const monitor = new LimitMonitor(provider => registry.get(provider)?.limits);
   const pollGate = new PollGate();
@@ -324,7 +331,9 @@ export default async function plugin(bb: BbPluginApi) {
           monitor.ingest(stage, readingFromUsageLimits(usage[step.providerId], stage, at, true), at);
         }
       }
-      const found = live ? await Promise.all(registry.list().map(async adapter => toDiscoveredAccount({
+      // 0.5.0: ступень Neon (ACP) не обнаруживается по машинам — её предлагает offerNeon из
+      // customAgents provider-acp; список моделей ACP-агента не запрашивается (не запускаем агента).
+      const found = live ? await Promise.all(registry.list().filter(adapter => adapter.id !== NEON_PROVIDER_ID).map(async adapter => toDiscoveredAccount({
         hostId: h.id, providerId: adapter.id, cliStatus: cli, now, usage: usage[adapter.id],
         models: await bb.sdk.providers.models({ hostId: h.id, providerId: adapter.id, preferCached: !refresh, signal: AbortSignal.timeout(20_000) }).catch(() => null),
         reading: readingFromUsageLimits(usage[adapter.id], { hostId: h.id, provider: adapter.id, profileRef: 'default', authority: 'subscription', bindingEpoch: 'discovery' }, at, true),
@@ -339,6 +348,20 @@ export default async function plugin(bb: BbPluginApi) {
     hosts = perHost.map(p => p.host);
     accounts = perHost.flatMap(p => p.found);
     discoveredAt = Date.now();
+    void offerNeon().catch(error => bb.log.warn(`ступень Neon: ${error instanceof Error ? error.message : String(error)}`));
+  }
+
+  /**
+   * 0.5.0: ступень Neon — один раз на опорную машину, запуск агента из customAgents
+   * provider-acp (команда и аргументы, без env); при каждом обнаружении запуск обновляется.
+   * Пустые или восстановленные настройки не трогаются.
+   */
+  async function offerNeon(): Promise<void> {
+    const acp = await bb.sdk.plugins.getSettings({ pluginId: 'provider-acp' }).catch(() => null);
+    const { config, seeded, restored } = await loadConfig(false);
+    if (seeded || restored) return;
+    const next = offerNeonStep(config, neonLaunchFrom(acp));
+    if (next !== config) await save(next);
   }
 
   // BB 0.50.1: заменить каталог через handle нельзя, а повторная регистрация

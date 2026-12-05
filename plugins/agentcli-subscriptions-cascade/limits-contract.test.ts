@@ -12,6 +12,7 @@ import { defaultRegistry } from './adapters.ts';
 import { seedConfig } from './config.ts';
 import { policiesSchema, stepSchema } from './contract.ts';
 import { healthFromReading, type StepHealth } from './limits.ts';
+import { NEON_PROVIDER_ID } from './chain.ts';
 
 const SAMPLES_URL = new URL('./fixtures/limits-samples.json', import.meta.url);
 const S = JSON.parse(readFileSync(SAMPLES_URL, 'utf8')) as {
@@ -19,14 +20,18 @@ const S = JSON.parse(readFileSync(SAMPLES_URL, 'utf8')) as {
   usageLimits: Record<string, { response: unknown; expected: { state: string; status: string; windows: Record<string, number> } }>;
   vclaude: { rpc: unknown; expected: { state: string; usedPercent: number; remainingUnits: number } };
   vclaudeCabinetCache: { rpc: unknown; expected: { state: string; usedPercent: number; remainingUnits: number } };
+  antigravity: { rpc: unknown; expected: { state: string; status: string; windows: Record<string, number> } };
   [source: string]: unknown;
 };
+// 0.5.0: образец ступени Neon (Antigravity) лежит у её источника квоты — `antigravity`.
+const sampleOf = (provider: string) => provider === NEON_PROVIDER_ID ? S.antigravity : S.usageLimits[provider];
 const NOW = Date.parse(S.receivedAt);
 const policies = policiesSchema.parse({});
 
 const registry = defaultRegistry({
   usageLimits: async () => Object.fromEntries(Object.entries(S.usageLimits).map(([id, s]) => [id, s.response])),
   vclaudeUsage: async () => S.vclaude.rpc,
+  antigravityUsage: async () => S.antigravity.rpc,
   now: () => NOW,
 });
 
@@ -38,7 +43,7 @@ test('полнота: у каждого провайдера ступеней и
   const seeded = seedConfig([{ id: 'h1', name: 'Tru', platform: 'linux' }, { id: 'h2', name: 'Mac', platform: 'macos' }, { id: 'h3', name: 'UA', platform: 'linux' }]).steps.map(s => s.providerId);
   for (const provider of new Set([...adapters, ...seeded])) {
     assert.ok(adapters.includes(provider), `нет адаптера лимитов для ${provider}: добавьте его в defaultRegistry (adapters.ts)`);
-    assert.ok(S.usageLimits[provider], `добавьте образец ответа для ${provider} в fixtures/limits-samples.json (usageLimits.${provider})`);
+    assert.ok(sampleOf(provider), `добавьте образец ответа для ${provider} в fixtures/limits-samples.json (usageLimits.${provider})`);
   }
   for (const source of stepSchema.shape.quotaSource.unwrap().options) {
     if (source === 'provider') continue;
@@ -48,7 +53,7 @@ test('полнота: у каждого провайдера ступеней и
 
 test('каждый адаптер на образце даёт известную квоту (не unknown) с процентами окон', async () => {
   for (const adapter of registry.list()) {
-    const sample = S.usageLimits[adapter.id]!;
+    const sample = sampleOf(adapter.id)!;
     const st = stage(adapter.id);
     assert.ok(adapter.limits.supports(st).poll, `${adapter.id}: адаптер не опрашивает источник`);
     const reading = await adapter.limits.read(st, new AbortController().signal);

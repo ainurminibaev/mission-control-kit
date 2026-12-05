@@ -3,13 +3,14 @@
 // ступени ходит только туда; исчерпана — ждёт сброса или спрашивает владельца,
 // как «Только X». Профиль синтетический: в настройках не хранится, строится из
 // включённых ступеней и таблицы моделей при каждом выборе. Чистые функции.
+import { NEON_MODEL_NAME, NEON_PROVIDER_ID, TIER_NAME } from './chain.ts';
 import type { CascadeConfig, DiscoveredAccount, ModelRow, Profile, Step } from './contract.ts';
 import { effectiveModelId } from './models.ts';
 import { SUBTHREAD_CODEX_NAME, isSubthreadCodexId } from './subthreads.ts';
 
 export const PIN_PREFIX = 'pin:';
 
-const PROVIDER_SHORT: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', 'gemini-cli': 'Gemini' };
+const PROVIDER_SHORT: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', 'gemini-cli': 'Gemini', [NEON_PROVIDER_ID]: 'Antigravity' };
 const providerShort = (id: string) => PROVIDER_SHORT[id] ?? id;
 
 export const isPinId = (id: string | null | undefined): boolean => typeof id === 'string' && id.startsWith(PIN_PREFIX);
@@ -40,6 +41,8 @@ export function parsePin(config: Pick<CascadeConfig, 'steps'>, id: string): { st
 function accountSuffix(step: Step): string {
   const label = step.label.trim();
   if (!label || label.toLowerCase() === providerShort(step.providerId).toLowerCase() || label === step.providerId) return '';
+  // 0.5.0: ступень Antigravity с подписью «Neon» — модель и так видна («Tru · Antigravity · Neon»).
+  if (step.providerId === NEON_PROVIDER_ID && label === TIER_NAME.neon) return '';
   return ` (${label})`;
 }
 
@@ -51,7 +54,9 @@ export function stepTitle(config: Pick<CascadeConfig, 'machines'>, step: Step): 
 
 /** «Mac · Claude (vclaude) · Opus 5.5»; без модели — «Mac · Claude (vclaude)». */
 export function pinLabel(config: Pick<CascadeConfig, 'machines'>, step: Step, row: Pick<ModelRow, 'displayName'> | null): string {
-  return row ? `${stepTitle(config, step)} · ${row.displayName}` : stepTitle(config, step);
+  // 0.5.0: Gemini 4 Neon в закреплённой ступени — коротко «Neon» («Tru · Antigravity · Neon»).
+  const model = row && step.providerId === NEON_PROVIDER_ID && row.displayName === NEON_MODEL_NAME ? TIER_NAME.neon : row?.displayName;
+  return model ? `${stepTitle(config, step)} · ${model}` : stepTitle(config, step);
 }
 
 /**

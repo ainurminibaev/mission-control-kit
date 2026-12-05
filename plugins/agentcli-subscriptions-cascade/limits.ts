@@ -89,6 +89,37 @@ export function readingFromPackageUsage(raw: unknown, stage: Stage, receivedAt: 
   return { kind: 'sample', windows: [window], coverage: 'snapshot', bindingEpoch: stage.bindingEpoch, subjectRef: 'vclaude', receivedAt };
 }
 
+/**
+ * 0.5.0: окна Antigravity из RPC `thread-account-usage.antigravity` → Reading ступени Neon.
+ * Берутся окна группы Gemini (scope содержит gemini): неделя и 5 ч, проценты как на
+ * карточке. «Неизвестное» окно (нет источника) пропускается; окно из прошлого снимка
+ * `agy usage` идёт с его временем (`asOf`).
+ */
+export function readingFromAntigravity(raw: unknown, stage: Stage, receivedAt: Instant): Reading {
+  const account = rec(rec(raw).account);
+  const error = str(rec(raw).error);
+  const status = str(account.status);
+  if (!status) return { kind: 'unknown', reason: error ? 'source-error' : 'empty', checkedAt: receivedAt, ...(error ? { detail: error.slice(0, 160) } : {}) };
+  const fetchedAt = toInstant(account.fetchedAt);
+  const windows: WindowSample[] = (Array.isArray(account.windows) ? account.windows : []).flatMap(item => {
+    const w = rec(item);
+    const label = str(w.label);
+    const used = finite(w.usedPercent);
+    const scope = Array.isArray(w.scope) ? w.scope : [];
+    if (!label || used === null || w.unknown === true || !scope.includes('gemini')) return [];
+    const observedAt = toInstant(w.asOf) ?? fetchedAt;
+    return [{
+      meter: stage.provider, windowId: `${str(w.kind) ?? 'window'}:${label}`, period: periodOf(label, w.kind),
+      // Ступень Neon исполняет только модели Gemini (Claude через Google не берём) — окна группы
+      // Gemini действуют на всю ступень.
+      scope: { kind: 'account' }, usedPercent: Math.max(0, used), resetsAt: toInstant(w.resetsAt),
+      observedAt, receivedAt, timeBasis: observedAt === null ? 'unknown-cache' : 'source', origin: 'gateway-cabinet',
+    } satisfies WindowSample];
+  });
+  if (windows.length === 0) return { kind: 'unknown', reason: status === 'unavailable' ? 'source-error' : 'empty', checkedAt: receivedAt, ...(str(account.message) ? { detail: str(account.message)!.slice(0, 160) } : {}) };
+  return { kind: 'sample', windows, coverage: 'snapshot', bindingEpoch: stage.bindingEpoch, subjectRef: 'antigravity', receivedAt };
+}
+
 const windowKey = (w: WindowSample) => `${w.meter}|${w.windowId}`;
 /** Исчерпано: пакет — по единицам и сроку; окно — по проценту. */
 function exhaustedAt(w: WindowSample, threshold: number, now?: Instant): boolean {
