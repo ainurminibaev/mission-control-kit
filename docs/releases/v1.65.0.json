@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.65.0",
+  "title": "Память агентов в файлах проектов",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "agent-memory-rollout",
+      "title": "Добавить проверку авто-памяти Claude Code и Codex",
+      "component": "agent-memory-rollout",
+      "where": "server",
+      "kind": "local-plugin",
+      "plugin": "agent-memory-rollout",
+      "introduces": true,
+      "requiresPlugins": [
+        {
+          "id": "shared-guides",
+          "min": "0.6.0"
+        }
+      ],
+      "rerun": "Проверка версии и источника идемпотентна. Хосты проверяются в фоне, запись по умолчанию выключена.",
+      "rollback": "Выключить autoApply, затем при необходимости отключить плагин. Уже изменённые настройки можно вернуть из копий рядом с файлами CLI."
+    }
+  ]
+}
