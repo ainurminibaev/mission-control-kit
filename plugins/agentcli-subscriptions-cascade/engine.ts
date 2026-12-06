@@ -67,8 +67,8 @@ export interface PlanInput {
    */
   ceiling?: Tier | null;
   /**
-   * 0.5.0: машина, где работает мост треда. Ступень ACP исполняется только там
-   * (клиентские файлы и терминал ACP — локальные). Нет — машина дома треда.
+   * 0.5.0: машина, где работает мост треда. До 0.6.2 ступень ACP исполнялась только там;
+   * с 0.6.2 (реле ACP) движок её не использует, поле оставлено для вызывающих.
    */
   bridgeHostId?: string | null;
 }
@@ -287,15 +287,15 @@ export function attemptTier(config: CascadeConfig, a: Pick<Attempt, 'rowKey' | '
   return (row ? tierOfRow(row) : null) ?? tierOfProvider(a.providerId);
 }
 
-/** 0.5.0: потолок подтреда и «ACP только на машине моста» поверх плана любого профиля. */
+/** 0.5.0: потолок подтреда поверх плана любого профиля (0.6.2: «ACP только на машине моста» снято). */
 function limitPlan(out: Attempt[], config: CascadeConfig, input: PlanInput): Attempt[] {
   const ceiling = input.ceiling ?? null;
-  const bridgeHost = input.bridgeHostId ?? input.thread.homeHostId ?? null;
   return out.map(a => {
     if (a.skip !== null && a.skip !== 'no-model') return a;
     const tier = attemptTier(config, a);
     if (ceiling && tier && higher(tier, ceiling)) return { ...a, skip: 'above-ceiling' as const };
-    if (a.skip === null && a.providerId.startsWith('acp-') && bridgeHost !== null && a.hostId !== bridgeHost) return { ...a, skip: 'acp-local-only' as const };
+    // 0.6.2: ступень Neon на другой машине идёт через реле ACP — `acp-local-only` больше не ставится
+    // (значение осталось в типах для старых записей ленты).
     return a;
   });
 }

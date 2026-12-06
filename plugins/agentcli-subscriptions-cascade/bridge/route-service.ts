@@ -2037,7 +2037,9 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     if (providerId === 'acp') {
       const launch = config.steps.find(st => st.id === decision.stepId)?.launch;
       if (!launch) return none;
-      return { providerId, modelId: decision.modelId, stage: stageLabel(config, decision), acp: { launch: { ...launch, args: launch.args ?? [] } } };
+      // 0.6.2: ступень на другой машине — реле ACP (ограничение acp-local-only снято).
+      const local = !info?.hostId || decision.hostId === info.hostId;
+      return { providerId, modelId: decision.modelId, stage: stageLabel(config, decision), acp: { launch: { ...launch, args: launch.args ?? [] }, stepId: decision.stepId, hostId: decision.hostId, local, machine: machineLabel(config, decision.hostId) } };
     }
     return { providerId, modelId: decision.modelId, stage: stageLabel(config, decision) };
   }

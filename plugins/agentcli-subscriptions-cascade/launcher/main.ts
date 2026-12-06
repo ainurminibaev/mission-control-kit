@@ -20,6 +20,7 @@ import {
 } from '../bridge/route-contract.ts';
 import { parseBridgeAnswer, parseChoiceAnswer, resolveRoute, type BridgeAnswer, type ChoiceAnswer } from './confirm.ts';
 import { rewriteLine, runParkedCodex, startCodexRelay } from './codex-relay.ts';
+import { isAcpQuotaError, startAcpRelay } from './acp-relay.ts';
 import { claudeSessionInfo, claudeSessionPath, flagValue, forkSessionLines, hasConversation, probeArgs, remoteArgs, remoteEnv, replaceModel, resumeOrStart } from './cli-args.ts';
 import { spawn } from 'node:child_process';
 import { resolveRealExecutable, runLocal } from './local.ts';
@@ -354,10 +355,11 @@ async function runFallback(io: LauncherIo, provider: NativeProvider, args: strin
 }
 
 export async function runLauncher(io: LauncherIo): Promise<number> {
-  const provider: NativeProvider = io.env[LAUNCHER_ENV.provider] === 'codex' ? 'codex' : 'claude-code';
+  const provider: NativeProvider = io.env[LAUNCHER_ENV.provider] === 'codex' ? 'codex' : io.env[LAUNCHER_ENV.provider] === 'acp' ? 'acp' : 'claude-code';
   const args = io.argv;
   const threadId = io.env.BB_THREAD_ID ?? null;
   logLine(io, `start provider=${provider} thread=${threadId ?? '-'} cwd=${io.cwd} args=${JSON.stringify(args).slice(0, 600)}`);
+  if (provider === 'acp') return runAcp(io, args);
 
   // Служебные вызовы CLI (версия, вход) и запуск вне треда — штатно.
   const service = args.includes('--version') || args[0] === 'auth' || args[0] === 'login' || args[0] === 'logout';
@@ -719,8 +721,9 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
   logLine(io, `remote ${route.hostId} cwd=${route.cwd ?? io.cwd} put=${put ? put.length : 0}B`);
   const done = runRemote({
     api: httpTerminalApi(io.env.BB_SERVER_URL ?? '', io.fetch), hostId: route.hostId, cwd: route.cwd ?? io.cwd,
-    command: provider === 'codex' ? 'codex' : 'claude', args: filtered, env: { ...remoteEnv(io.env), ...route.env },
+    command: provider === 'codex' ? 'codex' : provider === 'acp' ? io.env[ACP_ENV.command] || 'agy' : 'claude', args: filtered, env: { ...remoteEnv(io.env), ...route.env },
     ...(provider === 'codex' ? { watchdogMs: 300_000, stageRewrite: 'codex' as const } : {}),
+    ...(provider === 'acp' ? { watchdogMs: 300_000 } : {}),
     inputReceipt: sink.receiptFor, onInputWritten,
     session: session?.sessionId ? { id: session.sessionId, put, get: !session.ephemeral } : null,
     stdin: sink.stream, stdout: { write: (d: Buffer) => out.push(d) }, stderr: io.stderr,
@@ -818,6 +821,78 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     },
   });
   return (await child.done).code;
+}
+
+/** 0.6.2: окружение запускателя в режиме acp (кладёт мост каскада в acpLaunchSpec.env). */
+export const ACP_ENV = { command: 'CASCADE_ACP_COMMAND', step: 'CASCADE_ACP_STEP', host: 'CASCADE_ACP_HOST', machine: 'CASCADE_ACP_MACHINE', thread: 'CASCADE_ACP_THREAD' } as const;
+
+/**
+ * 0.6.2: реле ACP — ступень Neon на другой машине (launcher/acp-relay.ts). Штатный ACP-мост
+ * запускает этот процесс вместо агента; агент (`agy acp …`) идёт на машине ступени через
+ * терминал BB. Ступень и машину выбрал мост каскада (peekProvider); здесь — подготовка папки
+ * ступени (syncTurn prepare), поток JSON-RPC и итог каждого хода (finishTurn: файлы домой,
+ * квота, связь) до ответа мосту. Подготовку следующих ходов делает маршрут хода (routeTurn).
+ */
+async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
+  const command = io.env[ACP_ENV.command];
+  const stepId = io.env[ACP_ENV.step];
+  const hostId = io.env[ACP_ENV.host];
+  const machine = io.env[ACP_ENV.machine] || hostId || 'машина ступени';
+  const refuse = (message: string, code = 75) => { logLine(io, `refuse: ${message}`); io.stderr.write(`${message}\n`); return code; };
+  if (!command || !stepId || !hostId) return refuse('Ход не запущен: Каскад подписок → Neon: мост не передал ступень для реле ACP. Повторите ход.');
+  // Тред и сервер кладёт в окружение мост каскада; нет — спросить мост (как запускатель Codex).
+  const known = io.env[ACP_ENV.thread] || io.env.BB_THREAD_ID || null;
+  const who: BridgeWho = known && io.env.BB_SERVER_URL ? { threadId: known } : await askBridgeThread(io);
+  const serverUrl = io.env.BB_SERVER_URL || who.serverUrl || null;
+  const threadId = known ?? ('threadId' in who ? who.threadId : null);
+  if (!threadId || !serverUrl) return refuse(`Ход не запущен: Каскад подписок → Neon: запускатель не узнал ${threadId ? 'адрес сервера BB' : 'тред'} — агент не запущен. Повторите ход.`);
+  // Тред — и агенту на ступени (bb внутри знает свой тред), и вызовам сервера.
+  io = { ...io, env: { ...io.env, BB_SERVER_URL: serverUrl, BB_THREAD_ID: threadId } };
+  let prepared: { ok: boolean; message: string; cwd: string | null; notes: RouteNote[] };
+  try {
+    prepared = await byTicket(io, 'syncTurn', { threadId, stepId, hostId, phase: 'prepare' }, syncTurnAsyncOutputSchema, 60_000);
+  } catch (error) {
+    return refuseServerDown(io, threadId, error);
+  }
+  await sendFeed(io, threadId, prepared.notes);
+  if (!prepared.ok || !prepared.cwd) return refuse(`Ход не запущен: Каскад подписок → Neon (${machine}): ${prepared.message || 'нет папки проекта на машине ступени'}`);
+  const stageCwd = prepared.cwd;
+  logLine(io, `acp relay ${stepId} cwd=${io.cwd} → ${hostId}:${stageCwd} command=${command}`);
+  const route: RunRoute = { action: 'run', stepId, hostId, providerId: 'acp', modelId: null, local: false, cwd: stageCwd, env: {}, stage: { machine }, notes: [] };
+  const relay = startAcpRelay({
+    toChild: line => child.write(line),
+    toBridge: line => { io.stdout.write(`${line}\n`); },
+    bridgeCwd: io.cwd,
+    stageCwd,
+    now: io.now,
+    log: line => logLine(io, line),
+    finish: async outcome => {
+      const limits: LimitObservation[] = outcome.error && isAcpQuotaError(outcome.error)
+        ? [{ status: 'rejected', resetsAt: null, windowType: 'gemini', raw: { message: outcome.error.slice(0, 300) } }] : [];
+      const out = await callServer<{ notes: RouteNote[] }>(io, 'finishTurn', {
+        threadId, projectId: null, stepId, hostId, exitCode: outcome.error ? 1 : 0, durationMs: outcome.durationMs, limits,
+        transportError: outcome.transportError, sessionOnStage: false, stageCwd,
+      }, 120_000);
+      await sendFeed(io, threadId, out.notes ?? []);
+    },
+  });
+  const child = stopWith(io, startStageChild(io, 'acp', route, args, line => relay.onChildLine(line)));
+  let rest = '';
+  io.stdin.on('data', (chunk: Buffer | string) => {
+    rest += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    const lines = rest.split('\n');
+    rest = lines.pop() ?? '';
+    for (const line of lines) relay.onBridgeLine(line);
+  });
+  io.stdin.on('end', () => { if (rest) relay.onBridgeLine(rest); rest = ''; child.end(); });
+  const done = await child.done;
+  if (relay.pendingTurns() > 0) {
+    const reason = `Ход прерван: Каскад подписок → Neon (${machine}): ${done.transportError ? `связь с машиной ступени: ${done.transportError}` : `агент на машине ступени завершился (код ${done.code})`}`;
+    logLine(io, reason);
+    relay.abort(reason.slice(0, 500));
+  }
+  await relay.drained();
+  return done.code;
 }
 
 /** Вход процесса запускателя (host.ts вызывает его при CASCADE_LAUNCHER_MAIN=1). */

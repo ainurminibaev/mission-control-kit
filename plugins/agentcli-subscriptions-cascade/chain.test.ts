@@ -179,11 +179,18 @@ test('любой Neon: две машины с Neon — перебор по по�
   assert.equal(pick(spent()), NT, 'обе свободны — первая по порядку');
   assert.equal(pick(spent(NT)), NU, 'Neon на Tru исчерпан — Neon на UA');
   assert.match(pick(spent(NT, NU)), /^codex@/u, 'обе исчерпаны — следующее звено, Codex');
-  // Ограничение «Neon только для тредов, чей мост на той же машине» (агент agy запускает мост треда).
+  // 0.6.2: ограничения «Neon только для тредов, чей мост на той же машине» больше нет —
+  // Neon другой машины идёт через реле ACP (launcher/acp-relay.ts), как Codex и Claude.
   assert.equal(pick(spent(), TRU), NT, 'тред на Tru — Neon на Tru');
-  assert.match(pick(spent(NT), TRU), /^codex@/u, 'тред на Tru: Neon на Tru исчерпан — Codex (Neon на UA для него недоступен)');
-  assert.equal(pick(spent(), UA), NU, 'тред на UA — Neon на UA');
-  assert.match(pick(spent(NU), UA), /^codex@/u, 'тред на UA: Neon на UA исчерпан — Codex');
+  assert.equal(pick(spent(NT), TRU), NU, 'тред на Tru: Neon на Tru исчерпан — Neon на UA через реле');
+  assert.match(pick(spent(NT, NU), TRU), /^codex@/u, 'тред на Tru: оба Neon исчерпаны — Codex');
+  assert.equal(pick(spent(NU), UA), NT, 'тред на UA: Neon на UA исчерпан — Neon на Tru через реле');
+  // Отказ машины (обрыв реле → finishTurn с transportError → ступень недоступна) — следующая ступень.
+  const down: StepHealth = { available: false, exhausted: false, unknown: true, resetsAt: null, reason: 'машина не на связи' };
+  const offline = (host: string): HealthLookup => id => (c.steps.find(s => s.id === id)?.hostId === host && id.includes(NEON_PROVIDER_ID) ? down : ok);
+  assert.equal(pick(offline(TRU), TRU), NU, 'тред на Tru: Neon на Tru недоступен — Neon на UA через реле');
+  assert.equal(pick(offline(UA), UA), NT, 'тред на UA: UA не на связи — Neon на Tru через реле');
+  assert.match(pick(id => (id.includes(NEON_PROVIDER_ID) ? down : ok), UA), /^codex@/u, 'обе машины Neon недоступны — Codex');
   // Каждая машина предлагается один раз; удалённая владельцем ступень не возвращается, новая машина — после прежних Neon.
   assert.equal(offerNeonStep(c, LAUNCH, [TRU, UA]), c, 'повтор — без изменений');
   const removed = { ...c, steps: c.steps.filter(s => s.id !== neon[1]!.id) };

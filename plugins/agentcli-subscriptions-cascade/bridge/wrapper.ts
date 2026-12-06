@@ -26,9 +26,10 @@ import { fileURLToPath } from 'node:url';
 import { resolveRoute, type BridgeAnswer, type ChoiceAnswer } from '../launcher/confirm.ts';
 import { neonModelId, neonVariant } from '../chain.ts';
 import { inputReceiptItem } from '../launcher/input-receipt.ts';
-import { LAUNCHER_ENV } from '../launcher/main.ts';
+import { ACP_ENV, LAUNCHER_ENV } from '../launcher/main.ts';
 import { historyHint } from './context-brief.ts';
 import { CodexOwners, installChildRecorder } from './codex-owner.ts';
+import { isAcpQuotaError } from '../launcher/acp-relay.ts';
 import type { AcpRoute, AnswerConfirmationOutput, ChoosePrompt, ConfirmPrompt, NativeSessions, ReplayTurnInput, RouteNote, RouteTurnOutput } from './route-contract.ts';
 import { catalogFrom, selectedOnlyFrom } from './static-catalog.ts';
 import { isContinuation, NO_CONTEXT_BLOCK } from './handoff.ts';
@@ -119,10 +120,8 @@ class AcpRefusal extends Error {
   }
 }
 
-/** 0.5.0: текст ошибки ACP-хода — исчерпание квоты Google (429 / RESOURCE_EXHAUSTED / quota). */
-export function isAcpQuotaError(text: string): boolean {
-  return /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit|limit (?:reached|exceeded)/iu.test(text);
-}
+/** 0.5.0: текст ошибки ACP-хода — исчерпание квоты Google; с 0.6.2 живёт в реле ACP (им пользуется и запускатель). */
+export { isAcpQuotaError };
 
 export function launcherScript(args: { nodePath: string; artifact: string; provider: NativeProviderId; self: string; feed: string | null; log: string; pluginId: string }): string {
   const env = [
@@ -175,7 +174,10 @@ function sessionTemplate(params: Json): Json {
  * 0.5.0, ACP (ступень Neon): запуск агента (`acpLaunchSpec`, без env) и модель Neon с вариантом
  * по effort треда (`reasoningLevel`: low/medium/high/xhigh, max → xhigh, по умолчанию high).
  */
-export function optionsFor(options: unknown, provider: NativeProviderId, modelId: string | null, acp: AcpRoute | null = null): Json {
+/** 0.6.2: запуск реле ACP вместо агента (Neon на другой машине): скрипт запускателя и его окружение. */
+export interface AcpRelaySpec { command: string; env: Record<string, string> }
+
+export function optionsFor(options: unknown, provider: NativeProviderId, modelId: string | null, acp: AcpRoute | null = null, relay: AcpRelaySpec | null = null): Json {
   const base = structuredClone(rec(options));
   const providerOptions = rec(base.providerOptions);
   base.providerOptions = { ...providerOptions, cascade: { ...rec(providerOptions.cascade), provider } };
@@ -185,8 +187,13 @@ export function optionsFor(options: unknown, provider: NativeProviderId, modelId
   }
   if (provider === 'acp') {
     if (acp) {
+      // 0.6.2: ступень на другой машине — вместо агента запускатель каскада в режиме acp (реле
+      // через терминал BB). Скрипт назван как команда агента: provider-acp выбирает диалект
+      // (agy → antigravity) по имени команды. Сам агент и ступень — в env запускателя.
+      const remote = acp.local === false && relay !== null && !!acp.stepId && !!acp.hostId;
       base.providerOptions = { ...rec(base.providerOptions), acpLaunchSpec: {
-        displayName: acp.launch.displayName || 'Antigravity', command: acp.launch.command, args: [...acp.launch.args], env: {},
+        displayName: acp.launch.displayName || 'Antigravity', command: remote ? relay!.command : acp.launch.command, args: [...acp.launch.args],
+        env: remote ? { ...relay!.env, [ACP_ENV.command]: acp.launch.command, [ACP_ENV.step]: acp.stepId!, [ACP_ENV.host]: acp.hostId!, ...(acp.machine ? { [ACP_ENV.machine]: acp.machine } : {}) } : {},
       } };
     }
     // Модель и effort — штатно: мост ставит их опциями сессии ACP (model, thought_level).
@@ -228,8 +235,14 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
   const deferredResume = new Set<string>();
   /** 0.5.0: запуск ACP-агента ступени Neon по треду (из peekProvider). */
   const acpRoutes = new Map<string, AcpRoute>();
+  /** 0.6.2: машина, где запущен агент открытой сессии ACP (сессия agy живёт на своей машине). */
+  const acpSessionHost = new Map<string, string>();
+  /** Запомнить машину сессии ACP, открытой с этим маршрутом (нет машины — маршрут до 0.6.2). */
+  const noteAcpSession = (threadId: string, route: AcpRoute | null) => {
+    if (route?.hostId) acpSessionHost.set(threadId, route.hostId); else acpSessionHost.delete(threadId);
+  };
   /** 0.5.0: идущий ход ACP — для finishTurn на границе хода (ступень, начало, ошибки квоты). */
-  const acpTurns = new Map<string, { stepId: string; hostId: string; at: number; quota: string | null }>();
+  const acpTurns = new Map<string, { stepId: string; hostId: string; at: number; quota: string | null; remote?: boolean }>();
   let initParams: unknown = null;
   let context: BridgeContext | null = null;
   let loadError: NativeLoadError | null = null;
@@ -566,6 +579,28 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     }
   }
 
+  /**
+   * 0.6.2: реле Neon — скрипт запускателя в режиме acp `<данные>/launcher/acp/<имя команды агента>`
+   * и его окружение: тред и адрес сервера BB (штатный ACP-мост их запускателю не передаёт, а
+   * опрос моста по pid — путь app-server Codex). Ступень своей машины — null (агент как раньше).
+   */
+  function acpRelayCommand(route: AcpRoute | null, threadId: string): AcpRelaySpec | null {
+    if (!route || route.local !== false) return null;
+    if (!context) throw new Error('Neon на другой машине: мост каскада ещё не запущен — реле ACP не создать. Повторите ход.');
+    const name = (route.launch.command.split(/[\\/]/u).pop() || 'agy').replace(/[^A-Za-z0-9._-]/gu, '_');
+    const dir = join(context.dataDir, 'launcher', 'acp');
+    const self = join(dir, name);
+    const script = launcherScript({
+      nodePath: options.nodePath ?? process.execPath, artifact: fileURLToPath(options.ownArtifactUrl), provider: 'acp', self, feed: feedPath,
+      log: join(context.dataDir, 'launcher', 'launcher.log'), pluginId: context.pluginId,
+    });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(self, script);
+    chmodSync(self, 0o755);
+    const serverUrl = serverEnv.BB_SERVER_URL;
+    return { command: self, env: { [ACP_ENV.thread]: threadId, ...(serverUrl ? { BB_SERVER_URL: serverUrl } : {}) } };
+  }
+
   async function ensureInner(provider: NativeProviderId, digest: string | null): Promise<Inner> {
     const current = inners.get(provider);
     if (current && (digest === null || current.loaded.digest === digest)) return current;
@@ -679,20 +714,24 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     const stepModel = (provider: NativeProviderId) => peek?.providerId === provider && (provider === 'codex' || provider === 'acp') ? peek.modelId : null;
     const acpRoute = acpRoutes.get(threadId) ?? null;
     const template = threadTemplate.get(threadId);
-    if (target === active || !state || !template) {
+    const sessionHost = acpSessionHost.get(threadId);
+    const acpMoved = target === 'acp' && active === 'acp' && peek?.providerId === 'acp' && !!acpRoute?.hostId && !!sessionHost && acpRoute.hostId !== sessionHost;
+    if (acpMoved) log(`acp ${threadId}: Neon ${sessionHost} → ${acpRoute!.hostId}, новая сессия со сводкой`);
+    if ((target === active && !acpMoved) || !state || !template) {
       if (target !== active) log(`switch ${threadId} ${active}→${target} skipped: ${!state ? 'нет сессии треда' : 'нет параметров сессии'}`);
       const next = { ...params };
       toNative(next, state);
       const modelId = stepModel(active);
-      if (active === 'codex' || active === 'acp') next.options = optionsFor(params.options, active, modelId, active === 'acp' ? acpRoute : null);
+      if (active === 'codex' || active === 'acp') next.options = optionsFor(params.options, active, modelId, active === 'acp' ? acpRoute : null, active === 'acp' ? acpRelayCommand(acpRoute, threadId) : null);
       if ((active === 'codex' || active === 'acp') && deferredResume.has(threadId) && state && template) {
         // Resume был отложен (ждали перехода на Claude), а ход остаётся на Codex/ACP: сначала сессия.
         const inner = await ensureInner(active, digests[active] ?? null);
         const session = state.sessions[active];
         if (session) {
           if (active === 'codex') noteCodexStart(threadId);
-          const resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: session.nativeId, options: optionsFor(template.options ?? params.options, active, modelId, active === 'acp' ? acpRoute : null) });
+          const resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: session.nativeId, options: optionsFor(template.options ?? params.options, active, modelId, active === 'acp' ? acpRoute : null, active === 'acp' ? acpRelayCommand(acpRoute, threadId) : null) });
           if (resumed.error) throw new Error(`${PROVIDER_LABEL[active]}: прежняя сессия не восстановилась — ${String(rec(resumed.error).message ?? 'ошибка')}`);
+          if (active === 'acp') noteAcpSession(threadId, acpRoute);
         }
         deferredResume.delete(threadId);
         threadInner.set(threadId, inner);
@@ -719,8 +758,9 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       return { text: !replay && isContinuation(currentText) ? NO_CONTEXT_BLOCK : `<cascade-handoff from="${from}" to="${to}">\nСводка предыдущей работы недоступна. Выполни просьбу пользователя ниже; окружение, ключи, другие треды не исследуй.\n</cascade-handoff>`, throughSeq: afterSeq };
     });
     if (target === 'acp' && !acpRoute) throw new Error('Neon: нет запуска ACP-агента (customAgents provider-acp) — ступень пропущена');
-    const sessionOptions = optionsFor(template.options ?? params.options, target, stepModel(target), target === 'acp' ? acpRoute : null);
-    const existing = state.sessions[target];
+    const sessionOptions = optionsFor(template.options ?? params.options, target, stepModel(target), target === 'acp' ? acpRoute : null, target === 'acp' ? acpRelayCommand(acpRoute, threadId) : null);
+    // 0.6.2: Neon сменил машину — сессия agy прежней машины здесь не продолжится: новая со сводкой.
+    const existing = acpMoved ? undefined : state.sessions[target];
     let handoff = await brief(existing?.coveredSeq ?? 0, existing ? 'delta' : 'snapshot');
     let nativeId: string | null = null;
     const notes: RouteNote[] = [];
@@ -758,6 +798,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     };
     remember(threadId, next);
     threadInner.set(threadId, inner);
+    if (target === 'acp') noteAcpSession(threadId, acpRoute);
     void server.call('nativeSessions', { threadId, sessions: next }).catch(error => log(`nativeSessions save ${threadId}: ${String(error)}`));
     if (notes.length) emitNotes(threadId, notes);
     log(`switch ${threadId} ${active}→${target} session=${nativeId} through=${handoff.throughSeq}${existing ? ' (resume)' : ''}`);
@@ -768,7 +809,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       params: {
         ...params,
         providerThreadId: nativeId,
-        options: optionsFor(params.options, target, stepModel(target), target === 'acp' ? acpRoute : null),
+        options: optionsFor(params.options, target, stepModel(target), target === 'acp' ? acpRoute : null, target === 'acp' ? acpRelayCommand(acpRoute, threadId) : null),
         input: withHandoff(input, handoff.text),
       },
     };
@@ -776,8 +817,9 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
 
   /**
    * 0.5.0: маршрут хода ACP (ступень Neon) — то, что для Claude и Codex делает запускатель:
-   * routeTurn (с карточками подтверждения), строки ленты; отказ — AcpRefusal. Ход идёт только
-   * на машине моста (ступень Neon локальна: acp-local-only), канала до машины нет.
+   * routeTurn (с карточками подтверждения), строки ленты; отказ — AcpRefusal. С 0.6.2 ступень
+   * может быть на другой машине: тогда агент работает через реле (launcher/acp-relay.ts), а итог
+   * хода и возврат файлов пишет запускатель-реле.
    */
   async function routeAcpTurn(threadId: string, params: Json, requestId: string | null, requestedModel: string | null): Promise<void> {
     const template = rec(threadTemplate.get(threadId));
@@ -801,8 +843,17 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       const held = awaitingTurn.get(threadId);
       if (held) held.push(...route.notes); else emitNotes(threadId, route.notes);
     }
-    acpTurns.set(threadId, { stepId: route.stepId, hostId: route.hostId, at: Date.now(), quota: null });
-    log(`acp route ${threadId} ${route.stepId} model=${route.modelId ?? '-'}`);
+    // 0.6.2: сессия agy живёт на своей машине. Ход выбрал Neon другой машины (лимит, отказ машины
+    // между peekProvider и routeTurn) — эта сессия его не выполнит: повтор, переход откроет новую
+    // сессию на нужной машине со сводкой треда.
+    const sessionHost = acpSessionHost.get(threadId);
+    if (sessionHost && route.hostId !== sessionHost) {
+      log(`acp route ${threadId}: ступень ${route.stepId}, сессия на ${sessionHost} — повтор с новой сессией`);
+      throw new AcpRefusal(`Neon: ход перешёл на ${route.stage?.machine ?? route.hostId}, сессия агента — на прежней машине. Ход повторится в новой сессии.`, true, 'overload');
+    }
+    // Удалённая ступень: итог хода и возврат файлов записывает запускатель-реле на машине моста.
+    acpTurns.set(threadId, { stepId: route.stepId, hostId: route.hostId, at: Date.now(), quota: null, remote: route.local === false });
+    log(`acp route ${threadId} ${route.stepId} model=${route.modelId ?? '-'}${route.local === false ? ' (реле)' : ''}`);
   }
 
   /** 0.5.0: граница хода ACP — итог хода серверу (лимит, если агент ответил ошибкой квоты). */
@@ -810,6 +861,8 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     const turn = acpTurns.get(threadId);
     if (!turn) return;
     acpTurns.delete(threadId);
+    // 0.6.2: ход через реле уже закрыт запускателем (finishTurn до ответа на session/prompt).
+    if (turn.remote) return;
     const limits = turn.quota ? [{ status: 'rejected' as const, resetsAt: null, windowType: 'gemini', raw: { message: turn.quota.slice(0, 300) } }] : [];
     void server.call('finishTurn', {
       threadId, stepId: turn.stepId, hostId: turn.hostId, exitCode: status === 'completed' ? 0 : 1, durationMs: Math.max(0, Date.now() - turn.at), limits,
@@ -915,7 +968,8 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
           }
           const route = acpRoutes.get(threadId) ?? null;
           if (!route) throw new Error('Neon: нет запуска ACP-агента (customAgents provider-acp)');
-          next.options = optionsFor(params.options, 'acp', peek?.providerId === 'acp' ? peek.modelId : null, route);
+          next.options = optionsFor(params.options, 'acp', peek?.providerId === 'acp' ? peek.modelId : null, route, acpRelayCommand(route, threadId));
+          noteAcpSession(threadId, route);
           deferredResume.delete(threadId);
         }
         const changed = JSON.stringify(next) !== JSON.stringify(params);

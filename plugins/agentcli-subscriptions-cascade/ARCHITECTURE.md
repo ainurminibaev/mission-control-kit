@@ -1686,10 +1686,8 @@ Opus 5.5 > Gemini 4 Neon > Codex (`chain.ts`).
   Запуск агента (`launch`: displayName, command, args — без env) — из `customAgents` provider-acp
   как есть (`neonLaunchFrom`), обновляется при обнаружении. Звено «Neon» перебирает ступени по
   порядку; исчерпаны все — следующее звено или ожидание.
-- **Ограничение `acp-local-only`**: ступень Neon берёт только тред, чей мост на машине ступени
-  (штатный ACP-мост запускает agy рядом с собой). Тред на Tru — Neon на Tru, тред на UA — Neon на
-  UA; исчерпан свой Neon — следующее звено (Codex). Снять ограничение — отдельная работа: реле
-  ACP на чужую машину (пути, синхронизация файлов на ход, долгоживущий агент через терминал BB).
+- **Ограничение `acp-local-only`** (0.5.0–0.6.1): ступень Neon брала только тред, чей мост на
+  машине ступени. Снято в 0.6.2 — реле ACP (раздел «0.6.2» ниже).
 - **Ход через ACP-мост** (`bridge/native.ts` `acp` → `provider-acp`; `bridge/wrapper.ts`):
   `peekProvider` отдаёт `providerId: "acp"` и запуск ступени; `optionsFor` кладёт
   `acpLaunchSpec` (env пустой), модель `gemini-4-neon` (`neonModelId`) и `reasoningLevel` по
@@ -1807,3 +1805,45 @@ Opus 5.5 > Gemini 4 Neon > Codex (`chain.ts`).
   Проверяются перевод `thread/start`/`turn/start`, кириллица на границе кадров и ввод без
   флага. Сквозной тест: запускатель без BB_THREAD_ID, тред от моста, app-server на ступени
   с BB_THREAD_ID и своим BB_SERVER_URL.
+
+## 0.6.2 — реле Neon: ступень Neon на другой машине, чем мост треда
+
+Neon (`agy acp`) работал только у тредов, чей мост на машине ступени (`acp-local-only`): тред
+на iTAB BI с профилем «… (Neon → Codex)» на деле получал Codex. Теперь Neon другой машины идёт
+так же, как Codex и Claude, — через терминал BB и стадию.
+
+- **Где встраивается.** `peekProvider` отдаёт в `acp` ступень, машину и `local`
+  (мост на машине ступени или нет) и подпись машины. `optionsFor` для `local: false` кладёт в
+  `acpLaunchSpec` вместо агента скрипт запускателя каскада в режиме acp —
+  `<данные плагина>/launcher/acp/<имя команды агента>` (`acpRelayCommand`; имя — как у команды,
+  `agy`: provider-acp выбирает диалект по имени команды). Агент, ступень, машина, тред и адрес
+  сервера — в `acpLaunchSpec.env` (`CASCADE_ACP_COMMAND/STEP/HOST/MACHINE/THREAD`,
+  `BB_SERVER_URL`): штатный ACP-мост запускателю треда не сообщает. Аргументы agy, effort,
+  режим full и `--dangerously-skip-permissions` — как у своей машины.
+- **Запускатель** (`launcher/main.ts` `runAcp`, `CASCADE_LAUNCHER_PROVIDER=acp`): `syncTurn
+  prepare` — папка стадии на машине ступени; `startStageChild` — агент на ступени через
+  терминал BB (`runRemote`, сердцебиение 5 мин, как у app-server Codex); личность треда — в
+  окружении агента. Ход за ходом через один долгоживущий процесс; подготовку следующих ходов
+  делает маршрут хода (`routeAcpTurn` → `routeTurn`, как раньше).
+- **Реле** (`launcher/acp-relay.ts`): JSON-RPC построчно. `initialize` уходит агенту с
+  `clientCapabilities.fs = {readTextFile: false, writeTextFile: false}`, `terminal: false` —
+  клиентские методы provider-acp исполнял бы на машине моста; agy без них читает, пишет и
+  запускает shell сам, на ступени (проверено на agy 1.5.25 на Tru). Пути: папка моста → папка
+  ступени во всём, что идёт агенту (cwd `session/new|load`, ссылки в `session/prompt`), и
+  обратно во всём, что идёт мосту (`tool_call` locations, diff, текст) — BB показывает пути
+  машины треда. Ответ на `session/prompt` придерживается до `finishTurn` (файлы домой, квота
+  gemini, `transportError`, `stageCwd`); сообщения после него идут следом в прежнем порядке.
+  Агент пропал или связь оборвалась посреди хода — мосту ответ-ошибка, `finishTurn` с
+  `transportError`: ступень уходит, следующий ход — ниже по цепочке.
+- **Мост** (`bridge/wrapper.ts`): ход через реле (`routeTurn` вернул `local: false`) мост не
+  закрывает вторым `finishTurn`. Сессия agy живёт на своей машине (`acpSessionHost`): Neon
+  сменил машину до хода (`peekProvider`) — новая сессия со сводкой треда (как переход между
+  провайдерами); маршрут хода выбрал другую машину уже после открытия — `AcpRefusal`
+  (`overload`, повтор), повтор откроет новую сессию.
+- **Движок**: пропуск `acp-local-only` больше не ставится (тип и подпись оставлены для старых
+  записей ленты).
+- Тесты: `launcher/acp-relay.test.ts` (перевод путей, ответ хода после итога, квота, обрыв,
+  `optionsFor`; сквозной ход через настоящий агент каскада и фальшивый терминал с agy на
+  «чужой» машине), `bridge/acp-remote.test.ts` (настоящий provider-acp запускает реле; смена
+  машины — отказ с повтором, затем новая сессия со сводкой), `chain.test.ts` (Neon другой
+  машины берётся; машина не на связи — Neon другой машины, оба — Codex).

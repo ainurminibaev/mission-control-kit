@@ -64,6 +64,16 @@ export const nativeProviderSchema = z.enum(['claude-code', 'codex', 'acp']);
 /** 0.5.0: запуск ACP-агента ступени (из ступени, без env и секретов). */
 export const acpRouteSchema = z.object({
   launch: z.object({ displayName: z.string().optional(), command: z.string().min(1), args: z.array(z.string()).default([]) }),
+  /**
+   * 0.6.2: ступень и её машина. `local: false` — ступень на другой машине, чем мост треда:
+   * агент идёт через реле каскада (запускатель в режиме acp, терминал BB). Нет полей — как в
+   * 0.5: агент запускается рядом с мостом.
+   */
+  stepId: z.string().optional(),
+  hostId: z.string().optional(),
+  local: z.boolean().optional(),
+  /** Подпись машины ступени — для строк ленты реле. */
+  machine: z.string().optional(),
 });
 export type AcpRoute = z.infer<typeof acpRouteSchema>;
 export type NativeProvider = z.infer<typeof nativeProviderSchema>;

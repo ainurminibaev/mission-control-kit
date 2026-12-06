@@ -190,7 +190,9 @@ function start() {
     if (next.join('\0') !== args.join('\0')) { args = next; emit('E ' + b64('cascade: сессия ' + id + ' есть на машине ступени — продолжение (--resume)\n')); }
   }
   childEnv = stageEnv(process.env, h.env || {});
-  child = spawn(h.command, rootSafeArgs(args), { cwd: h.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+  // 0.6.2: правило root — только для Claude; agy (ступень Neon) запускается с флагами customAgents как есть.
+  const finalArgs = path.basename(h.command) === 'claude' ? rootSafeArgs(args) : args;
+  child = spawn(h.command, finalArgs, { cwd: h.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
   child.on('error', e => fail('не удалось запустить ' + h.command + ': ' + e.message));
   child.stdout.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('O ' + (seq++) + ' ' + b64(d.subarray(i, i + CHUNK))); backpressure(); });
   child.stderr.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('E ' + b64(d.subarray(i, i + CHUNK))); backpressure(); });
