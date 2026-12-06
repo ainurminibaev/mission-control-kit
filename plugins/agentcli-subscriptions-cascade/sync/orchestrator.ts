@@ -568,7 +568,7 @@ export class SyncOrchestrator {
     if (machine.pathTranslation || machine.platform === 'windows') return skipped('перевод путей / Windows — реплики нет');
     const state = await this.load(thread.projectId);
     if (state.writer?.hostId === host) return skipped('на машине идёт ход — реплику держит W');
-    if (state.tail?.hostId === host) return skipped('тёплый хвост на машине — реплику держит W');
+    if (state.tail?.hostId === host) return this.refreshTail(ctx, machine, state.tail.root, timings, notices);
     const ssh = ctx.anchorSsh(host);
     if (!ssh) throw new Refused('not-configured', `${machine.label}: не задан SSH-доступ к ${ctx.anchor.label} для Mutagen`);
     const guard = await this.guardFolder(ctx, state, timings);
@@ -633,6 +633,31 @@ export class SyncOrchestrator {
     state.tail = null;
     await this.deps.store.set(ctx.projectId, state);
     return { cwd: tail.root, env: {} };
+  }
+
+  /**
+   * 0.6.7: реплика машины моста в тёплом хвосте. Раньше выравнивание пропускалось («реплику
+   * держит W»), но W могла стоять (пауза руками, перезапуск демона Mutagen): реплика оставалась
+   * старой, и ни строки в ленте. Теперь W проверяется: стоит — возобновляется со строкой в
+   * ленте, затем flush и проверка. Нет W или сбой — отказ с причиной (строка «Файлы на … не
+   * обновлены после хода»). Хвост и его срок не меняются.
+   */
+  private async refreshTail(ctx: SyncProjectContext, machine: SyncMachine, root: string, timings: SyncTiming[], notices: string[]) {
+    const host = machine.hostId;
+    const w = sessionName(ctx.projectId, host, 'w');
+    await this.timed(timings, 'align', host, async () => {
+      const session = (await this.sessions(host, ctx.projectId)).get(w);
+      if (!session) throw new Refused('error', `${machine.label}: тёплый хвост без сессии W — реплика не обновлена`);
+      if (session.paused) {
+        await this.mutagenOk(host, sessionArgs('resume', w), 60_000);
+        notices.push(`${machine.label}: сессия W тёплого хвоста стояла — возобновлена`);
+      }
+      await this.watching('align', host, ctx.projectId, w, { from: ctx.anchor.hostId, to: host }, () => this.mutagenOk(host, sessionArgs('flush', w), 180_000));
+      const health = await this.health(host, ctx.projectId, w);
+      pushWarnings(notices, `Выравнивание ${machine.label}`, health.warnings);
+      if (!health.ok) throw new Refused(health.conflicts.length ? 'conflict' : 'error', `Выравнивание ${machine.label} по ${ctx.anchor.label} не прошло: ${health.reasons.join('; ')}`, health.conflicts);
+    }, undefined, { from: ctx.anchor.hostId, to: host });
+    return { cwd: root, env: {} };
   }
 
   /** Закрыть тёплый хвост: правки исполнителя — на опору, W на паузу, снимок (как обычный конец хода). */
