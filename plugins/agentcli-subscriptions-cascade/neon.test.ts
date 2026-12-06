@@ -7,7 +7,7 @@ import { NEON_PROVIDER_ID } from './chain.ts';
 import { normalizeConfig } from './config.ts';
 import { ACCOUNTS, TRU, account, config } from './fixtures.ts';
 import { policiesSchema } from './contract.ts';
-import { healthFromReading, readingFromAntigravity } from './limits.ts';
+import { healthFromReading, mergeReading, readingFromAntigravity } from './limits.ts';
 import { neonLaunchFrom, neonOffer, offerNeonStep } from './neon.ts';
 import { pinnedEntries } from './pins.ts';
 import type { Stage } from './adapter.ts';
@@ -84,4 +84,21 @@ test('лимиты Neon: неделя Gemini исчерпана — ступен
   // Ошибка RPC / нет аккаунта — квота неизвестна (ступень onUnknown: try).
   const failed = readingFromAntigravity({ account: null, error: 'Машина недоступна' }, stage, NOW);
   assert.equal(failed.kind, 'unknown');
+});
+
+test('0.5.3: Google не пускает аккаунт машины по стране (TAU 0.4.1 blocked) — ступень недоступна, не «неизвестна» и не 0%', () => {
+  const refused = { account: { plan: null, status: 'unavailable', message: 'Недоступно: Google не пускает аккаунт в этой стране',
+    fetchedAt: S.receivedAt, windows: [], blocked: 'location' }, error: null };
+  const reading = readingFromAntigravity(refused, stage, NOW);
+  assert.deepEqual(reading, { kind: 'unknown', reason: 'region', checkedAt: NOW });
+  const health = healthFromReading(reading, null, { connected: true, now: NOW, policies });
+  assert.equal(health.available, false, 'машину не считаем рабочей: ступень не пробуется');
+  assert.equal(health.reason, 'Недоступно: Google не пускает аккаунт в этой стране');
+  // Старое исчерпание не заслоняет отказ по стране.
+  const spent = readingFromAntigravity({ account: { ...S.antigravity.rpc.account, windows: S.antigravity.rpc.account.windows.map(w => ({ ...w, usedPercent: 100 })) }, error: null }, stage, NOW);
+  assert.equal(mergeReading(spent, reading, NOW), reading);
+  // Старый TAU без поля blocked — как раньше: «неизвестна», ступень onUnknown: try.
+  const old = readingFromAntigravity({ account: { ...refused.account, blocked: undefined }, error: null }, stage, NOW);
+  assert.ok(old.kind === 'unknown' && old.reason === 'source-error');
+  assert.equal(healthFromReading(old, null, { connected: true, now: NOW, policies }).available, true);
 });

@@ -99,6 +99,8 @@ export function readingFromAntigravity(raw: unknown, stage: Stage, receivedAt: I
   const account = rec(rec(raw).account);
   const error = str(rec(raw).error);
   const status = str(account.status);
+  // 0.5.3: Google не пускает аккаунт машины по стране (thread-account-usage 0.4.1, `blocked`) — машина не рабочая.
+  if (account.blocked === 'location') return { kind: 'unknown', reason: 'region', checkedAt: receivedAt };
   if (!status) return { kind: 'unknown', reason: error ? 'source-error' : 'empty', checkedAt: receivedAt, ...(error ? { detail: error.slice(0, 160) } : {}) };
   const fetchedAt = toInstant(account.fetchedAt);
   const windows: WindowSample[] = (Array.isArray(account.windows) ? account.windows : []).flatMap(item => {
@@ -136,6 +138,8 @@ export function mergeReading(prev: Reading | undefined, next: Reading, now: Inst
   if (!prev || prev.kind !== 'sample') return next;
   if (next.kind === 'sample' && next.bindingEpoch !== prev.bindingEpoch) return next;
   const held = prev.windows.filter(w => exhaustedAt(w, threshold) && (w.resetsAt === null || w.resetsAt > now));
+  // 0.5.3: отказ по стране важнее старых окон — ступень недоступна, а не «исчерпана до сброса».
+  if (next.kind === 'unknown' && next.reason === 'region') return next;
   if (next.kind === 'unknown') {
     // Отказ источника не обнуляет подтверждённое исчерпание.
     return held.length > 0 ? { ...prev, windows: held, coverage: 'partial' } : next;
@@ -189,11 +193,13 @@ export function healthFromReading(reading: Reading | undefined, modelId: string 
   const { now } = args;
   if (!args.connected) return { available: false, exhausted: false, unknown: true, resetsAt: null, reason: 'машина не на связи' };
   if (!reading) return { available: true, exhausted: false, unknown: true, resetsAt: null, reason: 'лимиты неизвестны' };
+  if (reading.kind === 'unknown' && reading.reason === 'region')
+    return { available: false, exhausted: false, unknown: true, resetsAt: null, reason: 'Недоступно: Google не пускает аккаунт в этой стране' };
   if (reading.kind === 'unknown') {
     const why: Record<typeof reading.reason, string> = {
       unsupported: 'источник лимитов не поддерживается (шлюз?)', auth: 'нет входа или нет доступа к квоте', identity: 'аккаунт не подтверждён',
       offline: 'машина не на связи', throttled: 'источник ограничил запросы', timeout: 'чтение не уложилось в срок',
-      malformed: 'непонятный ответ', empty: 'окон нет', stale: 'данные устарели', 'source-error': 'источник квоты ответил ошибкой',
+      malformed: 'непонятный ответ', empty: 'окон нет', stale: 'данные устарели', 'source-error': 'источник квоты ответил ошибкой', region: 'Google не пускает аккаунт в этой стране',
     };
     return { available: reading.reason !== 'offline', exhausted: false, unknown: true, resetsAt: reading.retryAt ?? null, reason: `квота неизвестна: ${why[reading.reason]}${reading.detail ? ` (${reading.detail})` : ''}` };
   }
