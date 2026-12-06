@@ -759,6 +759,19 @@ Claude/GPT). Запуск не прошёл — прежний путь чере
 шаги `docs/releases/next/thread-account-usage-0-4-0` и `cascade-0-5-neon`;
 откат — версии 0.3.6 и 0.4.25.
 
+Thread Account Usage 0.4.1 и Каскад подписок 0.5.3 (6 декабря 2026). Изменения на карточке:
+- Аккаунт Antigravity подписан «Gemini · <логин>»; полная почта не выводится.
+- Если Google отказывает аккаунту по стране («not eligible / not available in your location»), машина показана как «Недоступно: Google не пускает аккаунт в этой стране», а не 0 %. stderr `agy usage` проверяется только в памяти и никуда не пишется.
+- Аккаунты выключенного в BB провайдера (Gemini AntiG) скрыты.
+
+Каскад читает `blocked: "location"` из RPC `antigravity` и считает ступень такой машины недоступной. Старый TAU без поля даёт прежнее «квота неизвестна».
+
+На чём основано:
+- `bb.sdk.providers.catalog()`: поля `enabled` и `pluginEnabled`;
+- текст отказа agy 1.5.25.
+
+Тесты: `antigravity-card.test.ts`, `antigravity.test.ts`, `neon.test.ts`. Обе версии ставятся штатным обновлением плагина (дорожка A). Откат — 0.4.0 и 0.5.2.
+
 ## Доверие к проекту Codex
 
 [Codex Project Trust](https://github.com/ainurminibaev/bb-codex-project-trust)

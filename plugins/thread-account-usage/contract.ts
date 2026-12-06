@@ -32,6 +32,8 @@ export const accountSchema = z.object({
   meter: z.object({ total: z.number(), left: z.number(), tokensPerUnit: z.number().nullable() }).nullable().optional(),
   volume: volumeSchema.nullable().optional(),
   tokens: z.object({ gemini: z.object({ input: z.number(), cacheRead: z.number(), cacheWrite: z.number(), output: z.number(), generations: z.number() }), 'claude-gpt': z.object({ input: z.number(), cacheRead: z.number(), cacheWrite: z.number(), output: z.number(), generations: z.number() }) }).nullable().optional(),
+  // 0.4.1 (Antigravity): Google refuses the account in this machine's country — no windows, not 0%.
+  blocked: z.enum(['location']).nullable().optional(),
 });
 export const snapshotSchema = z.object({
   threadId: z.string(), providerId: z.string(), model: z.string().nullable(),
@@ -54,7 +56,9 @@ export const rpcContract = defineRpcContract({
   // 0.4.0: окна Antigravity машины для каскада подписок (ступень Neon) — те же, что на карточке.
   antigravity: { input: z.object({ hostId: z.string().min(1), refresh: z.boolean().default(false) }), output: z.object({
     account: z.object({ plan: z.string().nullable(), status: z.enum(['ok', 'stale', 'unavailable']), message: z.string().nullable(),
-      fetchedAt: z.string().nullable(), windows: z.array(windowSchema) }).nullable(),
+      fetchedAt: z.string().nullable(), windows: z.array(windowSchema),
+      // 0.4.1: Google refuses the account in this machine's country — the cascade does not count the machine as working.
+      blocked: z.enum(['location']).nullable().optional() }).nullable(),
     error: z.string().nullable(),
   }) },
   history: { input: z.object({ days: z.number().int().min(1).max(30).default(7) }), output: z.object({

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { rpcContract, type Account, type QuotaWindow, type Snapshot } from './contract';
-import { appliesToModel, carryModelWindows, claudeProfilePlan, dedupeAccounts, codexAppServerWindows, usageWindows, vclaudeUsedPercent, riskyOverride, vclaudeNote, vclaudeRouted, vclaudeThreadSnapshot } from './logic';
+import { antigravityLabel, appliesToModel, carryModelWindows, withoutDisabledProviders, claudeProfilePlan, dedupeAccounts, codexAppServerWindows, usageWindows, vclaudeUsedPercent, riskyOverride, vclaudeNote, vclaudeRouted, vclaudeThreadSnapshot } from './logic';
 import { hostContract } from './host-contract';
 import { createVClaudeReader, origin as vclaudeOrigin } from './vclaude';
 import { createComparisonReader } from './vclaude-comparison';
@@ -20,7 +20,8 @@ const antigravityProviders = [
   { id: 'acp-gemini-antig', name: 'Gemini Antig', field: 'antig' },
 ] as const;
 // Shown under the name the owner gave the provider in BB (customAgents displayName).
-let providerNames: { at: number; names: Map<string, string> } | null = null;
+// 0.4.1: also which providers the owner turned off (their accounts are hidden).
+let providerNames: { at: number; names: Map<string, string>; disabled: Set<string> | null } | null = null;
 const supported = (providerId: string) => providers.some(p => p.id === providerId) || antigravityProviders.some(p => p.id === providerId);
 const record = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const string = (v: unknown): string | null => typeof v === 'string' && v.length > 0 ? v : null;
@@ -108,12 +109,18 @@ export default function plugin(bb: BbPluginApi) {
   const modelWindows = new Map<string, QuotaWindow[]>();
   const modelWindowsLoaded = bb.storage.kv.get<[string, QuotaWindow[]][]>('modelWindows')
     .then(saved => { for (const [key, value] of saved ?? []) if (!modelWindows.has(key)) modelWindows.set(key, value); }).catch(() => undefined);
-  async function displayName(id: string, fallback: string): Promise<string> {
+  async function providerState() {
     if (!providerNames || Date.now() - providerNames.at > 300_000) {
-      const list = await bb.sdk.providers.list().catch(() => null);
-      if (list) providerNames = { at: Date.now(), names: new Map(list.map(p => [p.id, p.displayName])) };
+      // The catalog lists disabled providers too, with `enabled`; without it — names only, nothing hidden.
+      const catalog = await bb.sdk.providers.catalog().catch(() => null);
+      const list = catalog ?? await bb.sdk.providers.list().catch(() => null);
+      if (list) providerNames = { at: Date.now(), names: new Map(list.map(p => [p.id, p.displayName])),
+        disabled: catalog ? new Set(catalog.filter(p => p.enabled === false || record(p).pluginEnabled === false).map(p => p.id)) : null };
     }
-    return providerNames?.names.get(id) ?? fallback;
+    return providerNames;
+  }
+  async function displayName(id: string, fallback: string): Promise<string> {
+    return (await providerState())?.names.get(id) ?? fallback;
   }
   async function readHost(hostId: string, hostName: string, refresh: boolean): Promise<Account[]> {
     const saved = cache.get(hostId);
@@ -134,7 +141,7 @@ export default function plugin(bb: BbPluginApi) {
         ]);
         if (route) { claudeRoutes.set(hostId, { name: hostName, baseHost: route.baseHost, keyId: route.keyId ?? null }); routeAt.set(hostId, Date.now()); }
         const at = new Date().toISOString();
-        const accounts = providers.map(provider => {
+        const accounts: Account[] = providers.map(provider => {
           const usage = record(raw[provider.id]);
           const old = saved?.accounts.find(a => a.providerId === provider.id);
           let parsed = usageWindows(usage);
@@ -163,9 +170,12 @@ export default function plugin(bb: BbPluginApi) {
         for (const provider of antigravityProviders) {
           const value = antigravity?.[provider.field];
           const old = saved?.accounts.find(a => a.providerId === provider.id);
-          if (!value) { if (!antigravity && old) accounts.push({ ...old, status: 'stale', message: 'Машина не ответила о лимитах Antigravity' }); continue; }
-          accounts.push({ key: `${provider.id}:${hostId}`, providerId: provider.id, providerName: await displayName(provider.id, provider.name),
-            hostIds: [hostId], hostNames: [hostName], resetCount: null, ...value } satisfies Account);
+          if (!value) { if (!antigravity && old) accounts.push({ ...old, blocked: null, status: 'stale', message: 'Машина не ответила о лимитах Antigravity' }); continue; }
+          const providerName = await displayName(provider.id, provider.name);
+          // 0.4.1: signed «Gemini · <логин>»; the email stays only as the account's identity (dedupe, meter).
+          accounts.push({ key: `${provider.id}:${hostId}`, providerId: provider.id, providerName,
+            hostIds: [hostId], hostNames: [hostName], resetCount: null, ...value,
+            label: antigravityLabel(provider.id, providerName, value.email) } satisfies Account);
         }
         cache.set(hostId, { at: Date.now(), accounts });
         return accounts;
@@ -248,7 +258,7 @@ export default function plugin(bb: BbPluginApi) {
    */
   async function exhaustedState(threadId: string, account: Account | null, model: string | null): Promise<Snapshot['exhausted']> {
     if (!account) return null;
-    const who = `${account.providerName} · ${account.email?.split('@')[0] ?? 'аккаунт'}`;
+    const who = account.label ?? `${account.providerName} · ${account.email?.split('@')[0] ?? 'аккаунт'}`;
     const google = await displayName('acp-antigravity-acp', 'Google Antigravity');
     const spent = account.windows.find(w => w.usedPercent >= 100 && appliesToModel(w, model));
     const items = await bb.sdk.threads.events.list({ threadId, types: ['item/completed'], order: 'desc', limit: '30' }).catch(() => []);
@@ -276,7 +286,8 @@ export default function plugin(bb: BbPluginApi) {
     }))).flat();
     await extra;
     const vclaude = await vclaudeAccounts(false, hosts);
-    return [...dedupeAccounts(accounts.filter(a => a.email !== null || a.windows.length > 0)), ...vclaude];
+    const disabled = (await providerState())?.disabled ?? null;
+    return [...dedupeAccounts(withoutDisabledProviders(accounts, disabled).filter(a => a.email !== null || a.windows.length > 0)), ...vclaude];
   }
   const codexVolumes = new Map<string, Awaited<ReturnType<typeof hostClient.call<'codexVolume'>>>>();
   let lastComparison: Awaited<ReturnType<typeof readComparison>> | null = null;
@@ -306,7 +317,7 @@ export default function plugin(bb: BbPluginApi) {
     const now = Date.now();
     const accounts = await allAccounts(false);
     const rows: Sample[] = accounts.filter(a => a.status === 'ok').flatMap(a => a.windows.map(w =>
-      [now, a.key, a.providerId === 'vclaude' ? a.label ?? a.email ?? 'VClaude' : `${a.providerName} · ${a.email?.split('@')[0] ?? a.key}`, w.label, Math.round(w.usedPercent * 10) / 10] as Sample));
+      [now, a.key, a.providerId === 'vclaude' ? a.label ?? a.email ?? 'VClaude' : a.label ?? `${a.providerName} · ${a.email?.split('@')[0] ?? a.key}`, w.label, Math.round(w.usedPercent * 10) / 10] as Sample));
     await meterTokens(now, accounts);
     const key = `history:${day(now)}`;
     const known = (await bb.storage.kv.get<Sample[]>(key)) ?? [];
@@ -348,7 +359,7 @@ export default function plugin(bb: BbPluginApi) {
     const inputs = await volumeInputs(accounts);
     const summary = accounts.map(a => {
       const v = volumeFor(a, inputs);
-      return `- ${a.providerName} ${a.email ?? ''} (${a.hostNames.join(', ') || '—'}), ${a.plan ?? 'тариф неизвестен'}: `
+      return `- ${a.label ?? `${a.providerName} ${a.email ?? ''}`} (${a.hostNames.join(', ') || '—'}), ${a.plan ?? 'тариф неизвестен'}: `
         + a.windows.map(w => `${w.label} ${Math.round(w.usedPercent)}%${w.endsAt ? ` до ${w.endsAt.slice(0, 10)}` : w.resetsAt ? ` сброс ${w.resetsAt.slice(0, 16)}Z` : ''}`).join('; ')
         + (a.note ? ` (${a.note})` : '') + (v?.tokens ? `; объём ≈ ${short(v.tokens)} ${v.tokensLabel ?? ''} [${v.confidence}: ${v.source}]` : '');
     }).join('\n');
@@ -382,7 +393,7 @@ export default function plugin(bb: BbPluginApi) {
     antigravity: async ({ hostId, refresh }) => {
       try {
         const { google } = await hostClient.call('antigravity', { refresh }, { hostId, signal: AbortSignal.timeout(40_000) });
-        return { account: google && { plan: google.plan, status: google.status, message: google.message, fetchedAt: google.fetchedAt, windows: google.windows }, error: null };
+        return { account: google && { plan: google.plan, status: google.status, message: google.message, fetchedAt: google.fetchedAt, windows: google.windows, blocked: google.blocked ?? null }, error: null };
       } catch (error) {
         return { account: null, error: error instanceof Error ? error.message : 'Машина недоступна' };
       }

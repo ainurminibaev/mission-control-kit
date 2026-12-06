@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, stat, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAgyUsageSource, createAntigravityReader, fillFromSnapshot, googlePlan, parseAgyUsage, parseAntigBalance, parseGoogleQuota, runAgyUsage, settle } from './antigravity.ts';
+import { LOCATION_MESSAGE, LocationRefusal, createAgyUsageSource, createAntigravityReader, fillFromSnapshot, googlePlan, isLocationRefusal, parseAgyUsage, parseAntigBalance, parseGoogleQuota, runAgyUsage, settle } from './antigravity.ts';
 import { accountExhausted, appliesToModel } from './logic.ts';
 import type { Account } from './contract.ts';
 
@@ -247,4 +247,80 @@ test('fillFromSnapshot: missing windows from the snapshot with its time; no Gemi
   const filled = fillFromSnapshot(api, snap, Date.parse('2026-11-28T12:00:00Z'));
   assert.equal(filled.filter(w => w.label === 'Gemini · 5 ч').length, 1, 'API window wins');
   assert.equal(filled.find(w => w.label === 'Gemini · неделя')?.asOf, '2026-11-28T11:00:00.000Z');
+});
+
+// ---- 0.4.1: Google refuses the account in this country — «Недоступно», never 0%
+
+// The shape agy 1.5.25 prints on the UA machine (rc 1, empty stdout); the address here is a placeholder.
+const REFUSAL = 'Error: account someone@example.com is not eligible for Antigravity: Antigravity is not available in your location.';
+
+test('location refusal: recognised in agy text and Google bodies; other failures are not', () => {
+  assert.ok(isLocationRefusal(REFUSAL));
+  assert.ok(isLocationRefusal('{"error":{"code":403,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}'));
+  assert.ok(isLocationRefusal('{"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_LOCATION"}]}'));
+  for (const other of ['Error: not signed in', 'RESOURCE_EXHAUSTED: quota exceeded', 'agy usage: код 1', 'location header missing'])
+    assert.equal(isLocationRefusal(other), false, other);
+});
+
+test('agy usage runner: a refusal by country in stderr → LocationRefusal with the fixed text, stderr itself never passed on', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agy-loc-'));
+  const script = async (name: string, body: string) => {
+    const path = join(dir, name);
+    await writeFile(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return path;
+  };
+  const error = await runAgyUsage(await script('ua', `echo '${REFUSAL}' >&2; exit 1`)).then(() => null, e => e as Error);
+  assert.ok(error instanceof LocationRefusal);
+  assert.equal(error.message, LOCATION_MESSAGE);
+  assert.ok(!JSON.stringify({ ...error, message: error.message, stack: error.stack }).includes('example.com'), 'no email in the error');
+  await assert.rejects(runAgyUsage(await script('stdout', `echo '${REFUSAL}'; exit 1`)), LocationRefusal);
+  await assert.rejects(runAgyUsage(await script('other', `echo 'someone@example.com: not signed in' >&2; exit 1`)), /код 1/);
+});
+
+test('agy usage source: a refusal drops the old snapshot and marks blocked; a later success clears it', async () => {
+  let t = 0, refuse = false;
+  const source = createAgyUsageSource({ now: () => t, run: async () => { if (refuse) throw new LocationRefusal(); return samples.antigravity.agyUsage; } });
+  assert.equal((await source()).ok, true);
+  t = 10 * 60_000; refuse = true;
+  assert.deepEqual(await source(), { ok: false, snapshot: null, blocked: 'location' });
+  t = 20 * 60_000; refuse = false;
+  const back = await source();
+  assert.equal(back.ok, true);
+  assert.equal(back.blocked, undefined);
+});
+
+test('reader: `agy usage` refused by country — «Недоступно», no windows (not 0%), Google API not called', async () => {
+  const home = await fakeHome();
+  const urls: string[] = [];
+  const send = (async (url: string) => { urls.push(url); return new Response('{}'); }) as typeof fetch;
+  const read = createAntigravityReader({ home, send, now: () => Date.parse('2026-12-06T10:00:00Z'),
+    agyUsage: async () => ({ ok: false, snapshot: null, blocked: 'location' }) });
+  const google = (await read()).google!;
+  assert.equal(google.status, 'unavailable');
+  assert.equal(google.blocked, 'location');
+  assert.equal(google.message, 'Недоступно: Google не пускает аккаунт в этой стране');
+  assert.deepEqual(google.windows, []);
+  assert.ok(!urls.some(u => u.includes('googleapis')));
+});
+
+test('reader: Google API refuses by country (agy usage failed otherwise) — the same «Недоступно», not the old windows', async () => {
+  const home = await fakeHome();
+  let refuse = false;
+  const send = (async (url: string) => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    if (refuse && url.includes('googleapis')) return new Response(JSON.stringify({ error: { code: 403, message: 'The caller is not eligible: Antigravity is not available in your location.' } }), { status: 403 });
+    if (url.endsWith('retrieveUserQuotaSummary')) return json(summary);
+    if (url.endsWith('fetchAvailableModels')) return json(models);
+    if (url.endsWith('loadCodeAssist')) return json({ paidTier: { name: 'Google AI Pro' } });
+    return new Response('no', { status: 404 });
+  }) as typeof fetch;
+  let t = Date.parse('2026-12-06T10:00:00Z');
+  const read = createAntigravityReader({ home, send, now: () => t, agyUsage: async () => ({ ok: false, snapshot: null }) });
+  assert.equal((await read()).google?.status, 'ok');
+  refuse = true; t += 4 * 60_000;
+  const google = (await read(true)).google!;
+  assert.equal(google.blocked, 'location');
+  assert.equal(google.status, 'unavailable');
+  assert.equal(google.message, LOCATION_MESSAGE);
+  assert.deepEqual(google.windows, [], 'the earlier windows are not shown as current');
 });

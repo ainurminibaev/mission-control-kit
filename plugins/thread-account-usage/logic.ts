@@ -88,7 +88,8 @@ export function accountExhausted(account: Account): boolean {
 export function dedupeAccounts(accounts: Account[]): Account[] {
   const result = new Map<string, Account>();
   for (const account of accounts) {
-    const key = account.email ? `${account.providerId}:${account.email.toLowerCase()}` : account.key;
+    // 0.4.1: an account Google refuses on one machine stays its own row («Недоступно»), not hidden behind a working one.
+    const key = account.email ? `${account.providerId}:${account.email.toLowerCase()}${account.blocked ? `:${account.blocked}` : ''}` : account.key;
     const previous = result.get(key);
     if (!previous) { result.set(key, { ...account, key }); continue; }
     const hosts = [...new Set([...previous.hostIds, ...account.hostIds])];
@@ -278,6 +279,29 @@ export function unavailableVClaude(hostId: string | null, hostName: string | nul
     hostIds: hostId ? [hostId] : [], hostNames: hostName ? [hostName] : [],
     email: null, plan: null, status: 'unavailable', message: 'Данные кабинета VClaude недоступны',
     fetchedAt: null, windows: [], resetCount: null };
+}
+/**
+ * 0.4.1: Antigravity rows are signed by the login only — «Gemini · <логин>» for Google
+ * Antigravity, «<провайдер> · <логин>» for Antig; the full email is never shown.
+ */
+export function antigravityLabel(providerId: string, providerName: string, email: string | null | undefined): string {
+  const login = email?.split('@')[0]?.trim() || null;
+  const name = providerId === 'acp-antigravity-acp' ? 'Gemini' : providerName;
+  return login ? `${name} · ${login}` : name;
+}
+/** Full name of an account for tooltips and headings: VClaude label, own label (Antigravity), else the email. */
+export const accountTitle = (account: Pick<Account, 'providerId' | 'email'> & Partial<Pick<Account, 'label'>>) =>
+  account.providerId === 'vclaude' ? vclaudeLabel(account) : account.label?.trim() || account.email || null;
+/** Short name in rows and the thread header: own label, else the login (with the provider when `tagged`). */
+export const accountShort = (account: Pick<Account, 'providerId' | 'providerName' | 'email'> & Partial<Pick<Account, 'label'>>, tagged = false) =>
+  account.providerId === 'vclaude' ? vclaudeLabel(account) : account.label?.trim()
+    || `${tagged ? `${account.providerName} · ` : ''}${account.email?.split('@')[0] ?? 'Аккаунт неизвестен'}`;
+/**
+ * 0.4.1: accounts of providers the owner turned off in BB (Gemini AntiG) are not shown
+ * while the provider stays off. Unknown state (no catalog) — shown as before.
+ */
+export function withoutDisabledProviders<T extends Pick<Account, 'providerId'>>(accounts: T[], disabled: ReadonlySet<string> | null): T[] {
+  return disabled?.size ? accounts.filter(a => !disabled.has(a.providerId)) : accounts;
 }
 /** Подпись строки VClaude: ручная метка, почта кабинета, иначе «VClaude». */
 export const vclaudeLabel = (account: Partial<Pick<Account, 'label' | 'email'>> | null | undefined) =>

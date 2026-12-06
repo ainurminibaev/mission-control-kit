@@ -82,8 +82,16 @@ Codex при 403 (0.3.5): если `system.usageLimits` отвечает для 
 
 ## Antigravity: `agy usage --json` (0.4.0)
 
-Лимиты аккаунта Google Antigravity (`acp-antigravity-acp`) читает хост машины. Источник всех окон — `agy usage --json` (решение владельца от 05.12.2026): плагин запускает только эту команду, не чаще раза в 10 минут, без параллельных запусков, с таймаутом 30 с и без изменения окружения. Читается только stdout как JSON (`command.data.groups[].buckets[]`: `id`, `window`, `remaining_fraction`, `reset_time`); stderr не читается и не пишется в журнал. Код: `antigravity.ts` (`runAgyUsage`, `createAgyUsageSource`, `parseAgyUsage`).
+Лимиты аккаунта Google Antigravity (`acp-antigravity-acp`) читает хост машины. Источник всех окон — `agy usage --json` (решение владельца от 05.12.2026): плагин запускает только эту команду, не чаще раза в 10 минут, без параллельных запусков, с таймаутом 30 с и без изменения окружения. Окна берутся только из stdout как JSON (`command.data.groups[].buckets[]`: `id`, `window`, `remaining_fraction`, `reset_time`). stderr (в нём бывает почта) с 0.4.1 держится только в памяти, до 8 КБ, и проверяется лишь на отказ Google по стране; в журнал, хранилище и ответы не попадает. Код: `antigravity.ts` (`runAgyUsage`, `createAgyUsageSource`, `parseAgyUsage`).
 
 Запуск не прошёл (ошибка, таймаут, не JSON) — запасной путь: `retrieveUserQuotaSummary` и `fetchAvailableModels` (Claude/GPT неделя и 5 ч, Gemini 5 ч). Окна, которые знает только `agy usage` (неделя Gemini), берутся из последнего удачного снимка с отметкой времени (`asOf`, в подсказке «по снимку agy usage от …»); снимка нет — неделя Gemini «неизвестно» (`unknown`, серая штрихованная полоска, не участвует в исчерпании).
+
+## Antigravity на карточке (0.4.1)
+
+- Подпись строки — «Gemini · <логин>» (`antigravityLabel` в `logic.ts`, поле `label` аккаунта): логин — часть `id_token_email` до `@`, машина строкой ниже. Полная почта не выводится нигде: строка, подсказка, `aria-label`, заголовок подробностей, шапка треда, страница аккаунтов, история и «Обсудить объёмы». Почта остаётся только идентификатором аккаунта (склейка машин, счётчик токенов). Antig подписан «<имя провайдера> · <логин>».
+- Отказ по стране: если `agy usage` (stderr или stdout) или API Google отвечают «not eligible» / «not available in your location», аккаунт машины — `status: "unavailable"`, `blocked: "location"`, без окон, с текстом «Недоступно: Google не пускает аккаунт в этой стране». Это не 0 %. Запасной путь через API тогда не вызывается, старые окна не показываются. Такая строка не склеивается с рабочим входом того же аккаунта на другой машине. RPC для каскада передаёт `blocked`, и каскад (0.5.3+) не считает такую машину рабочей.
+- Выключенный провайдер (например, Gemini AntiG, `acp-gemini-antig`) скрыт из списка аккаунтов, пока он выключен в BB. Состояние берётся из `bb.sdk.providers.catalog()` (`enabled`, `pluginEnabled`). Если каталог недоступен, аккаунт показывается как раньше.
+
+Тесты: `antigravity-card.test.ts`, `antigravity.test.ts` (отказ по стране).
 
 Каскад подписок берёт те же окна через серверный RPC `antigravity({ hostId, refresh })` (ступень Neon, `quotaSource: "antigravity"`). Образец ответа — `antigravity` в `fixtures/limits-samples.json`, сверка — `limits-contract.test.ts` в обоих плагинах.

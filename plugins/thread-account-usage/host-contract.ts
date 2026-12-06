@@ -12,6 +12,8 @@ const agAccount = z.object({
   // Antig: bought and left seconds, tokens per billed second from today's history.
   meter: z.object({ total: z.number(), left: z.number(), tokensPerUnit: z.number().nullable() }).nullable().optional(),
   tokens: z.object({ gemini: z.object({ input: z.number(), cacheRead: z.number(), cacheWrite: z.number(), output: z.number(), generations: z.number() }), 'claude-gpt': z.object({ input: z.number(), cacheRead: z.number(), cacheWrite: z.number(), output: z.number(), generations: z.number() }) }).nullable().optional(),
+  // 0.4.1: Google refuses the account in this machine's country. Older hosts omit it.
+  blocked: z.enum(['location']).nullable().optional(),
 });
 const codexWindowVolume = z.object({
   plan: z.string().nullable(), resetsAt: z.string(), samples: z.number(), percentSpan: z.number(),

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { definePluginApp, experimental_useProviders, useBbContext, useBbNavigate, useRpc, useSettings, useSidebarSplitLayout } from '@get-bb/plugin-sdk/app';
 import type { rpcContract, Account, Snapshot, QuotaWindow } from './contract';
-import { accountExhausted, ahead, vclaudeLabel, appliesToModel, isPackageAccount, pace, planLabel, rowLead, vclaudeHeadline, wasteRisk, windowRows, type WindowRow } from './logic';
+import { accountExhausted, accountShort, accountTitle, ahead, vclaudeLabel, appliesToModel, isPackageAccount, pace, planLabel, rowLead, vclaudeHeadline, wasteRisk, windowRows, type WindowRow } from './logic';
 import { AccountsPage } from './accounts-page';
 import { accountMarks, inlineMarks, markOf, VClaudeIcon } from './provider-icons';
 import './app.css';
@@ -140,8 +140,8 @@ function PairRow({ r, a, now }: { r: WindowRow; a: Account; now: number }) {
 function AccountRow({ a, filter, now, logos, onDetails }: { a: Account; filter: Filter; now: number; logos: Record<string,string|null>; onDetails: (key:string)=>void }) {
   const windows = a.windows.filter(w => matches(w, filter));
   return <section className="tau-compact-row" data-stale={a.status!=='ok'}>
-    <div className="tau-row-identity" title={[a.providerId === 'vclaude' ? `${vclaudeLabel(a)}${a.accountId ? ` · ID ${a.accountId}` : ''}` : a.email ?? a.providerName, a.hostNames.join(', '), a.note, a.message].filter(Boolean).join('\n')}>
-      <strong>{logos[a.providerId]&&<AgentLogo className="tau-grid-logo" src={logos[a.providerId]!} alt={a.providerName}/>}<span>{a.providerId === 'vclaude' ? vclaudeLabel(a) : `${tag[a.providerId] ? a.providerName + ' · ' : ''}${a.email?.split('@')[0] ?? 'Аккаунт неизвестен'}`}</span>{(a.resetCount??0)>0&&<span className="tau-row-reset" title={`Доступно сбросов лимита: ${a.resetCount}. Сброс обнуляет недельное окно Codex — им распоряжаетесь вы в Codex.`}>+{a.resetCount}</span>}</strong>
+    <div className="tau-row-identity" title={[a.providerId === 'vclaude' ? `${vclaudeLabel(a)}${a.accountId ? ` · ID ${a.accountId}` : ''}` : accountTitle(a) ?? a.providerName, a.hostNames.join(', '), a.note, a.message].filter(Boolean).join('\n')}>
+      <strong>{logos[a.providerId]&&<AgentLogo className="tau-grid-logo" src={logos[a.providerId]!} alt={a.providerName}/>}<span>{accountShort(a, !!tag[a.providerId])}</span>{(a.resetCount??0)>0&&<span className="tau-row-reset" title={`Доступно сбросов лимита: ${a.resetCount}. Сброс обнуляет недельное окно Codex — им распоряжаетесь вы в Codex.`}>+{a.resetCount}</span>}</strong>
       <small>{a.hostNames.map(n=>n.replace(/\s*[—–].*$/,'').trim()).join(' · ')}</small>
       {a.plan&&<small className="tau-plan" title="Тариф и цена в месяц (справочно)">{planLabel(a.providerId,a.plan)}</small>}
     </div>
@@ -150,7 +150,7 @@ function AccountRow({ a, filter, now, logos, onDetails }: { a: Account; filter: 
       :<small className="tau-row-empty">{a.message ?? 'Окно не сообщено'}</small>}
       {windows.length > 0 && isPackageAccount(a) && a.note && <small className="tau-row-note" title={a.note}>{a.note.split('\n')[0]}</small>}
       {windows.length > 0 && a.message && <small className="tau-row-note" title={a.message}>{a.message}</small>}</div>
-    <button className="tau-more" aria-label={`Подробнее: ${a.email??a.providerName}`} title="Подробнее" onClick={()=>onDetails(a.key)}>›</button>
+    <button className="tau-more" aria-label={`Подробнее: ${accountTitle(a)??a.providerName}`} title="Подробнее" onClick={()=>onDetails(a.key)}>›</button>
   </section>;
 }
 function AccountsGrid({ accounts, filter, now, logos, onDetails }: { accounts: Account[]; filter: Filter; now: number; logos: Record<string,string|null>; onDetails: (key:string)=>void }) {
@@ -280,7 +280,7 @@ function QuotaControl({ threadId, target }: { threadId: string | null; target?:H
   const importantWindows=[...windows].sort((a,b)=>windowOrder[a.kind]-windowOrder[b.kind]).slice(0,2);
   const list = accounts ?? [];
   const blockedAccounts=list.filter(accountExhausted);
-  const accountName = gateway?.account ?? account?.email?.split('@')[0] ?? 'не подтверждён';
+  const accountName = gateway?.account ?? (account ? accountShort(account) : null) ?? 'не подтверждён';
   const logo = snapshot ? withAliases(Object.fromEntries(catalog.providers.map(p => [p.id, p.logoUrl])))[snapshot.providerId] ?? undefined : undefined;
   const resetTotal=list.reduce((sum,a)=>sum+(a.resetCount??0),0);
   const averageWindows:QuotaWindow[]=['five-hour','weekly','model'].flatMap(kind=>{
@@ -289,7 +289,7 @@ function QuotaControl({ threadId, target }: { threadId: string | null; target?:H
   });
   const footerWindows=averageWindows.filter(w=>w.kind==='five-hour'||w.kind==='weekly');
   const label = gateway ? `Пакет VClaude: ${gateway.text} · ${snapshot?.hostName ?? 'машина треда'}. Открыть вкладку VClaude`
-    : threadId ? `Лимиты аккаунта ${account?.email ?? 'не подтверждён'} · ${snapshot?.hostName ?? 'машина треда'}` : 'Все аккаунты — лимиты и время сброса';
+    : threadId ? `Лимиты аккаунта ${(account && accountTitle(account)) ?? 'не подтверждён'} · ${snapshot?.hostName ?? 'машина треда'}` : 'Все аккаунты — лимиты и время сброса';
   const buttons=<>
     <button ref={trigger} type="button" className={`tau-trigger ${threadId ? 'tau-thread' : 'tau-global'}`}
       aria-label={label} aria-haspopup="dialog" aria-expanded={open}
@@ -299,7 +299,7 @@ function QuotaControl({ threadId, target }: { threadId: string | null; target?:H
         if(gateway){ pinnedRef.current=false; setOpen(false); setPinned(false); navigate.toPluginPanel('accounts', { subPath: 'vclaude' }); return; }
         positionPanel(); const next=!(open&&pinned);pinnedRef.current=next;setOpen(next);setPinned(next); }}>
       {threadId && mobile ? <span className="tau-mobile-quota"><QuotaGlyph windows={importantWindows} logo={logo} agent={account?.providerName??snapshot?.providerId} resets={account?.resetCount??0}/><span data-level={gateway?gateway.level??undefined:worst?level(worst.usedPercent):undefined}>{gateway?gateway.amount:worst?`${short(worst)} ${pct(worst.usedPercent)}`:loading?"…":"Лимиты"}</span></span> : threadId ? <><span className="tau-thread-composite"><QuotaGlyph windows={importantWindows} logo={logo} agent={account?.providerName??snapshot?.providerId} resets={account?.resetCount??0}/><span className="tau-thread-text">
-        <span className="tau-thread-owner" title={`${gateway?`VClaude · ${gateway.account}${account?.accountId?` · ID ${account.accountId}`:''}`:account?.email??'Аккаунт не подтверждён'} · ${snapshot?.hostName??''}`}><span>{gateway&&<VClaudeIcon className="tau-owner-mark"/>}{accountName}</span><small>{snapshot?.hostName?.replace(/\s*[—–].*$/,'').trim()??'машина треда'}</small></span>
+        <span className="tau-thread-owner" title={`${gateway?`VClaude · ${gateway.account}${account?.accountId?` · ID ${account.accountId}`:''}`:(account&&accountTitle(account))??'Аккаунт не подтверждён'} · ${snapshot?.hostName??''}`}><span>{gateway&&<VClaudeIcon className="tau-owner-mark"/>}{accountName}</span><small>{snapshot?.hostName?.replace(/\s*[—–].*$/,'').trim()??'машина треда'}</small></span>
         {snapshot?.exhausted?<span className="tau-inline-legend tau-exhausted" title={snapshot.exhausted.detail}><strong>Исчерпан</strong><small>{snapshot.exhausted.title}</small></span>:gateway?<span className="tau-inline-legend tau-gateway"><span data-kind="other" data-level={gateway.level??undefined} title={gateway.title}><strong>{gateway.amount}</strong>{gateway.until&&<small>{gateway.until}</small>}</span></span>:worst?<span className="tau-inline-legend">{importantWindows.map(w=><span key={w.label} data-kind={w.kind} data-level={level(w.usedPercent)} title={`${w.label}: ${pct(w.usedPercent)} использовано. ${resetText(w.resetsAt,now).relative}. ${resetText(w.resetsAt,now).exact}`}><strong><span>{short(w)}</span> {pct(w.usedPercent)}</strong><small>{w.endsAt ? `до ${new Date(w.endsAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}` : <><span aria-hidden="true">↻ </span>{compactReset(w.resetsAt,now)}</>}</small></span>)}</span>:<span className="tau-missing">{loading?'…':'Лимиты не подтверждены'}</span>}
       </span></span>
         {(error || account?.status === 'stale') && <span className="tau-caution">!</span>}</>
@@ -323,7 +323,7 @@ function QuotaControl({ threadId, target }: { threadId: string | null; target?:H
       <div className="tau-panel-body">
         {error && <p className="tau-error" role="alert">{error}</p>}
         {view === 'thread' ? <>
-          {snapshot && <div className="tau-account-heading"><strong>{snapshot.gateway === 'vclaude' ? <><VClaudeIcon className="tau-owner-mark"/>{vclaudeLabel(account)}</> : account?.email ?? 'Аккаунт не подтверждён'}</strong>
+          {snapshot && <div className="tau-account-heading"><strong>{snapshot.gateway === 'vclaude' ? <><VClaudeIcon className="tau-owner-mark"/>{vclaudeLabel(account)}</> : (account && accountTitle(account)) ?? 'Аккаунт не подтверждён'}</strong>
             <small>{account?.providerName ?? snapshot.providerId} · {snapshot.hostName ?? 'Нет машины'}{snapshot.cascade ? ' · ступень каскада' : ''}{account?.plan ? ` · ${planLabel(account.providerId, account.plan)}` : ''}</small>
             {snapshot.model && <small>Модель запуска: {snapshot.model}</small>}{account?.note && <small>{account.note}</small>}</div>}
           {snapshot?.message && <p className="tau-empty">{snapshot.message}</p>}
@@ -337,7 +337,7 @@ function QuotaControl({ threadId, target }: { threadId: string | null; target?:H
           {!snapshot && <p className="tau-empty">{loading ? 'Проверяем аккаунт треда…' : 'Данные пока не получены'}</p>}
         </> : <>
           {detailsKey ? <>
-            {details?.account&&<div className="tau-account-heading"><strong>{details.account.email}</strong><small>{details.account.providerName} · {planLabel(details.account.providerId, details.account.plan)}</small><small>{details.account.hostNames.join(' · ')}</small>{details.account.note&&<small>{details.account.note}</small>}{details.account.message&&<small>{details.account.message}</small>}<small>Получено из BB: {details.account.fetchedAt?new Date(details.account.fetchedAt).toLocaleString():'неизвестно'}</small><small>Доступные сбросы: {details.account.resetCount===null?'не сообщены':details.account.resetCount}</small></div>}
+            {details?.account&&<div className="tau-account-heading"><strong>{accountTitle(details.account)}</strong><small>{details.account.providerName} · {planLabel(details.account.providerId, details.account.plan)}</small><small>{details.account.hostNames.join(' · ')}</small>{details.account.note&&<small>{details.account.note}</small>}{details.account.message&&<small>{details.account.message}</small>}<small>Получено из BB: {details.account.fetchedAt?new Date(details.account.fetchedAt).toLocaleString():'неизвестно'}</small><small>Доступные сбросы: {details.account.resetCount===null?'не сообщены':details.account.resetCount}</small></div>}
             {details?.account&&<WindowRows account={details.account} filter={filter} now={now}/>}
             {detailsError&&<p className="tau-error">Не удалось загрузить подробности</p>}
             {!details&&!detailsError&&<p className="tau-empty">Загружаем…</p>}

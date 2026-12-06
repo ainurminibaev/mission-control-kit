@@ -36,6 +36,8 @@ export type AgAccount = {
   meter?: { total: number; left: number; tokensPerUnit: number | null } | null;
   // Cumulative tokens from agy's own conversation stores on this machine.
   tokens?: GroupTotals | null;
+  // 0.4.1: Google refuses this account in the machine's country — no windows, not 0%.
+  blocked?: 'location' | null;
 };
 export type AntigravityResult = { google: AgAccount | null; antig: AgAccount | null };
 
@@ -95,19 +97,43 @@ export function parseAgyUsage(output: unknown): AgWindow[] | null {
 }
 
 export type AgyUsageSnapshot = { at: number; windows: AgWindow[] };
-export type AgyUsageState = { ok: boolean; snapshot: AgyUsageSnapshot | null };
+export type AgyUsageState = { ok: boolean; snapshot: AgyUsageSnapshot | null; blocked?: 'location' | null };
+
+/** Google's refusal by country («not eligible», «not available in your location»). */
+const LOCATION_REFUSAL = /not\s+eligible|unsupported[_\s-]?location|(?:not\s+(?:currently\s+)?(?:available|supported)|unavailable)\b[^\n]{0,60}\b(?:location|country|region)|\b(?:location|country|region)\b[^\n]{0,30}\bnot\s+(?:currently\s+)?(?:available|supported)/i;
+export const LOCATION_MESSAGE = 'Недоступно: Google не пускает аккаунт в этой стране';
+export const isLocationRefusal = (text: string) => LOCATION_REFUSAL.test(text);
+/** A refusal by country. Carries only the fixed message: the source text (may hold the email) is dropped. */
+export class LocationRefusal extends Error {
+  readonly blocked = 'location' as const;
+  constructor() { super(LOCATION_MESSAGE); }
+}
+const refusedByLocation = (error: unknown) => (error as { blocked?: unknown } | null)?.blocked === 'location';
 export const AGY_USAGE_INTERVAL = 10 * 60_000;
 export const AGY_USAGE_TIMEOUT = 30_000;
 
 /**
- * Runs `<bin> usage --json` with the plugin's own environment unchanged. Only
- * stdout is read (as JSON); stderr is discarded unread — it may carry the email.
+ * Runs `<bin> usage --json` with the plugin's own environment unchanged. stdout
+ * is read as JSON. stderr (it may carry the email) is kept in memory only, up to
+ * 8 KB, and only tested for Google's refusal by country: never logged, stored or
+ * passed on — a refusal becomes `LocationRefusal` with a fixed message.
  */
 export function runAgyUsage(bin: string, timeoutMs = AGY_USAGE_TIMEOUT): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ['usage', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(bin, ['usage', '--json'], { stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks: Buffer[] = [];
-    let size = 0;
+    let errors: Buffer[] = [];
+    let size = 0, errorSize = 0;
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (errorSize >= 8192) return;
+      errorSize += chunk.length;
+      errors.push(chunk);
+    });
+    const refused = () => {
+      const found = isLocationRefusal(`${Buffer.concat(errors).toString('utf8')}\n${Buffer.concat(chunks).toString('utf8')}`);
+      errors = [];
+      return found;
+    };
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('agy usage: таймаут')); }, timeoutMs);
     child.stdout.on('data', (chunk: Buffer) => {
       size += chunk.length;
@@ -117,9 +143,9 @@ export function runAgyUsage(bin: string, timeoutMs = AGY_USAGE_TIMEOUT): Promise
     child.on('error', error => { clearTimeout(timer); reject(new Error(`agy usage: ${(error as NodeJS.ErrnoException).code ?? 'не запустился'}`)); });
     child.on('close', code => {
       clearTimeout(timer);
-      if (code !== 0) return reject(new Error(`agy usage: код ${code}`));
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-      catch { reject(new Error('agy usage: ответ не JSON')); }
+      if (code !== 0) return reject(refused() ? new LocationRefusal() : new Error(`agy usage: код ${code}`));
+      try { const output = JSON.parse(Buffer.concat(chunks).toString('utf8')); errors = []; resolve(output); }
+      catch { reject(refused() ? new LocationRefusal() : new Error('agy usage: ответ не JSON')); }
     });
   });
 }
@@ -141,7 +167,8 @@ export function createAgyUsageSource(options: { run: () => Promise<unknown>; now
     attempted = now();
     flight = options.run().then(parseAgyUsage).then(
       windows => { state = windows ? { ok: true, snapshot: { at: now(), windows } } : { ok: false, snapshot: state.snapshot }; },
-      () => { state = { ok: false, snapshot: state.snapshot }; },
+      // Refused by country: old windows say nothing about an account Google does not let in.
+      error => { state = refusedByLocation(error) ? { ok: false, snapshot: null, blocked: 'location' } : { ok: false, snapshot: state.snapshot }; },
     ).then(() => state).finally(() => { flight = null; });
     return flight;
   };
@@ -284,7 +311,11 @@ export function createAntigravityReader(options: {
       headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', 'User-Agent': 'antigravity' },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`Google вернул HTTP ${response.status}`);
+    if (!response.ok) {
+      // The body is only tested for the refusal by country, never passed on.
+      const body = (await response.text().catch(() => '')).slice(0, 8192);
+      throw isLocationRefusal(body) ? new LocationRefusal() : new Error(`Google вернул HTTP ${response.status}`);
+    }
     return response.json();
   }
 
@@ -294,6 +325,10 @@ export function createAntigravityReader(options: {
     const previous = google?.value;
     // Source of every window: `agy usage --json`, at most once in 10 minutes (owner, 05.12.2026).
     const usage = await agyUsage().catch((): AgyUsageState => ({ ok: false, snapshot: null }));
+    const blocked = (): AgAccount => ({ email: token?.email ?? null, plan: null, status: 'unavailable', message: LOCATION_MESSAGE,
+      fetchedAt: new Date(now()).toISOString(), windows: [], note: null, blocked: 'location' });
+    // Google refuses the account in this country: say so, never 0% and never the API fallback.
+    if (usage.blocked === 'location') return blocked();
     if (usage.ok && usage.snapshot) {
       if (!plan && token.access && token.expiry - now() > 60_000)
         plan = { at: now(), value: googlePlan(await callGoogle(token.access, 'loadCodeAssist', { metadata: { ideType: 'ANTIGRAVITY' } }).catch(() => null)) };
@@ -321,6 +356,7 @@ export function createAntigravityReader(options: {
       return { email: token.email, plan: plan.value, status: 'ok', message: null,
         fetchedAt: new Date(now()).toISOString(), windows: fill(parseGoogleQuota(summary, models)), note: null };
     } catch (error) {
+      if (refusedByLocation(error)) return blocked();
       return stale(error instanceof Error ? error.message : 'Квота Google недоступна');
     }
   }
