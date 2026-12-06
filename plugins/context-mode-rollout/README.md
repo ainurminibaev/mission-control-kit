@@ -14,6 +14,10 @@ BB, including machines enrolled later.
 - `mcp-targets.ts` registers only the MCP server for agents context-mode's setup does not
   support: Antigravity CLI (`agy mcp add`), the Antigravity app and Cursor (their user
   `mcp.json`), verified with an MCP handshake.
+- `codex-env.ts` adds `env_vars` with the BB thread variables to Codex's
+  `[mcp_servers.context-mode]`. Codex clears the environment of MCP servers, so
+  without it `bb` inside `ctx_execute` does not know its thread. The edit is one
+  line, checked by `codex mcp get` on a copy, with a backup made first.
 - `logic.ts` holds the pure decisions, covered by `logic.test.ts`.
 
 ```sh

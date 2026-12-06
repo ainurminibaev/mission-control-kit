@@ -23,6 +23,19 @@ description: "Check, dry-run or force the install of the context-mode extension 
   (`~/.gemini/antigravity/mcp_config.json`), Cursor (`~/.cursor/mcp.json`).
   Чужие записи сохраняются, резервная копия — `*.before-context-mode`.
 
+## Личность треда у Codex (0.4.2)
+
+Codex запускает MCP-серверы с очищенным окружением, поэтому `bb` из
+`ctx_execute` не знал свой тред: `bb thread tell` выглядел как сообщение
+владельца. Плагин дописывает в `[mcp_servers.context-mode]` файла
+`$CODEX_HOME/config.toml` строку `env_vars = ["BB_THREAD_ID", …]`, всего 7 имён
+BB. Правка затрагивает только эту строку и не дублирует её. Codex заранее
+проверяет правку на копии. Резервная копия — `config.toml.bak-context-mode-env-<время>`.
+В статусе это агент `codex-env`. PASS — строка на месте. WARN — запись
+необычная или context-mode в Codex не настроен; файл не тронут. FAIL — смотри
+сообщение. Уже открытые сессии Codex увидят строку только после перезапуска
+app-server (`bb thread stop`).
+
 ## Совместимость с Node и откат
 
 - Сервер передаёт машине список допустимых версий с `engines.node` из npm
