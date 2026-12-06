@@ -1,8 +1,8 @@
 // Runs on each enrolled machine as the user that runs Claude Code and Codex there.
 // Installs the pinned context-mode npm package when it is missing or older, and runs its own
 // setup for the CLIs found in PATH. Never uses sudo and never touches accounts or auth.
-import { execFile } from 'node:child_process';
-import { access, constants, readFile, realpath } from 'node:fs/promises';
+import { access, constants, realpath } from 'node:fs/promises';
+import { readHead, runBounded, type Run } from './bounded.ts';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
@@ -15,17 +15,9 @@ import { AGENTS, SETUP_AGENTS, agentsNeedingSetup, chooseCandidate, packageIsCur
 
 const WIN = process.platform === 'win32';
 
-interface Run { code: number; stdout: string; stderr: string }
-
-function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal: AbortSignal): Promise<Run> {
-  return new Promise(resolve => {
-    execFile(cmd, args, { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal, shell: WIN, windowsHide: true },
-      (error, stdout, stderr) => {
-        const code = error ? (typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : 1) : 0;
-        resolve({ code, stdout: String(stdout), stderr: String(stderr || (error && !stdout ? error.message : '')) });
-      });
-  });
-}
+/** 0.4.4: output capped per stream (OUTPUT_LIMIT) and a deadline; overflow → code STOPPED_CODE with the reason. */
+const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal: AbortSignal): Promise<Run> =>
+  runBounded(cmd, args, { env, timeoutMs, signal, shell: WIN });
 
 /** PATH of a login shell: the host daemon may start with a minimal one (launchd on macOS). */
 async function loginPath(signal: AbortSignal): Promise<string> {
@@ -80,7 +72,8 @@ export default experimental_defineHostEntry({
         if (!found) return false;
         const real = await realpath(found).catch(() => found);
         const known = seenAgy.get(real);
-        const script = await readFile(real, 'utf8').then(t => t.slice(0, 64 * 1024), () => '');
+        // 0.4.4: only the head — agy itself is a ~300 MB binary (UA); read whole it exhausted the heap.
+        const script = await readHead(real, 64 * 1024).catch(() => '');
         const home = homeFromWrapper(script) ?? homedir();
         if (known) {
           // Same command for several providers (acp-antigravity and a custom agent): one target.
@@ -219,9 +212,16 @@ export default experimental_defineHostEntry({
         const warnings: string[] = [];
         const rulesDirs = new Map<string, string>();
         for (const { target: t, home, detail } of mcpTargets) {
-          const current = await t.read(tctx).catch(() => 'unreadable' as const);
+          let readError: string | null = null;
+          const current = await t.read(tctx).catch((error: unknown) => { readError = error instanceof Error ? error.message : String(error); return 'unreadable' as const; });
           let changed = 0;
           const parts: string[] = [detail];
+          if (readError !== null) {
+            // 0.4.4: the agent's own command overflowed or hung — FAIL with the reason, nothing written.
+            errors.push(`${t.id}: ${readError}`);
+            result.agents.push({ id: t.id, status: 'FAIL', changes: 0, detail: `${detail}; ${readError}` });
+            continue;
+          }
           if (!sameServer(current, server)) {
             changed = 1;
             result.actions.push(`MCP context-mode → ${t.id}`);
@@ -258,6 +258,7 @@ export default experimental_defineHostEntry({
           result.agents.push({ id: t.id, status, changes: changed, detail: parts.join("; ") });
         }
         const planned = result.actions.filter(a => a.startsWith('MCP ') || a.startsWith('правила '));
+        if (!apply && errors.length) return fail(`MCP-подключение: ${errors.join('; ')}`);
         if (!apply && planned.length) return { ...result, state: 'planned', message: `будет подключён context-mode: ${planned.join(', ')}` };
         if (errors.length) return fail(`MCP-подключение: ${errors.join('; ')}`);
         if (warnings.length) result.message = [result.message, ...warnings].filter(Boolean).join('; ');

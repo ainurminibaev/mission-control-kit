@@ -8,7 +8,8 @@
 //
 // The edit is plain text and minimal: one `env_vars` line in that table. Other keys, comments,
 // tables and formatting stay as they are. Forms we do not understand are left untouched.
-import { constants, copyFile, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants, copyFile, mkdtemp, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readTextCapped } from './bounded.ts';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -179,7 +180,7 @@ export async function codexEnv(env: NodeJS.ProcessEnv, apply: boolean, deps: Cod
   let text: string;
   try {
     real = await realpath(file);
-    text = await readFile(real, 'utf8');
+    text = await readTextCapped(real);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'WARN', changed: false, action: null, message: `нет ${file}` };
     return { status: 'FAIL', changed: false, action: null, message: `не читается ${file}: ${(error as Error).message}` };
@@ -213,7 +214,7 @@ export async function codexEnv(env: NodeJS.ProcessEnv, apply: boolean, deps: Cod
     const mode = (await stat(real)).mode & 0o777;
     await copyFile(real, `${real}.bak-context-mode-env-${stamp}`, constants.COPYFILE_EXCL);
     await writeFile(tmp, plan.text, { mode });
-    if (await readFile(real, 'utf8') !== text) {
+    if (await readTextCapped(real) !== text) {
       await rm(tmp, { force: true });
       return { status: 'FAIL', changed: false, action, message: 'config.toml изменился во время правки — повторю при следующей проверке' };
     }
@@ -222,7 +223,9 @@ export async function codexEnv(env: NodeJS.ProcessEnv, apply: boolean, deps: Cod
     await rm(tmp, { force: true }).catch(() => undefined);
     return { status: 'FAIL', changed: false, action, message: `запись config.toml: ${(error as Error).message}` };
   }
-  const check = planCodexEnvVars(await readFile(real, 'utf8'));
+  const reread = await readTextCapped(real).catch((error: unknown) => error as Error);
+  if (reread instanceof Error) return { status: 'FAIL', changed: true, action, message: `после записи не читается config.toml: ${reread.message}` };
+  const check = planCodexEnvVars(reread);
   return check.state === 'ok'
     ? { status: 'PASS', changed: true, action, message: 'env_vars добавлен' }
     : { status: 'FAIL', changed: true, action, message: `после записи env_vars: ${check.state}` };
