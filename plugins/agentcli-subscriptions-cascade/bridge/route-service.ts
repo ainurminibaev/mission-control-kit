@@ -12,18 +12,18 @@ import { RETIRED } from '../sync/rpc-diagnostics.ts';
 import { isPinId, profileName } from '../pins.ts';
 import { bindingEpoch } from '../config.ts';
 import { grant, pruneConsents, type Consent } from '../consent.ts';
-import type { CascadeConfig, DiscoveredAccount, Step } from '../contract.ts';
+import type { CascadeConfig, DiscoveredAccount, Profile, Step } from '../contract.ts';
 import { BUSY_RECHECK_MS, buildPlan, profileSteps, downgradeReason, routeAttempts, skippedStepsLine, explainNoSteps, resolveProfile, explainProfile, parentHomeMissing, nextThreadState, selectStep, type Decision, type RouteAttempt, type SelectInput, type HealthLookup, type ThreadCascadeState } from '../engine.ts';
 import { previewText, usesTestQuota } from '../profiles.ts';
 import { buildHandoff, type ThreadEventRow } from './handoff.ts';
 import { briefRefusalText, briefTextFromEvents, checkBrief, BRIEF_PART_TITLES } from '../brief.ts';
 import { AUTO_MODEL_ID, MODEL_ID_PREFIX, SUBTHREAD_CODEX_ID } from '../contract.ts';
 import { effectiveModelId } from '../models.ts';
-import { NEON_PROVIDER_ID, TIER_NAME, isChainSubprofileId, lowerCeiling, type Tier } from '../chain.ts';
+import { LEGACY_PROFILE_MAP, NEON_PROVIDER_ID, TIERS, TIER_NAME, chainLabel, isChainSubprofileId, isTier, legacyTarget, lowerCeiling, parseChainSubprofileId, type Tier } from '../chain.ts';
 import { MAX_ANCESTOR_DEPTH, SUBTHREAD_FALLBACK_PROFILE_ID, codexFallbackReason, codexUnavailableLine, descendantsRule, inheritsRule, isSubthreadCodexId, selfStart, type DescendantsRule } from '../subthreads.ts';
 import { subthreadsPreview } from '../profiles.ts';
 import type {
-  AcpRoute, AnswerConfirmationInput, AnswerConfirmationOutput, ConfirmPrompt, FinishTurnInput, LimitObservation, NativeProvider, NativeSessions,
+  AcpRoute, AnswerConfirmationInput, AnswerConfirmationOutput, ChoosePrompt, ConfirmPrompt, FinishTurnInput, LimitObservation, NativeProvider, NativeSessions,
   RetryAvailability, RouteNote, RouteTurnInput, RouteTurnOutput, StageLabel, ThreadStatus,
 } from './route-contract.ts';
 import { answerConfirmationInputSchema, finishTurnInputSchema, fitRouteOutput, handoffBriefInputSchema, nativeSessionsSchema, routeTurnInputSchema, type HandoffBriefInput, type ReplayTurnInput, type StageTurnInput } from './route-contract.ts';
@@ -167,6 +167,16 @@ export interface StoredThreadState {
   inherited?: (DescendantsRule & { ownerThreadId: string }) | null;
   /** 0.3.5: подтреды, о запуске которых мимо каскада родитель уже предупреждён. */
   bypassNoted?: string[];
+  /**
+   * 0.6.0: выбор владельца в карточке для неизвестного профиля треда: пока модель треда
+   * равна `requested`, ход идёт по `profileId` без новой карточки. `fallback` — карточку
+   * показать не удалось, профиль — запасной подбор (строка в ленте остаётся).
+   */
+  profileChoice?: { requested: string; profileId: string; fallback: boolean } | null;
+  /** 0.6.0: о замене этого старого ID строка в ленте уже была (и модель треда переводилась). */
+  legacyNoted?: string | null;
+  /** 0.6.0: модель подтреда уже переведена на ID правила родителя (строка в ленте была). */
+  ruleModel?: string | null;
 }
 
 export interface RouteDeps {
@@ -185,6 +195,13 @@ export interface RouteDeps {
   threadInfo(threadId: string): Promise<ThreadInfo | null>;
   load(threadId: string): Promise<StoredThreadState | undefined>;
   save(threadId: string, state: StoredThreadState): Promise<void>;
+  /**
+   * 0.6.0: перевести модель треда (штатно, `threads.update({ model })`, действует со
+   * следующего хода): старый ID → новый, выбор в карточке. Ошибки не бросает.
+   */
+  setThreadModel?(threadId: string, model: string): Promise<void>;
+  /** 0.6.0: модель треда в BB (`threads.defaultExecutionOptions`); null — неизвестна. */
+  threadModel?(threadId: string): Promise<string | null>;
   sync: SyncPort | null;
   now(): number;
   warn?(message: string): void;
@@ -262,17 +279,28 @@ export function cascadeEnv(profileId: string, stepId: string): Record<string, st
   return { BB_CASCADE_PROFILE: profileId, BB_CASCADE_STEP: stepId };
 }
 
+/** Как каскад понял модель треда: см. recoverProfile. */
+export type RecoveredKind = 'known' | 'legacy' | 'model' | 'unknown';
+
 /**
  * 0.3.9: профиль хода не найден в настройках (BB подставил в модель треда ID модели CLI,
  * пока список моделей каскада был недоступен, или профиль удалён). Подбор вместо отказа:
+ * 0) 0.6.0: старый ID (до 0.5.0) — новый профиль по таблице владельца (`legacy`);
  * 1) ID совпадает со строкой таблицы моделей (ключ, имя или ID модели на машине) —
- *    «только эта модель» (`m:<ключ>`) на любой ступени её провайдера;
- * 2) сохранённый профиль треда, если он разрешается;
- * 3) «Авто» (или первый включённый профиль).
+ *    «только эта модель» (`m:<ключ>`) на любой ступени её провайдера (`model`);
+ * 2) `unknown` (0.6.0: ход спрашивает владельца карточкой, см. nearestProfiles) — запасной
+ *    подбор, если карточку показать нельзя: сохранённый профиль треда, если он
+ *    разрешается, иначе профиль по умолчанию (первый видимый).
  * Строка в ленте объясняет подмену. null-подмены нет — профиль разрешается как есть.
  */
-export function recoverProfile(config: CascadeConfig, accounts: readonly DiscoveredAccount[], requested: string, storedProfileId: string | null): { profileId: string; note: string | null } {
-  if (!unknownProfile(config, requested)) return { profileId: requested, note: null };
+export function recoverProfile(config: CascadeConfig, accounts: readonly DiscoveredAccount[], requested: string, storedProfileId: string | null):
+  { profileId: string; note: string | null; kind: RecoveredKind } {
+  const legacy = legacyTarget(requested);
+  if (legacy && !config.profiles.some(p => p.id === requested)) {
+    const target = config.profiles.find(p => p.id === legacy && p.enabled);
+    if (target) return { profileId: target.id, note: legacyReplacedLine(requested, target.name), kind: 'legacy' };
+  }
+  if (!unknownProfile(config, requested)) return { profileId: requested, note: null, kind: 'known' };
   const want = requested.trim().toLowerCase();
   const rows = config.models.filter(r => r.enabled && (
     r.key.toLowerCase() === want || r.displayName.toLowerCase() === want
@@ -280,15 +308,71 @@ export function recoverProfile(config: CascadeConfig, accounts: readonly Discove
     || config.machines.some(m => effectiveModelId(r, m.hostId, accounts.find(a => a.hostId === m.hostId && a.providerId === r.providerId))?.toLowerCase() === want)));
   if (rows.length === 1) {
     const row = rows[0]!;
-    return { profileId: `${MODEL_ID_PREFIX}${row.key}`, note: `Модель треда «${requested}» — не профиль каскада: ход «только ${row.displayName}» на ступенях ${row.providerId === 'codex' ? 'Codex' : row.providerId === 'claude-code' ? 'Claude' : row.providerId}. Выберите профиль каскада в списке моделей.` };
+    return { profileId: `${MODEL_ID_PREFIX}${row.key}`, note: `Модель треда «${requested}» — не профиль каскада: ход «только ${row.displayName}» на ступенях ${row.providerId === 'codex' ? 'Codex' : row.providerId === 'claude-code' ? 'Claude' : row.providerId}. Выберите профиль каскада в списке моделей.`, kind: 'model' };
   }
   if (storedProfileId && storedProfileId !== requested && !unknownProfile(config, storedProfileId)) {
-    return { profileId: storedProfileId, note: `Профиль «${requested}» не найден — ход по прежнему профилю треда «${storedProfileId}».` };
+    // 0.6.0: сохранённый старый ID — его замена из таблицы владельца.
+    const kept = !config.profiles.some(p => p.id === storedProfileId) ? legacyTarget(storedProfileId) ?? storedProfileId : storedProfileId;
+    return { profileId: kept, note: `Профиль «${requested}» не найден — ход по прежнему профилю треда «${profileName(config, kept)}».`, kind: 'unknown' };
   }
   // 0.5.0: неизвестная модель — профиль по умолчанию (первый видимый, №1), а не прежнее «Авто».
   const fallback = config.profiles.find(p => p.enabled && !p.hidden)?.id ?? config.profiles.find(p => p.enabled)?.id ?? null;
-  if (!fallback) return { profileId: requested, note: null };
-  return { profileId: fallback, note: `Профиль «${requested}» не найден — ход по «${config.profiles.find(p => p.id === fallback)?.name ?? fallback}». Выберите профиль каскада в списке моделей.` };
+  if (!fallback) return { profileId: requested, note: null, kind: 'unknown' };
+  return { profileId: fallback, note: `Профиль «${requested}» не найден — ход по «${config.profiles.find(p => p.id === fallback)?.name ?? fallback}». Выберите профиль каскада в списке моделей.`, kind: 'unknown' };
+}
+
+/** 0.6.0: карточка выбора профиля для неизвестного ID; null — выбирать не из чего. */
+export function choosePrompt(config: CascadeConfig, requested: string): ChoosePrompt | null {
+  const candidates = nearestProfiles(config, requested, 3).map(p => ({ id: p.id, name: p.name.slice(0, 160) }));
+  if (!candidates.length) return null;
+  const cut = /^pin:[^:]*:[^:]*:$|:$|\.sub-?$|-$/u.test(requested) ? ' (ID обрезан)' : '';
+  return {
+    requested: requested.slice(0, 200),
+    title: 'Профиль треда не найден',
+    message: `Модель треда «${requested.slice(0, 120)}»${cut} — не профиль каскада. Выберите профиль: ход пойдёт по нему, модель треда переведётся.`.slice(0, 400),
+    candidates,
+  };
+}
+
+/** 0.6.0: строка ленты подтреда, который идёт по правилу родителя. */
+export function ruleFollowLine(config: CascadeConfig, ruleProfileId: string): string {
+  const chain = parseChainSubprofileId(ruleProfileId);
+  const label = chain ? chainLabel(chain, 'sub') : isSubthreadCodexId(ruleProfileId) ? 'Codex' : profileName(config, ruleProfileId);
+  return `Подтред идёт по правилу родителя: (${label})`;
+}
+
+/** 0.6.0: строка ленты о замене старого ID профиля. */
+export function legacyReplacedLine(from: string, toName: string): string {
+  return `Профиль «${from}» заменён на «${toName}»`;
+}
+
+/**
+ * 0.6.0: 2–3 профиля, ближайших к неизвестному или обрезанному ID — для карточки выбора.
+ * Близость: общие звенья ранга (из `ch-…`, `chain:…`, провайдера в `pin:…`, слов fable/opus/
+ * neon/codex/claude/gpt), затем порядок профилей в выборе модели (№1 — по умолчанию).
+ */
+export function nearestProfiles(config: CascadeConfig, requested: string, limit = 3): Profile[] {
+  const visible = config.profiles.filter(p => p.enabled && !p.hidden);
+  const text = requested.toLowerCase();
+  const wanted = new Set<Tier>();
+  for (const tier of TIERS) if (text.includes(tier)) wanted.add(tier);
+  if (/claude/u.test(text) && !wanted.has('fable')) wanted.add('opus');
+  if (/gpt|openai/u.test(text)) wanted.add('codex');
+  if (/gemini|antigravity|acp/u.test(text)) wanted.add('neon');
+  const [own, sub] = text.split('.sub-');
+  const ownTiers = new Set((own ?? '').replace(/^ch-|^chain:/u, '').split('-').filter(isTier));
+  const subTiers = new Set((sub ?? '').split('-').filter(isTier));
+  const score = (p: Profile): number => {
+    const chain = (p.chain ?? []) as Tier[];
+    const descendants = (p.descendantsChain ?? p.chain ?? []) as Tier[];
+    let n = 0;
+    for (const t of chain) { if (ownTiers.has(t)) n += 3; else if (wanted.has(t)) n += 1; }
+    if (ownTiers.size && chain.length === ownTiers.size && chain.every(t => ownTiers.has(t))) n += 4;
+    for (const t of descendants) if (subTiers.has(t)) n += 2;
+    if (subTiers.size && descendants.length === subTiers.size && descendants.every(t => subTiers.has(t))) n += 3;
+    return n;
+  };
+  return visible.map((p, i) => ({ p, i, s: score(p) })).sort((a, b) => b.s - a.s || a.i - b.i).slice(0, Math.max(1, limit)).map(x => x.p);
 }
 
 /**
@@ -600,6 +684,8 @@ export interface RouteService {
   finishTurn(input: FinishTurnInput): Promise<{ notes: RouteNote[] }>;
   /** Ответ карточки подтверждения: согласие со сроком, пропуск ступени, ожидание, отмена. */
   answerConfirmation(input: AnswerConfirmationInput): Promise<AnswerConfirmationOutput>;
+  /** 0.6.0: ответ карточки выбора профиля (неизвестный ID модели треда). */
+  chooseProfile(input: { threadId: string; requested: string; profileId: string | null }): Promise<{ ok: boolean; notes: RouteNote[] }>;
   /** Провайдер следующего хода без побочных эффектов (мост выбирает штатный мост). */
   peekProvider(input: { threadId: string; projectId?: string | null; requestedModel?: string | null }): Promise<{ providerId: NativeProvider | null; modelId: string | null; stage: StageLabel | null; acp?: AcpRoute | null }>;
   /** Сводка или дельта для другой нативной сессии треда. */
@@ -982,9 +1068,14 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const flushMarks = (to: string) => { if (performance.now() - startMark > 1_000) deps.trace?.(`ход ${input.threadId} до подготовки (${to}): ${marks.join(', ')}`); };
       mark('состояние');
       // 0.3.9: в модели треда оказался ID модели CLI или неизвестный профиль — подбор вместо отказа.
-      const recovered = recoverProfile(config, deps.accounts(), input.requestedModel ?? stored.profileId ?? deps.profileHint?.(input.threadId) ?? config.profiles.find(p => p.enabled)?.id ?? 'auto', stored.profileId);
-      const requestedProfileId = recovered.profileId;
-      if (recovered.note) settingsNote = settingsNote ? `${settingsNote} ${recovered.note}` : recovered.note;
+      const requestedRaw = input.requestedModel ?? stored.profileId ?? deps.profileHint?.(input.threadId) ?? config.profiles.find(p => p.enabled)?.id ?? LEGACY_PROFILE_MAP[AUTO_MODEL_ID]!;
+      const recovered = recoverProfile(config, deps.accounts(), requestedRaw, stored.profileId);
+      // 0.6.0: неизвестный профиль, по которому владелец уже выбрал в карточке, — его выбор.
+      const choice = recovered.kind === 'unknown' && stored.profileChoice?.requested === requestedRaw && !unknownProfile(config, stored.profileChoice.profileId)
+        ? stored.profileChoice : null;
+      const requestedProfileId = choice ? choice.profileId : recovered.profileId;
+      const legacyOnce = recovered.kind === 'legacy' && stored.legacyNoted === requestedRaw;
+      const recoveredNote = (choice && !choice.fallback) || legacyOnce ? null : recovered.note;
       const projectId = input.projectId ?? info?.projectId ?? stored.engine.projectId;
       const bridgeHost = info?.hostId ?? stored.engine.homeHostId;
 
@@ -1009,6 +1100,32 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       // descendants ближайшего предка; явный выбор — только на этот тред. Деревья
       // без правила — как раньше, по своему профилю.
       const rule = await inheritedRule(config, input.threadId, info, input.requestedModel);
+      // 0.6.0: модель треда — неизвестный или обрезанный ID профиля: ход ждёт выбора
+      // владельца в карточке (2–3 ближайших профиля), а не уходит молча на другой профиль.
+      if (!rule && recovered.kind === 'unknown' && !choice) {
+        const prompt = choosePrompt(config, requestedRaw);
+        if (prompt) return { action: 'choose', prompt, notes: [] };
+      }
+      // 0.6.0: старый ID — новый профиль; модель треда переводится (строка — один раз).
+      // Под правилом предка профиль треда не действует — модель не трогаем.
+      if (!rule && recovered.kind === 'legacy' && !legacyOnce) {
+        if (input.requestedModel === requestedRaw) void deps.setThreadModel?.(input.threadId, recovered.profileId).catch(error => warn(`модель треда ${input.threadId}: ${String(error)}`));
+        stored = { ...stored, legacyNoted: requestedRaw };
+      }
+      if (recoveredNote && !(rule && recovered.kind === 'legacy')) settingsNote = settingsNote ? `${settingsNote} ${recoveredNote}` : recoveredNote;
+      // 0.6.0: подтред идёт по правилу родителя, а модель треда в BB — профиль родителя
+      // («[Только Opus] — (Neon → Codex)»): владелец видел «Только Opus». Модель треда
+      // переводится на ID правила (`chain:…` есть в каталоге как скрытый), строка — один раз.
+      // Ходы Codex приходят без модели треда — её спрашиваем у BB (один раз на правило).
+      if (rule && stored.ruleModel !== rule.profileId) {
+        const current = input.requestedModel ?? (deps.threadModel ? await deps.threadModel(input.threadId).catch(() => null) : null);
+        if (current && current !== rule.profileId) {
+          const ruleLine = ruleFollowLine(config, rule.profileId);
+          settingsNote = settingsNote ? `${settingsNote} ${ruleLine}` : ruleLine;
+          void deps.setThreadModel?.(input.threadId, rule.profileId).catch(error => warn(`модель подтреда ${input.threadId}: ${String(error)}`));
+        }
+        stored = { ...stored, ruleModel: rule.profileId };
+      }
       let profileId = rule ? rule.profileId : requestedProfileId;
       const codexChild = rule !== null && isSubthreadCodexId(rule.profileId);
       // Первый ход потомка на правиле Codex — только с заданием из 4 частей.
@@ -1746,7 +1863,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     const [config, stored] = await Promise.all([deps.loadConfig(), deps.load(threadId).catch(() => undefined)]);
     if (!stored) return null;
     // Codex-подтред (0.3.5): схема по «Подтред · Codex» без S11, как у его маршрута.
-    const profileId = stored.inherited ? stored.inherited.profileId : recoverProfile(config, deps.accounts(), stored.profileId ?? config.profiles.find(p => p.enabled)?.id ?? 'auto', null).profileId;
+    const profileId = stored.inherited ? stored.inherited.profileId : recoverProfile(config, deps.accounts(), stored.profileId ?? config.profiles.find(p => p.enabled)?.id ?? LEGACY_PROFILE_MAP[AUTO_MODEL_ID]!, null).profileId;
     const now = deps.now();
     const explained = explainProfile({ config, requestedModel: profileId, accounts: deps.accounts(), thread: stored.engine, health: withObserved(deps.health(config, threadId), stored.observed, now), now, ignoreHome: isSubthreadCodexId(profileId) });
     const subthreads = subthreadsPreview(config, profileId, deps.accounts(), withObserved(deps.health(config, threadId), null, now), now);
@@ -1784,7 +1901,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const { decision } = selectWithFallback({
         config, accounts: deps.accounts(), ceiling: stored.ceiling ?? null,
         thread: { ...stored.engine, turnId: `retry-${now}`, lastRunAt: stored.lastRun?.at ?? null }, health: withObserved(deps.health(config, threadId), stored.observed, now, stored.modelBlocks), now,
-      }, stored.inherited ? stored.inherited.profileId : recoverProfile(config, deps.accounts(), stored.profileId ?? config.profiles.find(p => p.enabled)?.id ?? 'auto', null).profileId, stored.inherited ?? null);
+      }, stored.inherited ? stored.inherited.profileId : recoverProfile(config, deps.accounts(), stored.profileId ?? config.profiles.find(p => p.enabled)?.id ?? LEGACY_PROFILE_MAP[AUTO_MODEL_ID]!, null).profileId, stored.inherited ?? null);
       switch (decision.kind) {
         case 'run':
         case 'confirm': return { kind: 'ready' };
@@ -1797,6 +1914,28 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     })().catch(error => { warn(`доступность для provider-retry ${threadId}: ${String(error)}`); return (ours ? { kind: 'ready' } : { kind: 'not-routed' }) as RetryAvailability; });
     // Свой тред и не успели — `ready`: следующий ход сам выберет ступень (или откажет с причиной).
     return Promise.race([fast, budget]);
+  }
+
+  /**
+   * 0.6.0: ответ карточки выбора профиля. Выбор запоминается в треде (пока модель треда —
+   * тот же неизвестный ID) и переводит модель треда; null — карточку показать нельзя:
+   * запасной подбор (сохранённый профиль треда или №1) со строкой в ленте.
+   */
+  async function chooseProfile(raw: { threadId: string; requested: string; profileId: string | null }): Promise<{ ok: boolean; notes: RouteNote[] }> {
+    return serial(raw.threadId, async () => {
+      const config = await deps.loadConfig();
+      const info = await deps.threadInfo(raw.threadId).catch(() => null);
+      const stored = (await deps.load(raw.threadId).catch(() => undefined)) ?? freshState(raw.threadId, info);
+      let profileId = raw.profileId;
+      const fallback = profileId === null;
+      if (profileId === null) profileId = recoverProfile(config, deps.accounts(), raw.requested, stored.profileId).profileId;
+      if (unknownProfile(config, profileId)) return { ok: false, notes: [] };
+      const ok = await deps.save(raw.threadId, { ...stored, profileChoice: { requested: raw.requested, profileId, fallback } }).then(() => true, error => { warn(`состояние треда: ${String(error)}`); return false; });
+      if (!ok) return { ok: false, notes: [] };
+      if (!fallback) await deps.setThreadModel?.(raw.threadId, profileId).catch(error => warn(`модель треда ${raw.threadId}: ${String(error)}`));
+      const name = profileName(config, profileId);
+      return { ok: true, notes: fallback ? [] : [{ kind: 'notice', message: `Профиль треда: «${name}» (выбран вместо «${raw.requested.slice(0, 80)}»)` }] };
+    });
   }
 
   async function answerConfirmation(raw: AnswerConfirmationInput): Promise<AnswerConfirmationOutput> {
@@ -1868,7 +2007,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     const [info, stored] = await Promise.all([deps.threadInfo(input.threadId).catch(() => null), deps.load(input.threadId).catch(() => undefined)]);
     const state = stored ?? freshState(input.threadId, info);
     const projectId = input.projectId ?? info?.projectId ?? state.engine.projectId;
-    const requested = recoverProfile(config, deps.accounts(), input.requestedModel ?? state.profileId ?? deps.profileHint?.(input.threadId) ?? config.profiles.find(p => p.enabled)?.id ?? 'auto', state.profileId).profileId;
+    const requested = recoverProfile(config, deps.accounts(), input.requestedModel ?? state.profileId ?? deps.profileHint?.(input.threadId) ?? config.profiles.find(p => p.enabled)?.id ?? LEGACY_PROFILE_MAP[AUTO_MODEL_ID]!, state.profileId).profileId;
     // Правило потомков предка (0.3.5) — тот же выбор, что у routeTurn.
     const rule = await inheritedRule(config, input.threadId, info, input.requestedModel ?? null);
     const capped = await capToCeiling(config, input.threadId, info, rule ? rule.profileId : requested);
@@ -1923,5 +2062,5 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
-  return { childRule, subthreadBypass, stageTurnInput, confirmTurnInput, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
+  return { childRule, subthreadBypass, stageTurnInput, confirmTurnInput, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
 }

@@ -229,7 +229,8 @@ export type ConfirmAnswer = z.infer<typeof confirmAnswerSchema>;
 
 // ---- Карточка решения при сбое (ход ждёт владельца) ----
 
-export const decisionActionIdSchema = z.enum(['retry', 'skip', 'wait', 'cancel']);
+/** 0.6.0: `profile-1…3` — выбор профиля треда (неизвестный ID модели), подпись кнопки — имя профиля. */
+export const decisionActionIdSchema = z.enum(['retry', 'skip', 'wait', 'cancel', 'profile-1', 'profile-2', 'profile-3']);
 export type DecisionActionId = z.infer<typeof decisionActionIdSchema>;
 
 export const decisionRequestSchema = z.object({

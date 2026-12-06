@@ -1737,3 +1737,37 @@ Opus 5.5 > Gemini 4 Neon > Codex (`chain.ts`).
 - `server.ts`: отметки готовности пишутся с версией (`v: 2`); отметка ACP-ступени без версии
   (старая проверка) не действует и перепроверяется в фоне сразу, а не через 10 минут.
 - Тест: `readiness.test.ts` («0.5.2: ACP-ступень Neon — готовность по штатному каталогу…»).
+
+## 0.6.0 — названия «[тред] — (подтреды)», старые ID — синонимы, set_model не уходит в CLI
+
+- `launcher/session-relay.ts`: `control_request set_model` от штатного моста Claude
+  (provider-claude-code 0.51 шлёт его, когда модель хода ≠ модели живой сессии) перехватывается.
+  Мост получает `control_response success`, порт `setModel` меняет профиль, следующий ход
+  решает `routeTurn` с ним (другая модель — новый процесс с `--resume`). ID каскада в CLI
+  не попадает ни аргументом, ни строкой stdin. Причина «Model '…' not found».
+- `chain.ts`: `chainProfileName` = «[own] — (sub | так же)», `chainProfileName05` — старая формула
+  для разовой миграции; `LEGACY_PROFILE_MAP`, `legacyTarget`, `findProfile` (свой ID, затем
+  замена), `ruleProfileName`, `allChainSegments`.
+- `config.ts`: старые встроенные ID из `profiles` убираются; метка `names-0.6` в
+  `offeredProfiles` — переименование 0.5 → 0.6 один раз (`renameChainProfile06`: только имя,
+  равное формуле 0.5).
+- `profiles.ts`: старых встроенных профилей нет; `selectedOnlyModels` — старые ID с именем
+  профиля-замены, `chain:<сегмент>` и `subthread-codex` — «По правилу родителя — (…)».
+- `engine.ts`: `resolveProfile` разворачивает старый ID; `codexOnlyChain` — у цепочки только
+  из Codex нет подтверждения, неизвестная квота — пробовать (если профиль не задал иное).
+- `bridge/route-service.ts`: `recoverProfile` → `kind` (`known | legacy | model | unknown`).
+  `legacy` — ход по замене, строка «Профиль X заменён на Y» один раз (`legacyNoted`),
+  `setThreadModel`. `unknown` без правила предка — `{action: 'choose', prompt}` (карточка
+  2–3 профилей, `nearestProfiles`); RPC `chooseProfile` сохраняет выбор (`profileChoice`) и
+  переводит модель треда; `null` — запасной подбор. Подтред под правилом предка: модель треда
+  → ID правила, строка «Подтред идёт по правилу родителя: (…)» (`ruleModel`, один раз на
+  правило; у ходов Codex без модели — `threadModel` из `defaultExecutionOptions`).
+- `bridge/server-register.ts`: `setThreadModel` = `bb.sdk.threads.update({threadId, model})`
+  (BB принимает selectedOnly ID).
+- `launcher/confirm.ts`, `bridge/feed.ts`, `bridge/wrapper.ts`: ветка `choose` — карточка
+  `requestDecision` с действиями `profile-1..3`; закрыли — ход закрыт ответом.
+- `resolve.ts`: имя профиля 0.5 и старый ID — синонимы. `bridge/adopt.ts`: модель по
+  умолчанию `ch-opus-neon-codex`.
+- Перевод существующих тредов — `scripts/migrations/cascade_060_thread_models.py` в bb-config
+  (шаг выпуска `cascade-0-6-thread-models`).
+- Тесты: `model-060.test.ts`, `launcher/set-model.test.ts`, `profiles-041.test.ts` («Только Codex»).

@@ -12,7 +12,7 @@
 // предка. Профиль без descendants ничего не меняет: потомки идут по своему профилю.
 import { AUTO_CODEX_CHILDREN_ID, AUTO_MODEL_ID, MODEL_ID_PREFIX, SUBTHREAD_CODEX_ID, type CascadeConfig, type Profile } from './contract.ts';
 import type { Decision } from './engine.ts';
-import { chainLabel, chainSubprofileId, isTier, parseChainSubprofileId, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
+import { LEGACY_PROFILE_MAP, chainLabel, findProfile, chainSubprofileId, isTier, parseChainSubprofileId, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
 import { parsePin } from './pins.ts';
 
 export const CODEX_PROVIDER_ID = 'codex';
@@ -87,10 +87,10 @@ export function descendantsOf(profile: Pick<Profile, 'descendants' | 'subthreads
  */
 export function descendantsRule(config: Pick<CascadeConfig, 'profiles'>, profileId: string | null | undefined): DescendantsRule | null {
   if (!profileId) return null;
-  const p = config.profiles.find(x => x.id === profileId && x.enabled);
-  if (!p) return null;
+  const p = findProfile(config.profiles, profileId);
+  if (!p || !p.enabled) return null;
   const target = descendantsOf(p);
-  if (!target || target === profileId) return null;
+  if (!target || target === p.id) return null;
   return { profileId: target, onExhausted: p.onDescendantsExhausted ?? 'wait' };
 }
 
@@ -138,7 +138,7 @@ export function codexUnavailableLine(reason: string): string {
 }
 
 /** Профиль, на который потомок уходит в режиме `fallback`. */
-export const SUBTHREAD_FALLBACK_PROFILE_ID = AUTO_MODEL_ID;
+export const SUBTHREAD_FALLBACK_PROFILE_ID = LEGACY_PROFILE_MAP[AUTO_MODEL_ID]!;
 
 function utcTime(at: number): string {
   return `${new Date(at).toISOString().slice(11, 16)} UTC`;
@@ -150,7 +150,7 @@ export function selfStart(config: Pick<CascadeConfig, 'profiles' | 'models' | 's
   if (isSubthreadCodexId(profileId)) return 'codex';
   const sub = parseChainSubprofileId(profileId);
   if (sub) return sub[0] ?? null;
-  const profile = config.profiles.find(p => p.id === profileId);
+  const profile = findProfile(config.profiles, profileId);
   if (profile?.policy === 'chain') {
     const start = profile.chain?.[0];
     return isTier(start) ? start : null;

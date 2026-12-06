@@ -115,6 +115,8 @@ function routeFixture(c: CascadeConfig) {
   return { routes: createRouteService(deps), store, tick: (ms: number) => { now += ms; } };
 }
 
+// 0.6.0: «Авто» — профиль «[Opus → Neon → Codex] — (так же)» (старый ID auto — его синоним).
+const AUTO06 = 'ch-opus-neon-codex';
 test('«Закреплено» → «Авто» в том же треде: та же ступень, та же сессия и файлы, без строки перехода; профиль — в окружении CLI', async () => {
   const c = withCodex();
   const fx = routeFixture(c);
@@ -128,21 +130,21 @@ test('«Закреплено» → «Авто» в том же треде: та 
   const before = fx.store.get('thr_pin')!;
   fx.tick(60_000);
   // Владелец выбрал «Авто»: Tru приоритетнее, но правило «не раньше N минут» держит ступень.
-  const r2 = await fx.routes.routeTurn({ ...turn, requestedModel: 'auto' });
+  const r2 = await fx.routes.routeTurn({ ...turn, requestedModel: AUTO06 });
   assert.ok(r2.action === 'run');
   if (r2.action !== 'run') return;
   assert.equal(r2.stepId, MAC_GW, 'ступень та же — сессия продолжается');
   assert.equal(r2.cwd, r1.cwd, 'та же папка ступени');
-  assert.equal(r2.env.BB_CASCADE_PROFILE, 'auto');
+  assert.equal(r2.env.BB_CASCADE_PROFILE, AUTO06);
   assert.ok(!r2.notes.some(n => n.kind === 'switch'), 'не переход');
   const after = fx.store.get('thr_pin')!;
-  assert.equal(after.profileId, 'auto');
+  assert.equal(after.profileId, AUTO06);
   assert.equal(after.engine.threadId, before.engine.threadId);
   assert.equal(after.engine.switchedAt, before.engine.switchedAt, 'отсчёт возврата не сброшен');
   assert.equal(after.workspace, before.workspace);
   // Через 30 минут «Авто» возвращается на Tru как обычный переход каскада.
   fx.tick(31 * 60_000);
-  const r3 = await fx.routes.routeTurn({ ...turn, requestedModel: 'auto' });
+  const r3 = await fx.routes.routeTurn({ ...turn, requestedModel: AUTO06 });
   assert.ok(r3.action === 'run' && r3.stepId === TRU_MAX);
 });
 
@@ -202,7 +204,10 @@ test('resolve: «Codex 6.2 на Tru», «на аккаунте vclaude», «Opus
   assert.deepEqual(r('Codex на маке'), { match: { profileId: pinId(MAC_CODEX, null), label: 'Mac · Codex' } });
   const opus = r('Opus');
   assert.ok('candidates' in opus && opus.candidates?.length === 3, 'Opus есть на трёх машинах');
-  assert.deepEqual(r('Opus → Neon · подтреды Neon'), { match: { profileId: 'ch-opus-neon.sub-neon', label: 'Opus → Neon · подтреды Neon' } });
+  const opusNeon = { match: { profileId: 'ch-opus-neon.sub-neon', label: '[Opus → Neon] — (Neon)' } };
+  assert.deepEqual(r('[Opus → Neon] — (Neon)'), opusNeon);
+  assert.deepEqual(r('Opus → Neon · подтреды Neon'), opusNeon, '0.6.0: прежнее имя — синоним');
+  assert.deepEqual(r('auto-no-codex'), opusNeon, '0.6.0: старый ID — синоним');
 });
 
 test('resolve: такой ступени нет — запасной путь со штатным провайдером и причиной', () => {

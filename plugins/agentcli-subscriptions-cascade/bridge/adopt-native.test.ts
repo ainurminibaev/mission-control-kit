@@ -43,7 +43,7 @@ const OPTS = { threadId: 'thr_src', dryRun: false, model: 'auto', prompt: 'ко�
 test('adopt --native: разбор аргументов — только один тред', () => {
   assert.ok('error' in parseAdoptArgs(['--native', '--project', 'p']));
   const parsed = parseAdoptArgs(['--native', '--thread', 'thr_src', '--dry-run', '--wait', '30', '--prompt', 'вопрос']);
-  assert.ok(!('error' in parsed) && parsed.native && parsed.waitSeconds === 30 && parsed.prompt === 'вопрос' && parsed.model === 'auto');
+  assert.ok(!('error' in parsed) && parsed.native && parsed.waitSeconds === 30 && parsed.prompt === 'вопрос' && parsed.model === 'ch-opus-neon-codex');
 });
 
 test('adopt --native --dry-run: план без изменений — то же окружение, сессия, профиль auto; живой тред не трогается', async () => {

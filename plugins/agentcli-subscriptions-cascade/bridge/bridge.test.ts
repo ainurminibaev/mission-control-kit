@@ -274,7 +274,7 @@ function routeFixture(options: { health?: Record<string, ReturnType<typeof exhau
   return { routes: createRouteService(deps), store, syncCalls, observed };
 }
 
-const turn = { threadId: 'thr_1', projectId: 'proj_1', provider: 'claude-code' as const, requestedModel: 'auto', cwd: '/srv/projects/proj' };
+const turn = { threadId: 'thr_1', projectId: 'proj_1', provider: 'claude-code' as const, requestedModel: 'ch-opus-neon-codex', cwd: '/srv/projects/proj' };
 
 test('маршрут: режим off — отказ с подсказкой; Tru свободен — ход здесь же без синхронизации', async () => {
   const off = routeFixture({ mode: 'off' });
@@ -343,7 +343,7 @@ test('маршрут S1: Tru исчерпан — ход на Mac, строка 
   assert.equal(r.local, false);
   assert.equal(r.cwd, '/opt/bbfs/proj');
   const { BB_CASCADE_MACHINES: machines, ...env } = r.env;
-  assert.deepEqual(env, { CASCADE_SYNC: '1', BB_CASCADE_PROFILE: 'auto', BB_CASCADE_STEP: MAC_GW, BB_CASCADE_HOME_HOST: TRU, BB_CASCADE_HOME_LABEL: 'Tru', BB_CASCADE_EXEC_HOST: MAC });
+  assert.deepEqual(env, { CASCADE_SYNC: '1', BB_CASCADE_PROFILE: 'ch-opus-neon-codex', BB_CASCADE_STEP: MAC_GW, BB_CASCADE_HOME_HOST: TRU, BB_CASCADE_HOME_LABEL: 'Tru', BB_CASCADE_EXEC_HOST: MAC });
   assert.match(machines ?? '', /Tru=host_tru/u);
   assert.match(r.whereNote ?? '', /^\[Каскад: этот ход выполняется на Mac/u, 'ход не на машине треда — строка «где я выполняюсь»');
   const kinds = r.notes.map(n => n.kind);
@@ -423,14 +423,14 @@ test('adopt: разбор аргументов, план, handoff и сняти�
     pendingRetries: async () => ['thr_c'],
     runPluginCli: async (pluginId, argv) => { calls.push([pluginId, ...argv]); return { exitCode: 0, stdout: pluginId === 'handoff' ? `new thread thr_new${argv[0]!.slice(4)}xyz1` : '', stderr: '' }; },
   };
-  const base = { stuck: true, threadId: null, projectId: null, dryRun: true, model: 'auto', providerId: 'subscriptions-cascade' };
+  const base = { stuck: true, threadId: null, projectId: null, dryRun: true, model: 'ch-opus-neon-codex', providerId: 'subscriptions-cascade' };
   const plan = await runAdopt(ports, base);
   assert.deepEqual(plan.map(i => [i.threadId, i.action]), [['thr_a', 'handoff'], ['thr_c', 'handoff'], ['thr_d', 'skip']]);
   assert.deepEqual(calls.filter(c => c[0] === 'handoff'), []);
   const done = await runAdopt(ports, { ...base, dryRun: false });
   assert.deepEqual(calls, [
-    ['handoff', 'thr_a', '--to', 'subscriptions-cascade', '--model', 'auto'], ['provider-retry', 'cancel', 'thr_a'],
-    ['handoff', 'thr_c', '--to', 'subscriptions-cascade', '--model', 'auto'], ['provider-retry', 'cancel', 'thr_c'],
+    ['handoff', 'thr_a', '--to', 'subscriptions-cascade', '--model', 'ch-opus-neon-codex'], ['provider-retry', 'cancel', 'thr_a'],
+    ['handoff', 'thr_c', '--to', 'subscriptions-cascade', '--model', 'ch-opus-neon-codex'], ['provider-retry', 'cancel', 'thr_c'],
   ]);
   assert.equal(done[0]!.newThreadId, 'thr_newaxyz1');
   assert.equal(done[0]!.retryCancelled, true);

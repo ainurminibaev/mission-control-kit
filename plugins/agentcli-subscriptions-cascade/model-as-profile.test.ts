@@ -40,21 +40,30 @@ test('ID модели CLI из таблицы → «только эта моде
   assert.equal((await w.routes.retryAvailability('thr_1')).kind, 'ready');
 });
 
-test('не модель таблицы — сохранённый профиль треда; нет и его — «Авто»; отказ, только если выбрать нечего', async () => {
+test('0.6.0: не модель таблицы — карточка выбора; без карточки — сохранённый профиль треда, нет его — №1; отказ, только если выбрать нечего', async () => {
   const c = config();
   const kept = world(c, { profileId: 'only-opus-5.5' });
+  const card = await turn(kept, 'something-unknown');
+  assert.ok(card.action === 'choose' && card.prompt.requested === 'something-unknown' && card.prompt.candidates.length >= 2 && card.prompt.candidates.length <= 3, JSON.stringify(card));
+  // Карточку показать нельзя — запасной подбор: сохранённый профиль треда (старый ID — по таблице).
+  assert.deepEqual(await kept.routes.chooseProfile({ threadId: 'thr_1', requested: 'something-unknown', profileId: null }), { ok: true, notes: [] });
   const r = await turn(kept, 'something-unknown');
-  assert.ok(r.action === 'run' && r.env.BB_CASCADE_PROFILE === 'only-opus-5.5', JSON.stringify(r));
-  assert.ok(r.notes.some(n => n.kind === 'notice' && /не найден — ход по прежнему профилю треда «only-opus-5\.5»/u.test(n.message)));
-  const fresh = await turn(world(c), 'something-unknown');
-  assert.ok(fresh.action === 'run' && fresh.stepId === TRU_MAX && fresh.env.BB_CASCADE_PROFILE === 'ch-opus.sub-neon', JSON.stringify(fresh));
-  assert.ok(fresh.notes.some(n => n.kind === 'notice' && /не найден — ход по «Только Opus · подтреды Neon»/u.test(n.message)));
+  assert.ok(r.action === 'run' && r.env.BB_CASCADE_PROFILE === 'ch-opus.sub-neon', JSON.stringify(r));
+  assert.ok(r.notes.some(n => n.kind === 'notice' && /не найден — ход по прежнему профилю треда «\[Только Opus\] — \(Neon\)»/u.test(n.message)), JSON.stringify(r.notes));
+  const fresh = world(c);
+  assert.equal((await turn(fresh, 'something-unknown')).action, 'choose');
+  await fresh.routes.chooseProfile({ threadId: 'thr_1', requested: 'something-unknown', profileId: null });
+  const f = await turn(fresh, 'something-unknown');
+  assert.ok(f.action === 'run' && f.stepId === TRU_MAX && f.env.BB_CASCADE_PROFILE === 'ch-opus.sub-neon', JSON.stringify(f));
+  assert.ok(f.notes.some(n => n.kind === 'notice' && /не найден — ход по «\[Только Opus\] — \(Neon\)»/u.test(n.message)));
   const none = { ...c, profiles: c.profiles.map(p => ({ ...p, enabled: false })) };
   assert.equal((await turn(world(none), 'something-unknown')).action, 'refuse');
 });
 
-test('recoverProfile: известный профиль, pin и m: — без подмены; модель находится и по имени', () => {
+test('recoverProfile: известный профиль, pin и m: — без подмены; старый ID — замена по таблице; модель находится и по имени', () => {
   const c = withCodexRow();
-  for (const id of ['auto', 'only-opus-5.5', `pin:${MAC_CODEX}`, 'm:gpt-6.2-sol']) assert.deepEqual(recoverProfile(c, ACCOUNTS, id, null), { profileId: id, note: null });
+  for (const id of ['ch-opus.sub-neon', `pin:${MAC_CODEX}`, 'm:gpt-6.2-sol']) assert.deepEqual(recoverProfile(c, ACCOUNTS, id, null), { profileId: id, note: null, kind: 'known' });
+  assert.deepEqual(recoverProfile(c, ACCOUNTS, 'auto', null), { profileId: 'ch-opus-neon-codex', note: 'Профиль «auto» заменён на «[Opus → Neon → Codex] — (так же)»', kind: 'legacy' });
+  assert.equal(recoverProfile(c, ACCOUNTS, 'only-opus-5.5', null).profileId, 'ch-opus.sub-neon');
   assert.equal(recoverProfile(c, ACCOUNTS, 'GPT-6.2 Sol', null).profileId, 'm:gpt-6.2-sol');
 });

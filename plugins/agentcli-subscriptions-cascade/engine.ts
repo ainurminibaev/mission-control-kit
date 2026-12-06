@@ -14,7 +14,7 @@ import type { StepHealth } from './limits.ts';
 import { effectiveModelId } from './models.ts';
 import { isPinId, pinnedProfile, stepTitle } from './pins.ts';
 import { isSubthreadCodexId, subthreadCodexProfile, chainSubprofile } from './subthreads.ts';
-import { CODEX_SUBTHREAD_MODEL, TIER_NAME, codexSubthreadPriority, higher, isChainSubprofileId, parseChainSubprofileId, profileProblem, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
+import { CODEX_SUBTHREAD_MODEL, TIER_NAME, codexSubthreadPriority, higher, isChainSubprofileId, legacyTarget, parseChainSubprofileId, profileProblem, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
 
 export type { StepHealth } from './limits.ts';
 export type HealthLookup = (stepId: string, modelId: string | null) => StepHealth;
@@ -132,6 +132,9 @@ export function resolveProfile(config: CascadeConfig, requestedModel: string): P
     const problem = profileProblem(found);
     return problem ? { kind: 'unavailable', reason: 'invalid-profile', detail: `Профиль «${found.name}»: ${problem}` } : found;
   }
+  // 0.6.0: старый ID (до 0.5.0) — новый профиль по таблице владельца.
+  const legacy = legacyTarget(requestedModel);
+  if (legacy) return resolveProfile(config, legacy);
   // 0.5.0: синтетический профиль подтредов `chain:<звенья>`.
   if (isChainSubprofileId(requestedModel)) {
     const tiers = parseChainSubprofileId(requestedModel);
@@ -170,8 +173,17 @@ export function modelPriority(config: CascadeConfig): ModelRow[] {
   return [...new Set([...listed, ...enabled])];
 }
 
+/**
+ * 0.6.0: цепочка только из Codex («[Только Codex] — (так же)», правило подтредов «(Codex)») —
+ * поведение прежнего only-codex: без подтверждения, неизвестная квота — пробовать. Владелец
+ * выбрал Codex сам; явные настройки профиля главнее.
+ */
+export function codexOnlyChain(profile: Pick<Profile, 'policy' | 'chain'>): boolean {
+  return profile.policy === 'chain' && profile.chain?.length === 1 && profile.chain[0] === 'codex';
+}
+
 export function stepConfirm(profile: Profile, step: Step): boolean {
-  return profile.confirm[step.id] ?? profile.confirmDefault ?? step.confirm;
+  return profile.confirm[step.id] ?? profile.confirmDefault ?? (codexOnlyChain(profile) ? false : step.confirm);
 }
 
 /**
@@ -358,7 +370,7 @@ export function selectStep(input: SelectInput): Decision {
     return { kind: 'unavailable', reason: 'no-steps' };
   }
   const resolved = resolveProfile(config, input.requestedModel);
-  const onUnknown = 'kind' in resolved ? undefined : resolved.onUnknown;
+  const onUnknown = 'kind' in resolved ? undefined : resolved.onUnknown ?? (codexOnlyChain(resolved) ? 'try' : undefined);
   // 0.3.7: ступень, на которой тред работал недавно, с неизвестной квотой — готова
   // («липкая»): прерванный ход или устаревшее показание не уводят тред на другую машину.
   // Исчерпание и недоступность — как раньше.

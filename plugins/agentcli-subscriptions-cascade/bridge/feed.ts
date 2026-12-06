@@ -6,11 +6,11 @@ import type { TurnPlan } from '../timeline/contract.ts';
 // Карточка подтверждения (confirm): timeline.requestConfirmation с транспортом
 // моста (bridgeAskPort → `interaction/request`). Одна карточка на тред: новая
 // снимает старую. Ответ, относящийся к другой карточке, — спросить заново.
-import type { BridgeAnswer } from '../launcher/confirm.ts';
+import type { BridgeAnswer, ChoiceAnswer } from '../launcher/confirm.ts';
 import {
   bridgeAskPort, createRouteTimeline, type ConfirmationDecision, type RouteDelta, type RouteTimeline, type RunHandle, type SwitchHandle, type WaitHandle,
 } from '../timeline/emitter.ts';
-import type { ConfirmPrompt, RouteNote } from './route-contract.ts';
+import type { ChoosePrompt, ConfirmPrompt, RouteNote } from './route-contract.ts';
 import type { FeedRenderer, InteractionSend } from './wrapper.ts';
 import { prepMessage } from './prep-progress.ts';
 
@@ -96,7 +96,33 @@ export function createTimelineFeed(options: { warn?(message: string): void; now?
       }
       return { action: 'unavailable', reason: 'ответ карточки не разобран' };
     },
+    async choose(threadId, prompt: ChoosePrompt, send, providerTurnId, signal) {
+      const feed = feedOf(threadId);
+      feed.turnId = providerTurnId;
+      feed.send = send;
+      const ids = ['profile-1', 'profile-2', 'profile-3'] as const;
+      const candidates = prompt.candidates.slice(0, ids.length);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const decision = await feed.timeline.requestDecision({
+          title: prompt.title, message: prompt.message,
+          actions: candidates.map((c, i) => ({ id: ids[i]!, label: c.name.length > 40 ? `${c.name.slice(0, 39)}…` : c.name })),
+        }, { signal });
+        const answer = choiceOf(decision.action, candidates, decision.action === 'dismissed' ? decision.reason : null);
+        if (answer !== 'retry') return answer;
+        options.warn?.(`карточка выбора профиля ${threadId}: ${decision.action === 'invalid' ? decision.reason : ''} — спрашиваю заново`);
+      }
+      return { action: 'unavailable', reason: 'ответ карточки не разобран' };
+    },
   };
+}
+
+/** 0.6.0: решение карточки выбора профиля → ответ исполнителю. */
+export function choiceOf(action: string, candidates: readonly { id: string }[], dismissedReason: string | null): ChoiceAnswer | 'retry' {
+  const match = /^profile-([1-3])$/u.exec(action);
+  if (match) { const c = candidates[Number(match[1]) - 1]; return c ? { action: 'pick', profileId: c.id } : 'retry'; }
+  if (action === 'invalid') return 'retry';
+  if (action === 'dismissed' && dismissedReason === 'unavailable') return { action: 'unavailable', reason: 'BB не показал карточку' };
+  return { action: 'dismissed' };
 }
 
 function apply(feed: ThreadFeed, note: RouteNote): void {

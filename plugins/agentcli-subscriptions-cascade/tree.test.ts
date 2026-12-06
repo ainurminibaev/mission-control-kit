@@ -86,7 +86,7 @@ test('Только Opus · подтреды Neon → Codex: без выбора 
 
 test('под Opus явные профиль и pin Opus разрешены, профиль Fable идёт по правилу родителя с причиной', async () => {
   const t = neonTree({ profile: 'thr_root', pin: 'thr_root', fable: 'thr_root' });
-  for (const [id, requested] of [['profile', 'only-opus-5.5'], ['pin', OPUS_PIN]] as const) {
+  for (const [id, requested] of [['profile', 'ch-opus-neon.sub-neon'], ['pin', OPUS_PIN]] as const) {
     const run = await t.turn(id, requested);
     assert.ok(run.action === 'run' && run.modelId === 'claude-opus-5-5', JSON.stringify(run));
     assert.equal(run.env.BB_CASCADE_PROFILE, requested);
@@ -151,16 +151,21 @@ test('0.5.0: режим fallback не поднимает подтред выше
   assert.ok(back.action === 'run' && back.providerId === 'codex' && back.stepId === MAC_CODEX, JSON.stringify(back));
 });
 
-test('descendants — любой профиль: потомки «Opus → Авто»-корня идут по «Только Opus 5.5»', async () => {
-  const c = cfg(null, x => ({ ...x, profiles: x.profiles.map(p => (p.id === 'fable-then-auto' ? { ...p, descendants: 'only-opus-5.5' } : p)) }));
-  const t = tree(c, 'fable-then-auto', { thr_child: 'thr_root' });
-  const r = await t.turn('thr_child', 'fable-then-auto');
-  assert.ok(r.action === 'run' && r.env.BB_CASCADE_PROFILE === 'only-opus-5.5', JSON.stringify(r));
+test('descendants — любой профиль: потомки Fable-корня идут по «[Только Opus] — (Neon)»', async () => {
+  const ROOT = 'ch-fable-opus-neon.sub-neon-codex';
+  const c = cfg(null, x => ({ ...x, profiles: x.profiles.map(p => {
+    if (p.id !== ROOT) return p;
+    const { descendantsChain: _d, ...rest } = p;
+    return { ...rest, descendants: 'ch-opus.sub-neon' };
+  }) }));
+  const t = tree(c, ROOT, { thr_child: 'thr_root' });
+  const r = await t.turn('thr_child', ROOT);
+  assert.ok(r.action === 'run' && r.env.BB_CASCADE_PROFILE === 'ch-opus.sub-neon', JSON.stringify(r));
 });
 
 test('настройки 0.3.4 (`subthreads: codex`) читаются как descendants: subthread-codex, режим wait', () => {
-  const c = normalizeConfig({ machines: [], steps: [], models: [], profiles: [{ id: PROFILE, name: 'X', subthreads: 'codex' }] });
-  const p = c.profiles.find(x => x.id === PROFILE)!;
+  const c = normalizeConfig({ machines: [], steps: [], models: [], profiles: [{ id: 'own-codex-children', name: 'X', subthreads: 'codex' }] });
+  const p = c.profiles.find(x => x.id === 'own-codex-children')!;
   assert.equal(descendantsOf(p), 'subthread-codex', '0.5.0: старый ID → цепочка подтредов Codex = прежнее правило');
   assert.equal(p.onDescendantsExhausted, 'wait');
   assert.equal(p.subthreads, undefined);

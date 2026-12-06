@@ -16,9 +16,9 @@ import { PassThrough } from 'node:stream';
 import { dirname } from 'node:path';
 import {
   answerConfirmationOutputSchema, routeNoteSchema, routeTurnAsyncOutputSchema, routeTurnOutputSchema, syncTurnAsyncOutputSchema,
-  type ConfirmPrompt, type LimitObservation, type NativeProvider, type RouteNote, type RouteTurnOutput, type RoutedTurn,
+  type ChoosePrompt, type ConfirmPrompt, type LimitObservation, type NativeProvider, type RouteNote, type RouteTurnOutput, type RoutedTurn,
 } from '../bridge/route-contract.ts';
-import { parseBridgeAnswer, resolveRoute, type BridgeAnswer } from './confirm.ts';
+import { parseBridgeAnswer, parseChoiceAnswer, resolveRoute, type BridgeAnswer, type ChoiceAnswer } from './confirm.ts';
 import { rewriteLine, runParkedCodex, startCodexRelay } from './codex-relay.ts';
 import { claudeSessionInfo, claudeSessionPath, flagValue, forkSessionLines, hasConversation, probeArgs, remoteArgs, remoteEnv, replaceModel, resumeOrStart } from './cli-args.ts';
 import { spawn } from 'node:child_process';
@@ -194,6 +194,30 @@ export function askBridge(io: Pick<LauncherIo, 'env'>, threadId: string, prompt:
   });
 }
 
+/** 0.6.0: карточка выбора профиля (неизвестный ID модели треда) — тем же сокетом моста. */
+export function askBridgeChoice(io: Pick<LauncherIo, 'env'>, threadId: string, prompt: ChoosePrompt, turnKey: string): Promise<ChoiceAnswer> {
+  const path = io.env[LAUNCHER_ENV.feed];
+  if (!path) return Promise.resolve({ action: 'unavailable', reason: 'мост каскада не дал сокет для карточки' });
+  return new Promise(resolve => {
+    let settled = false;
+    let buffer = '';
+    const finish = (answer: ChoiceAnswer) => { if (settled) return; settled = true; socket.destroy(); resolve(answer); };
+    const socket = connect(path);
+    socket.setEncoding('utf8');
+    socket.on('error', error => finish({ action: 'unavailable', reason: `сокет моста: ${error.message}` }));
+    socket.on('close', () => finish({ action: 'unavailable', reason: 'мост закрыл карточку без ответа' }));
+    socket.on('data', chunk => {
+      buffer += chunk;
+      const newline = buffer.indexOf('\n');
+      if (newline === -1) return;
+      let value: unknown = null;
+      try { value = JSON.parse(buffer.slice(0, newline)); } catch { /* ниже — unavailable */ }
+      finish(parseChoiceAnswer(value));
+    });
+    socket.on('connect', () => socket.write(`${JSON.stringify({ threadId, turnKey, choose: prompt })}\n`));
+  });
+}
+
 async function rememberRefusedInput(io: LauncherIo, threadId: string): Promise<void> {
   await callServer(io, 'rememberRefusedInput', { threadId }, 3_000)
     .catch(error => logLine(io, `rememberRefusedInput failed: ${String(error)}`));
@@ -218,6 +242,11 @@ function routeWithConfirm(io: LauncherIo, threadId: string, input: { provider: N
     }),
     ask: (prompt, key) => askBridge(io, threadId, prompt, key),
     answer: async a => answerConfirmationOutputSchema.parse(await callServer(io, 'answerConfirmation', { threadId, projectId, ...a }, 60_000)),
+    choose: (prompt, key) => askBridgeChoice(io, threadId, prompt, key),
+    chooseProfile: async c => {
+      const out = await callServer<{ ok?: unknown; notes?: unknown }>(io, 'chooseProfile', { threadId, ...c }, 60_000).catch(error => { logLine(io, `chooseProfile failed: ${String(error)}`); return null; });
+      return { ok: out?.ok === true, notes: Array.isArray(out?.notes) ? out!.notes as RouteNote[] : [] };
+    },
     feed: notes => sendFeed(io, threadId, notes),
     log: line => logLine(io, line),
   }, turnKey);
@@ -493,6 +522,7 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
   const sessionArgs = resumeOrStart(args, id => localSessionFile(io, id, null) !== null);
   if (sessionArgs.join('\0') !== args.join('\0')) logLine(io, `сессии ${sessionId} ещё нет — старт с --session-id вместо --resume`);
   const finishInfo = (r: RunRoute) => ({ threadId, projectId: io.env.BB_PROJECT_ID ?? null, stepId: r.stepId, hostId: r.hostId, probe: false });
+  let profile = requestedModel;
   return runSessionRelay(idle, sessionArgs, sessionId, {
     start: (r, childArgs, onLine) => stopWith(io, startStageChild(io, provider, r, childArgs, onLine, receipt => confirmTurnInput(io, threadId, receipt))),
     sessionExists: r => localSessionFile(io, sessionId, r.cwd) !== null,
@@ -501,7 +531,9 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
       await pullInterruptedSession(io, threadId, sessionId, r);
     },
     // Каждое новое сообщение пользователя — новый ход со своим turnKey.
-    routeTurn: () => routeWithConfirm(io, threadId, { provider, requestedModel, probe: false }),
+    routeTurn: () => routeWithConfirm(io, threadId, { provider, requestedModel: profile, probe: false }),
+    // 0.6.0: смена профиля в живой сессии (set_model моста) — профиль следующих ходов.
+    setModel: model => { profile = model; },
     rememberRefusedInput: () => rememberRefusedInput(io, threadId),
     // Лимит в ходе — отметка до ответа мосту: provider-retry сразу увидит свободную ступень.
     markLimits: async (r, limits) => { await callServer(io, 'turnLimits', { threadId, stepId: r.stepId, limits: limits.slice(-20) }, 10_000); },

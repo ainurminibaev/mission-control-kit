@@ -77,8 +77,21 @@ export function chainLabel(chain: readonly Tier[], part: 'thread' | 'sub' = 'thr
   return names.join(' → ');
 }
 
-/** Имя профиля по формуле владельца: «<цепочка треда> · подтреды <цепочка подтредов>». */
+/** Подпись подтредов, идущих той же цепочкой, что тред. */
+export const SAME_CHAIN_LABEL = 'так же';
+
+/**
+ * Имя профиля по формуле владельца (0.6.0): «[<цепочка треда>] — (<цепочка подтредов>)»;
+ * подтреды той же цепочкой — «(так же)»: «[Только Opus] — (Neon)», «[Только Neon] — (так же)».
+ */
 export function chainProfileName(chain: readonly Tier[], descendantsChain?: readonly Tier[] | null): string {
+  const own = chainLabel(chain, 'thread');
+  const sub = descendantsChain && !sameChain(chain, descendantsChain) ? chainLabel(descendantsChain, 'sub') : SAME_CHAIN_LABEL;
+  return `[${own}] — (${sub})`;
+}
+
+/** Имя профиля по формуле 0.5.x («Opus → Neon · подтреды Neon»): такое имя владелец не менял. */
+export function chainProfileName05(chain: readonly Tier[], descendantsChain?: readonly Tier[] | null): string {
   const own = chainLabel(chain, 'thread');
   return descendantsChain && !sameChain(chain, descendantsChain) ? `${own} · подтреды ${chainLabel(descendantsChain, 'sub')}` : own;
 }
@@ -92,6 +105,18 @@ export function chainProfileId(chain: readonly Tier[], descendantsChain?: readon
 /** ID синтетического профиля подтредов: `chain:neon-codex`. */
 export const chainSubprofileId = (chain: readonly Tier[]): string => `${CHAIN_PROFILE_PREFIX}${chain.join('-')}`;
 export const isChainSubprofileId = (id: string | null | undefined): boolean => typeof id === 'string' && id.startsWith(CHAIN_PROFILE_PREFIX);
+
+/** 0.6.0: подпись синтетического профиля подтредов в модели треда: «По правилу родителя — (Neon → Codex)». */
+export function ruleProfileName(chain: readonly Tier[]): string {
+  return `По правилу родителя — (${chainLabel(chain, 'sub')})`;
+}
+
+/** 0.6.0: все допустимые цепочки подтредов (отрезки ранга) — ID `chain:…` для каталога. */
+export function allChainSegments(): Tier[][] {
+  const out: Tier[][] = [];
+  for (const from of TIERS) for (const to of TIERS) { const seg = segment(from, to); if (seg.length) out.push(seg); }
+  return out;
+}
 
 /** `chain:neon-codex` → ['neon','codex']; неверный — null. */
 export function parseChainSubprofileId(id: string): Tier[] | null {
@@ -139,22 +164,37 @@ export function builtinChainProfiles(): Profile[] {
 export const BUILTIN_CHAIN_IDS: readonly string[] = BUILTIN_CHAINS.map(({ chain, sub }) => chainProfileId(chain, sub));
 
 /**
- * Старые ID профилей (до 0.5.0) → цепочки. Профиль остаётся в настройках со своим ID
- * (живые треды с BB_CASCADE_PROFILE), скрыт из выбора и исполняется по цепочке.
- * `only-*` по сути без изменений (одна модель).
+ * 0.6.0: старые ID профилей (до 0.5.0) → профиль из №1–12 (решение владельца 06.12.2026).
+ * Профилей со старыми ID в настройках больше нет: тред со старым ID ходит по новому профилю
+ * (строка «Профиль X заменён на Y», модель треда переводится), BB принимает старый ID как
+ * скрытый (selectedOnly). Пары без точного аналога согласованы: only-opus-5.5, only-fable-5.2
+ * (подтреды — Neon), auto-no-codex (подтреды — Neon), fable-* (тред до Neon, подтреды Neon/Neon → Codex).
  */
-export const LEGACY_CHAINS: Record<string, { chain: Tier[]; sub: Tier[] | null }> = {
-  auto: { chain: ['opus', 'neon', 'codex'], sub: null },
-  'opus-then-auto': { chain: ['opus', 'neon', 'codex'], sub: null },
-  'auto-no-codex': { chain: ['opus', 'neon'], sub: null },
-  'auto-codex-children': { chain: ['opus', 'neon', 'codex'], sub: ['codex'] },
-  'fable-then-auto': { chain: ['fable', 'opus', 'neon', 'codex'], sub: null },
-  'fable-no-codex': { chain: ['fable', 'opus', 'neon'], sub: null },
-  'fable-codex-children': { chain: ['fable', 'opus', 'neon', 'codex'], sub: ['codex'] },
-  'only-opus-5.5': { chain: ['opus'], sub: null },
-  'only-fable-5.2': { chain: ['fable'], sub: null },
-  'only-codex': { chain: ['codex'], sub: null },
+export const LEGACY_PROFILE_MAP: Readonly<Record<string, string>> = {
+  auto: 'ch-opus-neon-codex',
+  'opus-then-auto': 'ch-opus-neon-codex',
+  'auto-no-codex': 'ch-opus-neon.sub-neon',
+  'auto-codex-children': 'ch-opus-neon-codex.sub-codex',
+  'fable-then-auto': 'ch-fable-opus-neon.sub-neon-codex',
+  'fable-no-codex': 'ch-fable-opus-neon.sub-neon',
+  'fable-codex-children': 'ch-fable-opus-neon.sub-neon-codex',
+  'only-opus-5.5': 'ch-opus.sub-neon',
+  'only-fable-5.2': 'ch-fable.sub-neon',
+  'only-codex': 'ch-codex',
 };
+
+/** 0.6.0: профиль по ID; старого ID в настройках нет — профиль, которым его заменили. */
+export function findProfile<P extends { id: string }>(profiles: readonly P[], id: string | null | undefined): P | undefined {
+  if (!id) return undefined;
+  const own = profiles.find(p => p.id === id);
+  if (own) return own;
+  const target = legacyTarget(id);
+  return target ? profiles.find(p => p.id === target) : undefined;
+}
+
+/** Новый ID для старого; не старый ID — null. */
+export const legacyTarget = (id: string | null | undefined): string | null =>
+  typeof id === 'string' && Object.hasOwn(LEGACY_PROFILE_MAP, id) ? LEGACY_PROFILE_MAP[id]! : null;
 
 /** Модель строки таблицы → звено ранга; не из ранга (Sonnet, Haiku) — null. */
 export function tierOfRow(row: Pick<ModelRow, 'key' | 'providerId' | 'displayName'>): Tier | null {

@@ -11,7 +11,7 @@ import { selectStep } from './engine.ts';
 import { appendToUserLine, createRouteService, machinesEnv, whereLine, type RouteDeps, type StoredThreadState } from './bridge/route-service.ts';
 import { startCodexRelay } from './launcher/codex-relay.ts';
 
-test('0.5.0: существующие настройки — №1–12 в начало один раз; старые ID скрыты и исполняются цепочкой; свои имена сохраняются', () => {
+test('0.6.0: существующие настройки — №1–12 в начало один раз; старые ID убраны и исполняются профилем-заменой; свои имена сохраняются', () => {
   const old = normalizeConfig({ machines: [], steps: [], offeredProfiles: ['auto-codex-children'], models: [
     { key: 'opus-5.5', displayName: 'Opus 5.5', providerId: 'claude-code' }, { key: 'fable-5.2', displayName: 'Fable 5.2', providerId: 'claude-code' }], profiles: [
     { id: 'my-first', name: 'Мой первый' }, { id: 'auto', name: 'Лучшая модель · любая машина' }, { id: 'opus-then-auto', name: 'Opus, потом лучшая', policy: 'prefer-then-any', modelKey: 'opus-5.5' },
@@ -19,10 +19,8 @@ test('0.5.0: существующие настройки — №1–12 в нач
   assert.deepEqual(old.profiles.slice(0, 12).map(p => p.id), BUILTIN_CHAIN_IDS, '№1–12 первыми, по порядку');
   assert.deepEqual(old.profiles.slice(12).map(p => [p.id, p.name, p.policy, p.chain, p.hidden ?? false]), [
     ['my-first', 'Мой первый', 'chain', ['opus', 'neon', 'codex'], false],
-    ['auto', 'Opus → Neon → Codex (прежний)', 'chain', ['opus', 'neon', 'codex'], true],
-    ['opus-then-auto', 'Opus → Neon → Codex (прежний)', 'chain', ['opus', 'neon', 'codex'], true],
-    ['fable-then-auto', 'Мой Fable', 'chain', ['fable', 'opus', 'neon', 'codex'], true],
   ]);
+  assert.ok(!old.profiles.some(p => p.name.includes('(прежний)')));
   assert.equal(providerModels(old, [])[0]?.id ?? 'ch-opus.sub-neon', 'ch-opus.sub-neon');
   // Повторная нормализация ничего не меняет и не возвращает удалённое владельцем.
   assert.deepEqual(normalizeConfig(old).profiles, old.profiles);
@@ -30,19 +28,30 @@ test('0.5.0: существующие настройки — №1–12 в нач
   assert.ok(!again.profiles.some(p => p.id === 'ch-codex'));
 });
 
-test('скрытый «прежний» профиль не в списке моделей, но тред на нём ходит', () => {
+test('старый ID не в списке моделей, но тред на нём ходит по профилю-замене', () => {
   const c = normalizeConfig({ ...config(), profiles: [...config().profiles, { id: 'opus-then-auto', name: 'Opus → Авто', policy: 'prefer-then-any', modelKey: 'opus-5.5' }] });
   assert.ok(!providerModels(c, ACCOUNTS).some(m => m.id === 'opus-then-auto'));
   const d = selectStep({ config: c, requestedModel: 'opus-then-auto', accounts: ACCOUNTS, thread: thread(), health: () => ok, now: NOW });
   assert.ok(d.kind === 'run' && d.stepId === TRU_MAX);
 });
 
-test('«Только Codex»: ступени Codex любой машины, без подтверждения, неизвестная квота — пробовать', () => {
+test('«Только Codex» (ch-codex и старый only-codex): ступени Codex любой машины, без подтверждения, неизвестная квота — пробовать', () => {
   const unknown = { available: true, exhausted: false, unknown: true, resetsAt: null, reason: 'квота неизвестна' };
   const d = selectStep({ config: config(), requestedModel: 'only-codex', accounts: ACCOUNTS, thread: thread(), health: () => unknown, now: NOW });
   assert.ok(d.kind === 'run' && d.stepId === MAC_CODEX, JSON.stringify(d));
   const e = selectStep({ config: config(), requestedModel: 'only-codex', accounts: ACCOUNTS, thread: thread(), health: id => (id === MAC_CODEX ? exhausted(NOW + 60_000) : ok), now: NOW });
   assert.ok(e.kind === 'run' && e.stepId === UA_CODEX);
+  // 0.6.0: то же у нового ID и у правила подтредов «(Codex)»; явная настройка профиля главнее.
+  for (const id of ['ch-codex', 'chain:codex']) {
+    const n = selectStep({ config: config(), requestedModel: id, accounts: ACCOUNTS, thread: thread(), health: () => unknown, now: NOW });
+    assert.ok(n.kind === 'run' && n.stepId === MAC_CODEX, `${id}: ${JSON.stringify(n)}`);
+  }
+  const strict = config();
+  strict.profiles = strict.profiles.map(p => p.id === 'ch-codex' ? { ...p, confirmDefault: true, onUnknown: 'skip' as const } : p);
+  const s = selectStep({ config: strict, requestedModel: 'ch-codex', accounts: ACCOUNTS, thread: thread(), health: () => ok, now: NOW });
+  assert.equal(s.kind, 'confirm', 'владелец включил подтверждение — спрашиваем');
+  const other = selectStep({ config: config(), requestedModel: 'ch-opus-neon-codex', accounts: ACCOUNTS, thread: thread(), health: id => (id.includes('codex') ? ok : exhausted(null)), now: NOW });
+  assert.equal(other.kind, 'confirm', 'в длинной цепочке переход на Codex — с подтверждением, как раньше');
 });
 
 function world() {

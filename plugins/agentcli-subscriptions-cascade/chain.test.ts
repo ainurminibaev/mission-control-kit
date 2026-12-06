@@ -5,12 +5,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BUILTIN_CHAINS, BUILTIN_CHAIN_IDS, LEGACY_CHAINS, NEON_PROVIDER_ID, TIERS, chainProfileId, chainProfileName, constructorPairs,
+  BUILTIN_CHAINS, BUILTIN_CHAIN_IDS, LEGACY_PROFILE_MAP, NEON_PROVIDER_ID, TIERS, chainProfileId, chainProfileName, constructorPairs,
   neonModelId, neonVariant, profileProblem, segment, tierRank, validateChain, validateChainProfile, type Tier,
 } from './chain.ts';
 import { normalizeConfig } from './config.ts';
 import type { CascadeConfig } from './contract.ts';
-import { selectStep, type Decision, type HealthLookup } from './engine.ts';
+import { resolveProfile, selectStep, type Decision, type HealthLookup } from './engine.ts';
 import { ACCOUNTS, NOW, TRU, UA, account, config, exhausted, ok, thread, unknown } from './fixtures.ts';
 import type { StepHealth } from './limits.ts';
 import { neonWorks, offerNeonStep } from './neon.ts';
@@ -53,11 +53,11 @@ test('профиль: подтреды не стартуют выше треда
 test('профили №1–12: точные названия и порядок, №1 по умолчанию, №1–8 — «Топ»', () => {
   const names = BUILTIN_CHAINS.map(b => chainProfileName(b.chain, b.sub));
   assert.deepEqual(names, [
-    'Только Opus · подтреды Neon', 'Только Opus · подтреды Neon → Codex',
-    'Opus → Neon · подтреды Neon', 'Opus → Neon · подтреды Neon → Codex',
-    'Только Fable · подтреды Neon', 'Только Fable · подтреды Neon → Codex',
-    'Fable → Opus → Neon · подтреды Neon', 'Fable → Opus → Neon · подтреды Neon → Codex',
-    'Opus → Neon → Codex', 'Opus → Neon → Codex · подтреды Codex', 'Только Neon', 'Только Codex',
+    '[Только Opus] — (Neon)', '[Только Opus] — (Neon → Codex)',
+    '[Opus → Neon] — (Neon)', '[Opus → Neon] — (Neon → Codex)',
+    '[Только Fable] — (Neon)', '[Только Fable] — (Neon → Codex)',
+    '[Fable → Opus → Neon] — (Neon)', '[Fable → Opus → Neon] — (Neon → Codex)',
+    '[Opus → Neon → Codex] — (так же)', '[Opus → Neon → Codex] — (Codex)', '[Только Neon] — (так же)', '[Только Codex] — (так же)',
   ]);
   assert.deepEqual(BUILTIN_CHAINS.map(b => b.top), [...Array(8).fill(true), ...Array(4).fill(false)]);
   const profiles = defaultProfiles(config()).filter(p => !p.hidden);
@@ -210,19 +210,20 @@ test('конец цепочки исчерпан — ход ждёт сброс�
   assert.match(desc, /только вниз, конец исчерпан — ждёт сброса/u);
 });
 
-test('старые ID: скрыты из выбора, исполняются по новым цепочкам без прыжка вверх', () => {
-  const c = normalizeConfig({ ...withNeon(), profiles: withNeon().profiles });
-  for (const [id, want] of Object.entries(LEGACY_CHAINS)) {
-    const p = c.profiles.find(x => x.id === id);
-    if (!p) continue; // не все старые ID есть в каждой установке
-    assert.equal(p.hidden, true, `${id} скрыт`);
-    assert.deepEqual(p.chain, want.chain, `${id}: цепочка треда`);
+test('0.6.0: старые ID — профилей с ними в настройках нет, ход идёт по новому профилю из таблицы владельца', () => {
+  const legacyProfiles = Object.keys(LEGACY_PROFILE_MAP).map(id => ({ id, name: 'Авто', enabled: true, policy: 'any' as const, modelKey: null, stepOrder: null, excludedSteps: [], excludedProviders: [], confirm: {} }));
+  const c = normalizeConfig({ ...withNeon(), profiles: [...withNeon().profiles, ...legacyProfiles] });
+  for (const [id, target] of Object.entries(LEGACY_PROFILE_MAP)) {
+    assert.equal(c.profiles.some(p => p.id === id), false, `${id} убран из настроек`);
+    assert.ok(BUILTIN_CHAIN_IDS.includes(target), `${id} → ${target}: один из 12 профилей`);
+    const resolved = resolveProfile(c, id);
+    assert.ok(!('kind' in resolved), `${id} разрешается`);
+    assert.equal((resolved as { id: string }).id, target, `${id} → ${target}`);
   }
-  const auto = c.profiles.find(p => p.id === 'auto')!;
-  assert.deepEqual(auto.chain, ['opus', 'neon', 'codex'], '«Авто» больше не прыгает на Fable');
+  assert.ok(c.profiles.every(p => !p.name.includes('прежний')), '«(прежний)» нигде нет');
   for (const health of healthCombos(c)) {
     const pick = chosen(c, selectStep({ config: c, requestedModel: 'auto', accounts: NEON_ACCOUNTS, now: NOW, thread: thread(), health }));
-    if (pick) assert.ok(!isFable(pick.modelId), '«Авто» никогда не берёт Fable');
+    if (pick) assert.ok(!isFable(pick.modelId), '«auto» никогда не берёт Fable');
   }
 });
 

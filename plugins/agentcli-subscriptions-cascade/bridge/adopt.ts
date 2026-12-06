@@ -6,6 +6,12 @@
 // `--native --thread <id>` — без Handoff, та же сессия Claude (adopt-native.ts).
 // Чужие плагины вызываются по их CLI (REST сервера BB), их код не трогаем.
 
+import { LEGACY_PROFILE_MAP } from '../chain.ts';
+import { AUTO_MODEL_ID } from '../contract.ts';
+
+/** 0.6.0: «Авто» — «[Opus → Neon → Codex] — (так же)»; старый ID auto в BB не уходит. */
+const DEFAULT_MODEL = LEGACY_PROFILE_MAP[AUTO_MODEL_ID]!;
+
 export interface AdoptThread {
   id: string;
   title: string;
@@ -54,7 +60,7 @@ export interface AdoptItem {
 const NATIVE = new Set(['claude-code', 'codex']);
 
 export function parseAdoptArgs(argv: readonly string[]): AdoptOptions | { error: string } {
-  const out = { stuck: false, threadId: null as string | null, projectId: null as string | null, dryRun: false, model: 'auto', json: false, native: false, prompt: null as string | null, waitSeconds: 600 };
+  const out = { stuck: false, threadId: null as string | null, projectId: null as string | null, dryRun: false, model: DEFAULT_MODEL, json: false, native: false, prompt: null as string | null, waitSeconds: 600 };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     const value = () => { const v = argv[i + 1]; i += 1; return v ?? null; };
@@ -63,7 +69,7 @@ export function parseAdoptArgs(argv: readonly string[]): AdoptOptions | { error:
     else if (arg === '--json') out.json = true;
     else if (arg === '--thread') out.threadId = value();
     else if (arg === '--project') out.projectId = value();
-    else if (arg === '--model') out.model = value() ?? 'auto';
+    else if (arg === '--model') out.model = value() ?? DEFAULT_MODEL;
     else if (arg === '--native') out.native = true;
     else if (arg === '--prompt') out.prompt = value();
     else if (arg === '--wait') { const n = Number(value()); if (!Number.isFinite(n) || n < 0) return { error: '--wait <секунды>' }; out.waitSeconds = n; }

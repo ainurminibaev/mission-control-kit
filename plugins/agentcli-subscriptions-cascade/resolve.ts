@@ -8,7 +8,7 @@
 //   { fallback: { provider, machine, machineLabel, model, reason, nearest } }
 //                                           — такой ступени в каскаде нет:
 //     подтред запускается штатным провайдером с предупреждением.
-import { CODEX_SUBTHREAD_EFFORT, CODEX_SUBTHREAD_MODEL, parseChainSubprofileId } from './chain.ts';
+import { CODEX_SUBTHREAD_EFFORT, CODEX_SUBTHREAD_MODEL, LEGACY_PROFILE_MAP, chainProfileName05, isTier, parseChainSubprofileId } from './chain.ts';
 import type { CascadeConfig, DiscoveredAccount, ModelRow, Step } from './contract.ts';
 import { effectiveModelId } from './models.ts';
 import { parsePin, pinnedEntries, stepTitle, type BlockedModel, type PinEntry } from './pins.ts';
@@ -204,7 +204,12 @@ function resolveCore(input: ResolveInput): CoreResult {
 
   // Профиль по имени («Авто · без Codex», «auto»): просьба целиком — имя профиля.
   const whole = fold(input.text);
-  const named = config.profiles.find(p => p.enabled && (fold(p.name) === whole || fold(p.id) === whole));
+  // 0.6.0: прежние имена (0.5: «Opus → Neon · подтреды Neon») и старые ID («auto») — синонимы новых профилей.
+  const legacyId = Object.keys(LEGACY_PROFILE_MAP).find(id => fold(id) === whole);
+  const oldName = (p: CascadeConfig['profiles'][number]) => p.chain?.every(isTier) ? chainProfileName05(p.chain.filter(isTier), p.descendantsChain?.filter(isTier) ?? null) : null;
+  const named = config.profiles.find(p => p.enabled && (fold(p.name) === whole || fold(p.id) === whole))
+    ?? (legacyId ? config.profiles.find(p => p.enabled && p.id === LEGACY_PROFILE_MAP[legacyId]) : undefined)
+    ?? config.profiles.find(p => p.enabled && (n => n !== null && fold(n) === whole)(oldName(p)));
   if (named) return { match: { profileId: named.id, label: named.name } };
 
   // Аккаунт: «на аккаунте X» — явная просьба; иначе подпись ступени в тексте.

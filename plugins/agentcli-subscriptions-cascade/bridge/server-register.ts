@@ -352,6 +352,13 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
   const routes = createRouteService({
     adoptSeed,
     profileHint: threadId => profileHints.get(threadId) ?? null,
+    // 0.6.0: модель треда — штатно (sticky, со следующего хода): старый ID → новый, выбор в
+    // карточке, подтред на правиле родителя. BB принимает ID из каталога или selectedOnly.
+    setThreadModel: async (threadId, model) => { await bb.sdk.threads.update({ threadId, model }); },
+    threadModel: async threadId => {
+      const options = rec(await bb.sdk.threads.defaultExecutionOptions({ threadId } as never).catch(() => null));
+      return typeof options.model === 'string' && options.model ? options.model : null;
+    },
     configSeeded: deps.configSeeded,
     hostName: hostId => deps.hosts?.().find(h => h.hostId === hostId)?.name ?? null,
     threadTitle: async threadId => {
@@ -456,6 +463,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     syncTurn: input => input.async ? syncJobs.start(input) : routes.syncTurn(input),
     syncTurnResult: ({ ticket }) => syncJobs.result(ticket),
     answerConfirmation: input => routes.answerConfirmation(input),
+    chooseProfile: input => routes.chooseProfile(input),
     peekProvider: input => routes.peekProvider(input),
     handoffBrief: input => routes.handoffBrief(input),
     stageTurnInput: input => routes.stageTurnInput(input),

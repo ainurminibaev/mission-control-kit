@@ -1,99 +1,25 @@
 // Профили каскада: умолчания, заготовки «+ Профиль», подписи, список моделей
 // провайдера, превью «куда пошёл бы ход» и тестовый источник квоты.
 // Чистые функции; план и решение берутся только из движка (engine.ts).
-import { AUTO_MODEL_ID, SUBTHREAD_CODEX_ID, type CascadeConfig, type DiscoveredAccount, type Profile, type QuotaState, type Step, type TestQuotaEntry } from './contract.ts';
+import { SUBTHREAD_CODEX_ID, type CascadeConfig, type DiscoveredAccount, type Profile, type QuotaState, type Step, type TestQuotaEntry } from './contract.ts';
 import { buildPlan, explainProfile, profileSteps, stepConfirm, type Attempt, type Decision, type HealthLookup, type ThreadCascadeState } from './engine.ts';
 import type { StepHealth } from './limits.ts';
 import { parsePin, pinnedEntries, type BlockedModel } from './pins.ts';
 import { descendantsOf, isSubthreadCodexId } from './subthreads.ts';
 import { profileName } from './pins.ts';
 import {
-  BUILTIN_CHAIN_IDS, LEGACY_CHAINS, NEON_PROVIDER_ID, TIERS, builtinChainProfiles, chainProfile, chainProfileId, chainProfileName,
+  BUILTIN_CHAIN_IDS, LEGACY_PROFILE_MAP, findProfile, NEON_PROVIDER_ID, allChainSegments, chainSubprofileId, ruleProfileName, TIERS, builtinChainProfiles, chainProfile, chainProfileId, chainProfileName, chainProfileName05,
   TIER_NAME, chainLabel, parseChainSubprofileId, segment, tierOfRow, validateChainProfile, type Tier,
 } from './chain.ts';
 
 const PROVIDER_SHORT: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', 'gemini-cli': 'Gemini', [NEON_PROVIDER_ID]: 'Antigravity' };
 export const providerShort = (id: string) => PROVIDER_SHORT[id] ?? id;
 
-const OPUS = 'opus-5.5';
-const FABLE = 'fable-5.2';
-
-function profile(patch: Partial<Profile> & Pick<Profile, 'id' | 'name'>): Profile {
-  return { enabled: true, policy: 'any', modelKey: null, stepOrder: null, excludedSteps: [], excludedProviders: [], confirm: {}, ...patch };
-}
-
-/** 0.4.0: названия говорят о модели (ID профилей прежние). */
-export const thenBestName = (model: string) => `${model}, потом лучшая`;
-
-/** 0.4.1: «Авто <модель> · с Codex / без Codex / подтреды только Codex». */
-export const autoName = (model: string, variant: 'codex' | 'no-codex' | 'children') =>
-  `Авто ${model} · ${variant === 'codex' ? 'с Codex' : variant === 'no-codex' ? 'без Codex' : 'подтреды только Codex'}`;
-export const AUTO_NAME = autoName('Opus', 'codex');
-export const ONLY_CODEX_ID = 'only-codex';
-export const LEGACY_SUFFIX = ' (прежний)';
-
-/**
- * Профиль «Авто <модель>»: сначала модель на всех ступенях, потом лучшая (prefer-then-any).
- * Строки модели нет в таблице — лучшая модель по приоритету (any).
- */
-function autoProfile(id: string, model: { key: string; name: string } | null, variant: 'codex' | 'no-codex' | 'children'): Profile {
-  return profile({
-    id, name: autoName(model?.name ?? 'Opus', variant),
-    ...(model ? { policy: 'prefer-then-any' as const, modelKey: model.key } : {}),
-    ...(variant === 'no-codex' ? { excludedProviders: ['codex'] } : {}),
-    ...(variant === 'children' ? { descendants: SUBTHREAD_CODEX_ID, onDescendantsExhausted: 'wait' as const } : {}),
-  });
-}
-
-/** «Только Codex»: ступени Codex любой машины, без подтверждения, неизвестная квота — пробовать. */
-export function onlyCodexProfile(): Profile {
-  return profile({ id: ONLY_CODEX_ID, name: 'Только Codex', excludedProviders: ['claude-code'], confirmDefault: false, onUnknown: 'try' });
-}
-
-/**
- * Встроенные профили 0.4.1 по ID (для умолчаний и добавления в существующие настройки).
- * null — модели нет в таблице, профиль не создаётся.
- */
-export function builtinProfile(id: string, config: Pick<CascadeConfig, 'models'>): Profile | null {
-  const row = (key: string) => config.models.find(r => r.key === key);
-  const opus = row(OPUS) ? { key: OPUS, name: shortModel(row(OPUS)!.displayName) } : null;
-  const fable = row(FABLE) ? { key: FABLE, name: shortModel(row(FABLE)!.displayName) } : null;
-  switch (id) {
-    case AUTO_MODEL_ID: return autoProfile(id, opus, 'codex');
-    case 'auto-no-codex': return autoProfile(id, opus, 'no-codex');
-    case 'auto-codex-children': return autoProfile(id, opus, 'children');
-    case 'fable-then-auto': return fable ? autoProfile(id, fable, 'codex') : null;
-    case 'fable-no-codex': return fable ? autoProfile(id, fable, 'no-codex') : null;
-    case 'fable-codex-children': return fable ? autoProfile(id, fable, 'children') : null;
-    case `only-${OPUS}`: return row(OPUS) ? profile({ id, name: `Только ${row(OPUS)!.displayName}`, policy: 'only', modelKey: OPUS }) : null;
-    case `only-${FABLE}`: return row(FABLE) ? profile({ id, name: `Только ${row(FABLE)!.displayName}`, policy: 'only', modelKey: FABLE }) : null;
-    case ONLY_CODEX_ID: return onlyCodexProfile();
-    default: return null;
-  }
-}
-
-/** Порядок встроенных профилей 0.4.1. */
-export const BUILTIN_ORDER = [AUTO_MODEL_ID, 'auto-no-codex', 'auto-codex-children', 'fable-then-auto', 'fable-no-codex', 'fable-codex-children', `only-${OPUS}`, `only-${FABLE}`, ONLY_CODEX_ID] as const;
-
-/**
- * Прежние имена встроенных профилей (0.3.x «Авто…», 0.4.0 «Лучшая модель…»). Профиль с таким
- * именем владелец не менял — его можно привести к умолчанию 0.4.1.
- */
-const LEGACY_NAMES: Record<string, readonly string[]> = {
-  [AUTO_MODEL_ID]: ['Авто', 'Лучшая модель · любая машина'],
-  'auto-no-codex': ['Авто · без Codex', 'Лучшая модель · без Codex'],
-  'auto-codex-children': ['Авто · подтреды на Codex', 'Лучшая модель · подтреды на Codex'],
-  'fable-then-auto': ['Fable → Авто', 'Fable, потом лучшая'],
-  'opus-then-auto': ['Opus → Авто', 'Opus, потом лучшая'],
-};
-
 /**
  * 0.5.0: профиль до цепочек → цепочка «только вниз». Идемпотентно (профиль-цепочка не
  * меняется). Своё у владельца (ступени, порядок, исключения, подтверждения, выключатель)
- * сохраняется.
- * - старые встроенные ID (`LEGACY_CHAINS`): цепочка по таблице сопоставления, скрыт из
- *   выбора (живые треды с BB_CASCADE_PROFILE работают), не изменённое владельцем имя →
- *   имя цепочки с пометкой «(прежний)»;
+ * сохраняется. Профили со старыми встроенными ID (`LEGACY_PROFILE_MAP`) сюда не попадают:
+ * 0.6.0 убирает их из настроек (normalizeConfig), их треды ходят по новым профилям.
  * - свои профили владельца: `prefer-then-any X` → от X вниз (без Codex, если Codex
  *   исключён); `any` → от лучшей доступной профилю модели (Opus, без Codex — до Neon);
  *   `only X` — X (модель вне ранга, например Sonnet, остаётся «только X»: выше не идёт).
@@ -101,22 +27,11 @@ const LEGACY_NAMES: Record<string, readonly string[]> = {
  */
 export function migrateBuiltinProfile(p: Profile, config: Pick<CascadeConfig, 'models'>): Profile {
   if (p.policy === 'chain') return p;
-  const legacy = LEGACY_CHAINS[p.id];
   const { subthreads: _legacy, ...rest } = p;
   const keepDescendants = (prof: Profile): Profile => {
     const d = descendantsOf(p);
     return d && !prof.descendantsChain ? { ...prof, descendants: d, onDescendantsExhausted: p.onDescendantsExhausted ?? 'wait' } : prof;
   };
-  if (legacy) {
-    const ownName = !isOldBuiltinName(p, config);
-    const { descendants: _d, onDescendantsExhausted: _o, ...base } = rest;
-    return {
-      ...base, policy: 'chain', modelKey: null, chain: [...legacy.chain],
-      ...(legacy.sub ? { descendantsChain: [...legacy.sub], onDescendantsExhausted: 'wait' as const } : {}),
-      ...(legacy.chain[0] === 'codex' ? { onUnknown: p.onUnknown ?? 'try' } : {}),
-      name: ownName ? p.name : `${chainProfileName(legacy.chain, legacy.sub)}${LEGACY_SUFFIX}`, hidden: true,
-    };
-  }
   const row = p.modelKey ? config.models.find(r => r.key === p.modelKey) : null;
   const tier = row ? tierOfRow(row) : null;
   const noCodex = p.excludedProviders.includes('codex');
@@ -134,11 +49,16 @@ export function migrateBuiltinProfile(p: Profile, config: Pick<CascadeConfig, 'm
   return keepDescendants({ ...rest, policy: 'chain', modelKey: null, chain, ...(p.id === 'assistant-tru' ? { hidden: true } : {}) });
 }
 
-/** Имя профиля — одно из прежних имён встроенного (владелец его не менял). */
-function isOldBuiltinName(p: Profile, config: Pick<CascadeConfig, 'models'>): boolean {
-  if (LEGACY_NAMES[p.id]?.includes(p.name)) return true;
-  if (p.name === builtinProfile(p.id, config)?.name) return true;
-  return p.id === 'opus-then-auto' && p.name === `${thenBestName('Opus')}${LEGACY_SUFFIX}`;
+/**
+ * 0.6.0 (разово, метка `names-0.6` в offeredProfiles): имя профиля-цепочки по формуле 0.5.x
+ * («Opus → Neon · подтреды Neon») → по новой формуле («[Opus → Neon] — (Neon)»). Имя, которое
+ * владелец поменял сам, не трогается.
+ */
+export function renameChainProfile06(p: Profile): Profile {
+  if (p.policy !== 'chain' || !p.chain?.length) return p;
+  const chain = p.chain as Tier[];
+  const sub = (p.descendantsChain ?? null) as Tier[] | null;
+  return p.name === chainProfileName05(chain, sub) ? { ...p, name: chainProfileName(chain, sub) } : p;
 }
 
 /** Короткое имя модели для цепочек: «Opus 5.5» → «Opus». */
@@ -147,15 +67,11 @@ export function shortModel(displayName: string): string {
 }
 
 /**
- * Профили из коробки (0.4.1): «Авто Opus · с Codex / без Codex / подтреды только Codex»,
- * «Авто Fable · …», «Только Opus 5.5», «Только Fable 5.2», «Только Codex».
+ * Профили из коробки: №1–12 (chain.ts), №1 — по умолчанию, №1–8 — «Топ». 0.6.0: старых
+ * встроенных ID (до 0.5.0) среди них нет — треды с ними идут по LEGACY_PROFILE_MAP.
  */
-/** Профили из коробки 0.5.0: №1–12 (chain.ts), №1 — по умолчанию, №1–8 — «Топ». */
-export function defaultProfiles(config: Pick<CascadeConfig, 'models'>): Profile[] {
-  // Старые встроенные ID (до 0.5.0) — скрыты из выбора и исполняются по цепочке
-  // (LEGACY_CHAINS): треды и подтреды со старым BB_CASCADE_PROFILE работают.
-  const legacy = BUILTIN_ORDER.map(id => builtinProfile(id, config)).filter((p): p is Profile => p !== null).map(p => migrateBuiltinProfile(p, config));
-  return [...builtinChainProfiles(), ...legacy];
+export function defaultProfiles(_config?: Pick<CascadeConfig, 'models'>): Profile[] {
+  return builtinChainProfiles();
 }
 export { BUILTIN_CHAIN_IDS };
 
@@ -354,9 +270,20 @@ export function selectedOnlyModels(config: CascadeConfig, models: readonly Provi
     aliases.set(row.key, row.displayName);
     for (const cell of Object.values(row.cells)) if (cell.modelId) aliases.set(cell.modelId, row.displayName);
   }
-  // 0.5.0: скрытые профили (старые ID до цепочек, «Помощник · Tru») — BB принимает их для
-  // живых тредов с BB_CASCADE_PROFILE, в меню их нет.
+  // Скрытые профили («Помощник · Tru») — BB принимает их для живых тредов, в меню их нет.
   for (const p of config.profiles) if (p.enabled && p.hidden) aliases.set(p.id, p.name);
+  // 0.6.0: старые ID (до 0.5.0) — скрытые синонимы новых профилей: BB не отклоняет ход треда
+  // со старым ID до каскада («not available in this thread's model catalog»), каскад
+  // подставляет новый профиль. Подпись — имя нового профиля, без «(прежний)».
+  for (const [legacy, target] of Object.entries(LEGACY_PROFILE_MAP)) {
+    if (config.profiles.some(p => p.id === legacy)) continue;
+    const p = config.profiles.find(x => x.id === target && x.enabled);
+    if (p) aliases.set(legacy, p.name);
+  }
+  // 0.6.0: подтред по правилу родителя (`chain:…`, «Подтред · Codex») — модель треда в BB
+  // переводится на ID правила, чтобы было видно, по чему подтред реально идёт.
+  for (const chain of allChainSegments()) aliases.set(chainSubprofileId(chain), ruleProfileName(chain));
+  aliases.set(SUBTHREAD_CODEX_ID, ruleProfileName(['codex']));
   const visible = new Set(models.map(m => m.id));
   return [...aliases].filter(([id]) => !visible.has(id)).slice(0, 1000).map(([id, displayName]) => ({
     id, model: id, displayName, description: 'Выбранная ранее модель CLI. Маршрут определяет каскад.',
@@ -431,7 +358,7 @@ export function profilePreview(config: CascadeConfig, profileId: string, account
  * null — у профиля нет правила подтредов.
  */
 export function subthreadsPreview(config: CascadeConfig, profileId: string, accounts: readonly DiscoveredAccount[], health: HealthLookup, now: number) {
-  const p = config.profiles.find(x => x.id === profileId);
+  const p = findProfile(config.profiles, profileId);
   const target = p ? descendantsOf(p) : null;
   if (!p || !target || target === p.id) return null;
   const thread = { ...previewThread(), isSubthread: true };

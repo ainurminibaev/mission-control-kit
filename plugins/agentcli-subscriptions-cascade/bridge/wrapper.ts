@@ -23,13 +23,13 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveRoute, type BridgeAnswer } from '../launcher/confirm.ts';
+import { resolveRoute, type BridgeAnswer, type ChoiceAnswer } from '../launcher/confirm.ts';
 import { neonModelId, neonVariant } from '../chain.ts';
 import { inputReceiptItem } from '../launcher/input-receipt.ts';
 import { LAUNCHER_ENV } from '../launcher/main.ts';
 import { historyHint } from './context-brief.ts';
 import { CodexOwners, installChildRecorder } from './codex-owner.ts';
-import type { AcpRoute, AnswerConfirmationOutput, ConfirmPrompt, NativeSessions, ReplayTurnInput, RouteNote, RouteTurnOutput } from './route-contract.ts';
+import type { AcpRoute, AnswerConfirmationOutput, ChoosePrompt, ConfirmPrompt, NativeSessions, ReplayTurnInput, RouteNote, RouteTurnOutput } from './route-contract.ts';
 import { catalogFrom, selectedOnlyFrom } from './static-catalog.ts';
 import { isContinuation, NO_CONTEXT_BLOCK } from './handoff.ts';
 import {
@@ -75,6 +75,8 @@ export interface FeedRenderer {
    */
   endTurn?(threadId: string, providerTurnId: string | undefined): unknown[];
   confirm?(threadId: string, prompt: ConfirmPrompt, send: InteractionSend, providerTurnId: string | undefined, signal: AbortSignal): Promise<BridgeAnswer>;
+  /** 0.6.0: карточка выбора профиля (неизвестный ID модели треда). */
+  choose?(threadId: string, prompt: ChoosePrompt, send: InteractionSend, providerTurnId: string | undefined, signal: AbortSignal): Promise<ChoiceAnswer>;
 }
 
 /** Вызов RPC сервера каскада (REST BB_SERVER_URL). */
@@ -460,7 +462,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
 
   function feedLine(line: string, socket: Socket, signal: AbortSignal): void {
     if (!line.trim()) return;
-    let message: { threadId?: unknown; notes?: unknown; confirm?: unknown; whoami?: unknown; pid?: unknown; ppid?: unknown };
+    let message: { threadId?: unknown; notes?: unknown; confirm?: unknown; choose?: unknown; whoami?: unknown; pid?: unknown; ppid?: unknown };
     try { message = JSON.parse(line) as typeof message; } catch (error) { log(`feed: ${String(error)}`); return; }
     // Запускатель app-server Codex не знает свой тред (штатный мост Codex не передаёт
     // ему BB_THREAD_ID): мост отвечает по pid процесса (0.4.6, Д2). Служебный app-server
@@ -478,6 +480,12 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     if (message.confirm && typeof message.confirm === 'object') {
       void askConfirmation(threadId, message.confirm as ConfirmPrompt, signal)
         .catch(error => ({ action: 'unavailable', reason: error instanceof Error ? error.message : String(error) }) as BridgeAnswer)
+        .then(answer => { if (!socket.destroyed) socket.end(`${JSON.stringify(answer)}\n`); });
+      return;
+    }
+    if (message.choose && typeof message.choose === 'object') {
+      void askChoice(threadId, message.choose as ChoosePrompt, signal)
+        .catch(error => ({ action: 'unavailable', reason: error instanceof Error ? error.message : String(error) }) as ChoiceAnswer)
         .then(answer => { if (!socket.destroyed) socket.end(`${JSON.stringify(answer)}\n`); });
       return;
     }
@@ -522,6 +530,14 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     if (!threadOuter.has(threadId)) return { action: 'unavailable', reason: 'мост не знает сессию треда' };
     log(`confirm ${threadId} ${prompt.stepId}`);
     return options.feed.confirm(threadId, prompt, (payload, s) => requestInteraction(threadId, payload, s), threadTurn.get(threadId), signal);
+  }
+
+  /** 0.6.0: карточка выбора профиля в треде (неизвестный ID модели треда). */
+  async function askChoice(threadId: string, prompt: ChoosePrompt, signal: AbortSignal): Promise<ChoiceAnswer> {
+    if (!options.feed?.choose) return { action: 'unavailable', reason: 'лента каскада не подключена' };
+    if (!threadOuter.has(threadId)) return { action: 'unavailable', reason: 'мост не знает сессию треда' };
+    log(`choose ${threadId} ${prompt.requested}`);
+    return options.feed.choose(threadId, prompt, (payload, s) => requestInteraction(threadId, payload, s), threadTurn.get(threadId), signal);
   }
 
   // ---- Штатные мосты ----
@@ -772,6 +788,8 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       routeTurn: (key, refreshQuota) => server.call<RouteTurnOutput>('routeTurn', { threadId, provider: 'acp', requestedModel, cwd, turnKey: key, ...(refreshQuota ? { refreshQuota } : {}) }),
       ask: prompt => askConfirmation(threadId, prompt, signal),
       answer: a => server.call<AnswerConfirmationOutput>('answerConfirmation', { threadId, ...a }),
+      choose: prompt => askChoice(threadId, prompt, signal),
+      chooseProfile: c => server.call<{ ok: boolean; notes: RouteNote[] }>('chooseProfile', { threadId, ...c }),
       feed: async notes => { if (notes.length) emitNotes(threadId, notes); },
       log,
     }, turnKey);

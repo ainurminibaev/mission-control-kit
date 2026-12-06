@@ -113,6 +113,18 @@ export const confirmPromptSchema = z.object({
 });
 export type ConfirmPrompt = z.infer<typeof confirmPromptSchema>;
 
+/**
+ * 0.6.0: модель треда — неизвестный или обрезанный ID профиля. Ход не отказывает, а ждёт
+ * выбора владельца: карточка с 2–3 ближайшими профилями (кнопки — их имена).
+ */
+export const choosePromptSchema = z.object({
+  requested: text(200),
+  title: text(160).min(1),
+  message: text(400),
+  candidates: z.array(z.object({ id: text(160).min(1), name: text(160).min(1) })).min(1).max(3),
+});
+export type ChoosePrompt = z.infer<typeof choosePromptSchema>;
+
 export const routeTurnOutputSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('run'),
@@ -176,10 +188,16 @@ export const routeTurnOutputSchema = z.discriminatedUnion('action', [
     providerId: z.string(),
     notes: z.array(routeNoteSchema).default([]),
   }),
+  z.object({
+    /** 0.6.0: профиль треда неизвестен — исполнитель показывает карточку выбора, ответ — chooseProfile, затем routeTurn снова. */
+    action: z.literal('choose'),
+    prompt: choosePromptSchema,
+    notes: z.array(routeNoteSchema).default([]),
+  }),
 ]);
 export type RouteTurnOutput = z.infer<typeof routeTurnOutputSchema>;
-/** Итог хода после карточек подтверждения: запуск или отказ. */
-export type RoutedTurn = Exclude<RouteTurnOutput, { action: 'confirm' }>;
+/** Итог хода после карточек подтверждения и выбора профиля: запуск или отказ. */
+export type RoutedTurn = Exclude<RouteTurnOutput, { action: 'confirm' | 'choose' }>;
 
 /**
  * 0.4.6 (Д15): значение под схему — строки и массивы длиннее предела обрезаются по
@@ -393,6 +411,14 @@ export const executorRpcContract = defineRpcContract({
   turnProgress: { input: z.object({ threadId: z.string().min(1) }), output: z.object({ note: z.unknown().nullable() }) },
   /** Ответ карточки подтверждения: согласие со сроком, пропуск ступени, ожидание, отмена. */
   answerConfirmation: { input: answerConfirmationInputSchema, output: answerConfirmationOutputSchema },
+  /**
+   * 0.6.0: ответ карточки выбора профиля. profileId — выбранный профиль (модель треда
+   * переводится на него); null — карточку показать нельзя: ход по запасному подбору.
+   */
+  chooseProfile: {
+    input: z.object({ threadId: z.string().min(1), requested: z.string().max(200), profileId: z.string().max(160).nullable() }),
+    output: z.object({ ok: z.boolean(), notes: z.array(routeNoteSchema).default([]) }),
+  },
   /** Какой провайдер возьмёт следующий ход (без побочных эффектов) — мост выбирает штатный мост ступени. */
   peekProvider: {
     input: z.object({ threadId: z.string().min(1), projectId: z.string().nullable().default(null), requestedModel: z.string().nullable().default(null) }),

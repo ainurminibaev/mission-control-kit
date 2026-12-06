@@ -1,12 +1,14 @@
 import { SYNC_NOTE } from './sync/note-name.ts';
 // Умолчания и нормализация конфигурации. Чистые функции, без SDK.
 import type { Stage } from './adapter.ts';
-import { defaultProfiles, migrateBuiltinProfile } from './profiles.ts';
-import { BUILTIN_CHAIN_IDS, builtinChainProfiles, NEON_PROVIDER_ID } from './chain.ts';
+import { defaultProfiles, migrateBuiltinProfile, renameChainProfile06 } from './profiles.ts';
+import { BUILTIN_CHAIN_IDS, builtinChainProfiles, legacyTarget, NEON_PROVIDER_ID } from './chain.ts';
 import { SUBTHREAD_CODEX_ID, configSchema, stepSchema, type CascadeConfig, type Machine, type ModelRow, type Platform, type Step } from './contract.ts';
 
 /** 0.5.0: метка в `offeredProfiles` — профили №1–12 уже предложены этой установке. */
 export const CHAINS_OFFER = 'chains-0.5';
+/** 0.6.0: метка разового переименования профилей-цепочек по новой формуле. */
+export const NAMES_06_OFFER = 'names-0.6';
 
 export const DEFAULT_SHARED_PATH = '/opt/bbfs';
 export const DEFAULT_WINDOWS_SHARED_PATH = 'C:\\bbfs';
@@ -107,7 +109,9 @@ export function normalizeConfig(input: unknown): CascadeConfig {
   // Пустой список, оставленный владельцем, не заполняется заново.
   const hasProfiles = typeof input === 'object' && input !== null && Array.isArray((input as { profiles?: unknown }).profiles);
   // 0.3.4 → 0.3.5: `subthreads: 'codex'` — правило потомков `descendants: 'subthread-codex'`.
-  let profiles = (hasProfiles ? uniqueBy(config.profiles, p => p.id) : defaultProfiles({ models })).map(p => migrateBuiltinProfile(p, { models })).map(p => {
+  // 0.6.0: профилей со старыми встроенными ID (до 0.5.0) в настройках нет — их треды
+  // ходят по новым профилям (LEGACY_PROFILE_MAP). Идемпотентно.
+  let profiles = (hasProfiles ? uniqueBy(config.profiles, p => p.id) : defaultProfiles({ models })).filter(p => legacyTarget(p.id) === null).map(p => migrateBuiltinProfile(p, { models })).map(p => {
     if (p.subthreads !== 'codex') return p;
     const { subthreads: _legacy, ...rest } = p;
     return { ...rest, descendants: p.descendants ?? SUBTHREAD_CODEX_ID, onDescendantsExhausted: p.onDescendantsExhausted ?? 'wait' };
@@ -116,6 +120,10 @@ export function normalizeConfig(input: unknown): CascadeConfig {
   // (№1 — по умолчанию). Старые ID скрыты миграцией и работают. Удалённый владельцем
   // профиль не возвращается; пустой список владельца остаётся пустым.
   const offered = new Set(config.offeredProfiles);
+  // 0.6.0: в списке владельца были только старые встроенные ID — после их удаления он не
+  // пустеет (каскад без профилей не ходит): №1–12 добавляются.
+  const onlyLegacy = hasProfiles && config.profiles.length > 0 && profiles.length === 0;
+  if (onlyLegacy) profiles = builtinChainProfiles();
   if (!offered.has(CHAINS_OFFER)) {
     offered.add(CHAINS_OFFER);
     if (hasProfiles && profiles.length > 0) {
@@ -123,6 +131,12 @@ export function normalizeConfig(input: unknown): CascadeConfig {
       profiles = [...fresh, ...profiles];
     }
     for (const id of BUILTIN_CHAIN_IDS) offered.add(id);
+  }
+  // 0.6.0 (разово): имена профилей-цепочек по новой формуле «[тред] — (подтреды)»;
+  // имя, изменённое владельцем, остаётся.
+  if (!offered.has(NAMES_06_OFFER)) {
+    offered.add(NAMES_06_OFFER);
+    profiles = profiles.map(renameChainProfile06);
   }
   // 0.5.0: свой порядок ступеней у профиля (владелец его собрал) — новая ступень Neon туда
   // сама не попадает: исключена, пока владелец не поставит её в порядок.

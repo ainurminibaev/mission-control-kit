@@ -74,9 +74,10 @@ test('свежий тред на pin:<Codex>: app-server открывается 
 });
 
 test('настроек нет (переустановка): ход ждёт их появления, а не отказывает «профиль не найден»', async () => {
+  // Каскад по умолчанию после переустановки: свой профиль владельца ещё не загружен.
   const empty = config();
-  empty.profiles = empty.profiles.filter(p => p.id === 'auto');
   const full = config();
+  full.profiles = [...full.profiles, { ...full.profiles.find(p => p.id === 'ch-opus-neon-codex')!, id: 'own-profile', name: 'Свой' }];
   let current = empty;
   let seeded = true;
   let polls = 0;
@@ -84,17 +85,17 @@ test('настроек нет (переустановка): ход ждёт их
     loadConfig: async () => { polls += 1; if (polls > 3) { current = full; seeded = false; } return current; },
     configSeeded: async () => seeded,
   });
-  const r = await turn(w.routes, 'opus-then-auto');
+  const r = await turn(w.routes, 'own-profile');
   assert.ok(r.action === 'run', JSON.stringify(r));
   assert.ok(polls > 3, 'ждал настроек');
   // Настройки так и не появились — ход по «Авто» со строкой, а не отказ.
   const never = deps(empty, {}, { configSeeded: async () => true, settingsWaitMs: 3_000 });
-  const r2 = await turn(never.routes, 'opus-then-auto');
+  const r2 = await turn(never.routes, 'own-profile');
   assert.ok(r2.action === 'run' && r2.notes.some(n => n.kind === 'notice' && /Настроек каскада нет/u.test(n.message)), JSON.stringify(r2));
-  // Настройки есть, профиля нет — с 0.3.9 не отказ, а «Авто» со строкой (model-as-profile.test.ts).
+  // Настройки есть, профиля нет — с 0.6.0 не отказ, а карточка выбора профиля (model-060.test.ts).
   const real = deps(full, {}, { configSeeded: async () => false });
   const r3 = await turn(real.routes, 'no-such-profile');
-  assert.ok(r3.action === 'run' && r3.notes.some(n => n.kind === 'notice' && /«no-such-profile» не найден/u.test(n.message)), JSON.stringify(r3));
+  assert.ok(r3.action === 'choose' && r3.prompt.requested === 'no-such-profile', JSON.stringify(r3));
 });
 
 test('Codex «usage request failed (HTTP 403)» — «источник квоты ответил ошибкой», а не «шлюз»', () => {

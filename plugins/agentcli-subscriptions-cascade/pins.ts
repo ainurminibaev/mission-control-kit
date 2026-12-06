@@ -3,7 +3,7 @@
 // ступени ходит только туда; исчерпана — ждёт сброса или спрашивает владельца,
 // как «Только X». Профиль синтетический: в настройках не хранится, строится из
 // включённых ступеней и таблицы моделей при каждом выборе. Чистые функции.
-import { NEON_MODEL_NAME, NEON_PROVIDER_ID, TIER_NAME } from './chain.ts';
+import { NEON_MODEL_NAME, NEON_PROVIDER_ID, TIER_NAME, findProfile } from './chain.ts';
 import type { CascadeConfig, DiscoveredAccount, ModelRow, Profile, Step } from './contract.ts';
 import { effectiveModelId } from './models.ts';
 import { SUBTHREAD_CODEX_NAME, isSubthreadCodexId } from './subthreads.ts';
@@ -82,7 +82,7 @@ export function pinnedProfile(config: CascadeConfig, id: string): Profile | null
 /** Имя профиля по ID: из настроек, закреплённой ступени или сам ID. */
 export function profileName(config: CascadeConfig, id: string): string {
   if (isSubthreadCodexId(id)) return SUBTHREAD_CODEX_NAME;
-  return config.profiles.find(p => p.id === id)?.name ?? pinnedProfile(config, id)?.name ?? id;
+  return findProfile(config.profiles, id)?.name ?? pinnedProfile(config, id)?.name ?? id;
 }
 
 export interface PinEntry {

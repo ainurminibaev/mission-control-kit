@@ -4,7 +4,7 @@
 // (route-service, engine, config), чтобы его можно было прогнать на старом коде.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BUILTIN_CHAIN_IDS } from './chain.ts';
+import { BUILTIN_CHAIN_IDS, findProfile, legacyTarget } from './chain.ts';
 import type { CascadeConfig, Profile } from './contract.ts';
 import { normalizeConfig } from './config.ts';
 import { selectStep, type HealthLookup } from './engine.ts';
@@ -33,14 +33,12 @@ const GOOD_BRIEF = [
 
 /** Каскад из фикстур + профиль «подтреды на Codex» (на старом коде — вручную). */
 /** Режим «Codex исчерпан везде → на Авто» (0.3.5: по умолчанию — ждать). */
-const fallbackMode = (c: CascadeConfig): CascadeConfig => ({ ...c, profiles: c.profiles.map(p => (p.id === PROFILE ? { ...p, onDescendantsExhausted: 'fallback' as const } : p)) });
+// 0.6.0: старого ID в настройках нет — он ходит по «[Opus → Neon → Codex] — (Codex)».
+const PROFILE_TARGET = legacyTarget(PROFILE)!;
+const fallbackMode = (c: CascadeConfig): CascadeConfig => ({ ...c, profiles: c.profiles.map(p => (p.id === PROFILE_TARGET ? { ...p, onDescendantsExhausted: 'fallback' as const } : p)) });
 
 function cfg(patch: (c: CascadeConfig) => CascadeConfig = c => c): CascadeConfig {
-  const c = config();
-  if (!c.profiles.some(p => p.id === PROFILE)) {
-    c.profiles.push({ id: PROFILE, name: 'Авто · подтреды на Codex', enabled: true, policy: 'any', modelKey: null, stepOrder: null, excludedSteps: [], excludedProviders: [], confirm: {}, subthreads: 'codex' } as Profile);
-  }
-  return patch(c);
+  return patch(config());
 }
 
 function parentState(profileId: string): StoredThreadState {
@@ -170,7 +168,7 @@ for (const { name, profile } of PARENT_PROFILES) {
       const base = await turn(harness({ parentProfile: null, brief: 'без goal и разделов' }), CHILD, childModel);
       assert.deepEqual(r, base, `${name} → подтред ${childModel}`);
       assert.equal(r.action, 'run');
-      assert.ok(r.action === 'run' && r.env.BB_CASCADE_PROFILE === childModel, 'профиль подтреда — свой');
+      assert.ok(r.action === 'run' && r.env.BB_CASCADE_PROFILE === (legacyTarget(childModel) ?? childModel), 'профиль подтреда — свой (старый ID — по таблице 0.6.0)');
       assert.ok(r.action === 'run' && r.stepId === TRU_MAX, 'S11: машина родителя');
       assert.deepEqual(h.eventsRead, [], 'задание не читается');
     }
@@ -196,13 +194,14 @@ test('сам тред на «подтреды на Codex» ходит как «�
   // Отличаются подписи профиля, включая заголовок сохранённого плана.
   const strip = (r: typeof own) => ({
     ...r, env: {},
-    notes: r.notes.map(note => {
+    // 0.6.0: строка о замене старого ID называет свой ID — она отличается по определению.
+    notes: r.notes.filter(note => !(note.kind === 'notice' && /заменён на/u.test(note.message))).map(note => {
       if ('plan' in note && note.plan) return { ...note, plan: { ...note.plan, profile: '' } };
       return note.kind === 'state' ? { ...note, profileId: 'auto' } : note;
     }),
   });
   const runPlan = (r: typeof own) => r.notes.find(note => note.kind === 'run')?.plan;
-  assert.equal(runPlan(own)?.profile, c.profiles.find(profile => profile.id === PROFILE)?.name);
+  assert.equal(runPlan(own)?.profile, findProfile(c.profiles, PROFILE)?.name);
   assert.notEqual(runPlan(own)?.profile, runPlan(auto)?.profile);
   assert.deepEqual(strip(own), strip(auto));
   assert.deepEqual(h.eventsRead, []);
@@ -221,10 +220,10 @@ test('0.3.5: правило идёт вглубь — внук Codex-подтр�
 
 // ---- Настройки ----
 
-test('0.5.0: №1–12 добавляются в существующие настройки один раз; старые встроенные заново не добавляются; удалённый не возвращается; пустой список — пустой', () => {
+test('0.5.0: №1–12 добавляются в существующие настройки один раз; старые встроенные (0.6.0) убираются; удалённый не возвращается; пустой список — пустой', () => {
   const old = { machines: [], steps: [], models: [], profiles: [{ id: 'auto', name: 'Авто' }] };
   const first = normalizeConfig(old);
-  assert.deepEqual(first.profiles.map(p => p.id), [...BUILTIN_CHAIN_IDS, 'auto']);
+  assert.deepEqual(first.profiles.map(p => p.id), [...BUILTIN_CHAIN_IDS]);
   const removed = normalizeConfig({ ...first, profiles: first.profiles.filter(p => p.id !== 'ch-codex') });
   assert.ok(!removed.profiles.some(p => p.id === 'ch-codex'));
   assert.deepEqual(normalizeConfig({ machines: [], steps: [], models: [], profiles: [] }).profiles, []);

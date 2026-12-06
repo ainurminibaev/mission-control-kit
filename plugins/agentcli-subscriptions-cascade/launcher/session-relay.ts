@@ -41,6 +41,12 @@ export interface RelayPorts {
   markModelUnavailable?(route: Extract<RoutedTurn, { action: 'run' }>, reason: string): Promise<void>;
   finishTurn(route: Extract<RoutedTurn, { action: 'run' }>, info: { exitCode: number | null; limits: LimitObservation[]; transportError: string | null; durationMs: number; sessionOnStage?: boolean }): Promise<void>;
   feed(notes: readonly RouteNote[]): Promise<void>;
+  /**
+   * 0.6.0: мост сменил модель треда посреди сессии (`control_request set_model`). Модель
+   * треда — профиль каскада, CLI его не знает («Model '…' not found»): запрос в CLI не идёт,
+   * профиль запоминается для решения следующего хода (routeTurn), мосту — успех.
+   */
+  setModel?(model: string): void;
   limitFromLine(line: string): LimitObservation | null;
   stdin: NodeJS.ReadableStream;
   stdout: { write(data: string): unknown };
@@ -71,6 +77,22 @@ const sameStage = (a: RunRoute, b: RunRoute) => a.stepId === b.stepId && a.hostI
 function parse(line: string): Record<string, unknown> | null {
   if (!line.startsWith('{')) return null;
   try { return JSON.parse(line) as Record<string, unknown>; } catch { return null; }
+}
+
+/**
+ * 0.6.0: `control_request set_model` от штатного моста → модель из запроса; иначе null.
+ * Мост шлёт его, когда модель хода отличается от модели живой сессии (смена профиля в треде).
+ */
+export function setModelRequest(message: Record<string, unknown> | null): { requestId: string; model: string } | null {
+  if (message?.type !== 'control_request' || typeof message.request_id !== 'string') return null;
+  const request = message.request as Record<string, unknown> | undefined;
+  if (request?.subtype !== 'set_model') return null;
+  return { requestId: message.request_id, model: typeof request.model === 'string' ? request.model : '' };
+}
+
+/** Ответ мосту на set_model в форме Claude Code (как ответил бы CLI). */
+export function setModelResponse(requestId: string, model: string): string {
+  return JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: { model } } });
 }
 
 function requestIdOf(message: Record<string, unknown>): string | null {
@@ -342,7 +364,20 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
   let inputEnded = false;
   let wakeReader: (() => void) | null = null;
   let bypass = false;
+  // 0.6.0: смена модели треда в живой сессии — профиль каскада в CLI не уходит никогда.
+  // Ход после неё решает routeTurn с новым профилем (другая ступень или модель — новый
+  // процесс с `--resume` и моделью ступени).
+  const interceptSetModel = (line: string): boolean => {
+    const request = setModelRequest(parse(line));
+    if (!request) return false;
+    ports.log(`set_model ${request.model || '-'}: профиль следующего хода, в CLI не передаётся`);
+    if (request.model) ports.setModel?.(request.model);
+    const answer = setModelResponse(request.requestId, request.model);
+    out = out.then(() => { ports.stdout.write(`${answer}\n`); });
+    return true;
+  };
   const passThrough = (line: string) => {
+    if (interceptSetModel(line)) return;
     if (childExit) { ports.log(`drop line for dead stage CLI: ${line.slice(0, 120)}`); return; }
     child.write(line);
   };
@@ -363,6 +398,7 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
   for await (const line of lines()) {
     const message = parse(line);
     const isUser = message?.type === 'user';
+    if (!isUser && interceptSetModel(line)) continue;
     if (!sawUser && !isUser) { preamble.push(line); child.write(line); continue; }
     if (isUser && !turnActive && pendingRefusal) {
       // Первое сообщение: каскад уже ответил отказом с автоповтором (процесс CLI здесь — только для начала сессии).

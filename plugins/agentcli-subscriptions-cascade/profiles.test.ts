@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { findProfile } from './chain.ts';
 import { normalizeConfig } from './config.ts';
 import { explainProfile, selectStep, type HealthLookup } from './engine.ts';
 import { ACCOUNTS, MAC_CODEX, MAC_GW, NOW, TRU_MAX, UA_CODEX, UA_PRO, config, exhausted, ok, thread, unknown } from './fixtures.ts';
@@ -8,13 +9,14 @@ import {
   describeProfile, duplicateProfile, constructorProfile, previewLookup, profilePreview, providerModels, quotaLookupFor, testQuotaLookup, usesTestQuota,
 } from './profiles.ts';
 
-const describe = (id: string, c = config()) => describeProfile(c, c.profiles.find(p => p.id === id)!, ACCOUNTS);
+const describe = (id: string, c = config()) => describeProfile(c, findProfile(c.profiles, id)!, ACCOUNTS);
 
 test('подпись профиля (0.5.0): цепочка, старт, только вниз и правило подтредов', () => {
   assert.equal(describe('auto'), 'Opus → Neon → Codex. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса; Codex — с подтверждением');
-  assert.equal(describe('auto-no-codex'), 'Opus → Neon. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса, без Codex');
-  assert.equal(describe('fable-then-auto'), 'Fable → Opus → Neon → Codex. Старт: Fable · Tru; только вниз, конец исчерпан — ждёт сброса; Codex — с подтверждением');
-  assert.equal(describe('only-opus-5.5'), 'Только Opus. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса');
+  // 0.6.0: старые ID описываются профилем-заменой (таблица владельца).
+  assert.equal(describe('auto-no-codex'), 'Opus → Neon. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса. Подтреды по умолчанию — Neon; конец исчерпан — подтред ждёт сброса');
+  assert.equal(describe('fable-then-auto'), 'Fable → Opus → Neon. Старт: Fable · Tru; только вниз, конец исчерпан — ждёт сброса. Подтреды по умолчанию — Neon → Codex; конец исчерпан — подтред ждёт сброса');
+  assert.equal(describe('only-opus-5.5'), 'Только Opus. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса. Подтреды по умолчанию — Neon; конец исчерпан — подтред ждёт сброса');
   assert.match(describe('ch-opus.sub-neon-codex'), /^Только Opus\. Старт: Opus · Tru.*Подтреды по умолчанию — Neon → Codex; конец исчерпан — подтред ждёт сброса$/u);
   assert.match(describe('ch-opus-neon-codex.sub-codex'), /Потомки — только Codex на любой машине, без подтверждения, задание из 4 частей/u);
   const c = config();
@@ -50,7 +52,7 @@ test('список моделей провайдера = включённые п
 test('умолчания только для конфигурации без профилей; пустой список владельца сохраняется', () => {
   const legacy = normalizeConfig({ machines: [], steps: [], models: [{ key: 'opus-5.5', displayName: 'Opus 5.5', providerId: 'claude-code' }] });
   assert.deepEqual(legacy.profiles.filter(p => !p.hidden).map(p => p.id).slice(0, 2), ['ch-opus.sub-neon', 'ch-opus.sub-neon-codex']);
-  assert.deepEqual(legacy.profiles.filter(p => p.hidden).map(p => p.id), ['auto', 'auto-no-codex', 'auto-codex-children', 'only-opus-5.5', 'only-codex']);
+  assert.deepEqual(legacy.profiles.filter(p => p.hidden).map(p => p.id), [], '0.6.0: старых встроенных ID нет');
   assert.deepEqual(normalizeConfig({ ...legacy, profiles: [] }).profiles, []);
 });
 
@@ -58,7 +60,7 @@ test('«+ Профиль»: конструктор цепочек и дубли�
   const c = config();
   const made = constructorProfile(c, { from: 'fable', to: 'opus' }, { from: 'neon', to: 'codex' });
   assert.ok(!('error' in made));
-  if (!('error' in made)) assert.deepEqual([made.profile.id, made.profile.name, made.existing], ['ch-fable-opus.sub-neon-codex', 'Fable → Opus · подтреды Neon → Codex', false]);
+  if (!('error' in made)) assert.deepEqual([made.profile.id, made.profile.name, made.existing], ['ch-fable-opus.sub-neon-codex', '[Fable → Opus] — (Neon → Codex)', false]);
   const first = c.profiles[0]!;
   const copy = duplicateProfile(first, c);
   assert.deepEqual([copy.id, copy.name], [`${first.id}-copy`, `${first.name} (копия)`]);
@@ -93,7 +95,7 @@ test('схема «i» строится из движка: отмеченная 
   const states: StepHealth[] = [ok, unknown, exhausted(NOW + 3_600_000), exhausted(null)];
   const steps = [TRU_MAX, MAC_GW, UA_PRO, MAC_CODEX, UA_CODEX];
   const c = config();
-  c.profiles.find(p => p.id === 'fable-then-auto')!.excludedSteps = [UA_PRO];
+  findProfile(c.profiles, 'fable-then-auto')!.excludedSteps = [UA_PRO];
   let checked = 0;
   for (const profile of c.profiles) {
     // Все сочетания четырёх состояний на первых трёх ступенях × два состояния Codex.
@@ -114,7 +116,7 @@ test('схема «i» строится из движка: отмеченная 
     }
   }
   assert.equal(checked, c.profiles.length * 128);
-  assert.equal(c.profiles.length, 21, '№1–12 и 9 старых ID');
+  assert.equal(c.profiles.length, 12, '№1–12, старых ID нет (0.6.0)');
 });
 
 test('тестовая квота своего треда: главнее общей, действует без общего флага, исчерпание с прошедшим сбросом — «лимит есть»', () => {
