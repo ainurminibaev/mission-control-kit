@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.66.0",
+  "title": "Каскад 0.5: Neon, цепочки только вниз; лимиты Antigravity; очередь сообщений",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "cascade-0-5-neon",
+      "title": "Каскад подписок 0.5.0 — ступень Neon (Antigravity), цепочки «только вниз», профили «тред + подтреды»",
+      "component": "agentcli-subscriptions-cascade",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "agentcli-subscriptions-cascade",
+        "0.5.0"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "agentcli-subscriptions-cascade",
+        "0.5.0"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "agentcli-subscriptions-cascade",
+        "0.5.0"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег agentcli-subscriptions-cascade/v0.4.25.",
+      "requiresPlugins": [
+        {
+          "id": "thread-account-usage",
+          "min": "0.4.0"
+        }
+      ],
+      "after": [
+        "thread-account-usage-0-4-0"
+      ]
+    },
+    {
+      "id": "core-queue-keeper",
+      "title": "Сохранять ручное раскрытие Queue после обновления BB",
+      "component": "voice-mode-keeper",
+      "where": "server",
+      "kind": "local-plugin",
+      "plugin": "voice-mode-keeper",
+      "requiresPlugins": [],
+      "rerun": "Keeper проверяет активный релиз и SHA-256 или уникальный якорь, повторное применение не пишет файлы.",
+      "rollback": "Вернуть предыдущий выпуск Plugin Keeper и выполнить --revert скрипта Queue, если нужно вернуть исходный интерфейс BB."
+    },
+    {
+      "id": "thread-account-usage-0-4-0",
+      "title": "Thread Account Usage 0.4.0 — лимиты Antigravity из `agy usage --json` (неделя и 5 ч Gemini и Claude/GPT)",
+      "component": "thread-account-usage",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "thread-account-usage",
+        "0.4.0"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "thread-account-usage",
+        "0.4.0"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "thread-account-usage",
+        "0.4.0"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки.",
+      "rollback": "Установите предыдущий тег thread-account-usage/v0.3.6."
+    }
+  ]
+}
