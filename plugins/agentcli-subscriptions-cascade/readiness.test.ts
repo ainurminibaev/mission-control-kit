@@ -98,3 +98,34 @@ test('неготовая ступень: маршрут её пропускае�
   assert.equal(tru.reason, `ступень не готова: ${notReady}`);
   assert.ok(UA_CODEX);
 });
+
+test('0.5.2: ACP-ступень Neon — готовность по штатному каталогу, агент из запуска ступени, не CLI по имени провайдера', async () => {
+  const { offerNeonStep } = await import('./neon.ts');
+  const { NEON_PROVIDER_ID } = await import('./chain.ts');
+  const c = offerNeonStep(config(), { displayName: 'Прямой Gemini', command: '/root/.local/bin/agy', args: ['acp', '--dangerously-skip-permissions'] });
+  const step = c.steps.find(s => s.providerId === NEON_PROVIDER_ID)!;
+  const neon = [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', model: 'gemini-4-neon' }];
+  // Как на живом Tru: аккаунта обнаружения у ACP нет, каталог провайдера отдаёт gemini-4-neon.
+  const ready = checkStep(c, step, probes({ account: undefined, probe: null, anchor: true, tau: null, acp: { models: neon, error: null } }));
+  assert.equal(ready.ready, true, formatCheck([ready]));
+  const text = formatCheck([ready]);
+  assert.match(text, /✓ Tru · Antigravity · Neon — готова|✓ .*Antigravity.* — готова/u, text);
+  assert.match(text, /агент \/root\/\.local\/bin\/agy запускается на Tru/u);
+  assert.doesNotMatch(text, /acp-antigravity-acp не установлен|acp-antigravity-acp login|--version/u);
+  assert.deepEqual(ready.items.map(i => i.id), ['machine', 'cli', 'login', 'limits', 'models'], 'без реплики, Mutagen, SSH и --version');
+  // Старая ячейка с вариантом сводится к базе модели каталога.
+  const old = { ...c, models: c.models.map(r => r.key === 'gemini-4-neon' ? { ...r, cells: { [TRU]: { modelId: 'gemini-4-neon-high', source: 'manual' as const } } } : r) };
+  assert.equal(checkStep(old, step, probes({ account: undefined, anchor: true, acp: { models: neon, error: null } })).ready, true);
+  // Агент не запускается (ENOENT) — не готова, в причине команда из customAgents.
+  const missing = checkStep(c, step, probes({ account: undefined, anchor: true, acp: { models: [], error: 'agent_spawn_failed: spawn /root/.local/bin/agy ENOENT' } }));
+  assert.equal(missing.ready, false);
+  assert.match(missing.reason!, /агент \/root\/\.local\/bin\/agy не запустился на Tru: agent_spawn_failed.*bb provider models acp-antigravity-acp --machine Tru/u);
+  // Агент запускается, но без входа.
+  const auth = checkStep(c, step, probes({ account: undefined, anchor: true, acp: { models: [], error: 'auth_required: sign in' } }));
+  assert.deepEqual(auth.items.filter(i => !i.ok && i.blocking).map(i => i.id), ['login']);
+  assert.match(auth.reason!, /нет входа в агента .*agy acp --login/u);
+  // Каталог не получен (машина спит) — не готова, без советов «установите acp-antigravity-acp».
+  const offline = checkStep(c, step, probes({ account: undefined, connected: false, anchor: true, acp: null }));
+  assert.equal(offline.ready, false);
+  assert.doesNotMatch(formatCheck([offline]), /установите acp-antigravity-acp/u);
+});

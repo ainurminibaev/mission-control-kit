@@ -1,7 +1,7 @@
 // Видимость лимитов и готовность ступеней (0.3.5). Чистые функции над ответами
 // проб: `bb subscriptions-cascade limits` и `check`, отметка «не готова» в
 // настройках и схеме «i», пропуск неготовой ступени маршрутом.
-import type { CascadeConfig, DiscoveredAccount, Step } from './contract.ts';
+import type { CascadeConfig, CatalogModel, DiscoveredAccount, Step } from './contract.ts';
 import type { StepHealth } from './limits.ts';
 import type { ProbeResult } from './wizard.ts';
 import { stepTitle } from './pins.ts';
@@ -23,6 +23,7 @@ export interface StepLimitLine {
 /** Источник квоты ступени — откуда каскад её читает. */
 export function quotaSourceOf(step: Step): string {
   if (step.quotaSource === 'vclaude') return 'кабинет VClaude (RPC thread-account-usage.vclaude)';
+  if (step.quotaSource === 'antigravity') return '`agy usage` на машине ступени (RPC thread-account-usage.antigravity) + события хода';
   if (step.authority === 'gateway') return 'только события хода (шлюз без опроса)';
   return `bb.sdk.system.usageLimits().${step.providerId} + события хода`;
 }
@@ -71,7 +72,18 @@ export interface StepProbes {
   wizard: Partial<Record<'folder' | 'mutagen' | 'ssh', { status: string; message?: string | null }>>;
   /** Машина ступени — опора (там не нужны реплика, Mutagen и SSH до опоры). */
   anchor: boolean;
+  /**
+   * 0.5.2: ACP-ступень (Neon) — не CLI по имени провайдера: агент из запуска ступени
+   * (customAgents provider-acp), а готовность, вход и каталог — по штатному каталогу
+   * провайдера на машине ступени (`bb.sdk.providers.models`). null — каталог не получен.
+   */
+  acp?: { models: CatalogModel[]; error: string | null } | null;
 }
+
+/** ACP-ступень (provider-acp): провайдер BB `acp-<агент>`. */
+export const isAcpStep = (step: Pick<Step, 'providerId'>) => step.providerId.startsWith('acp-');
+/** Ошибка каталога ACP — нет входа (агент запустился). */
+const acpAuthError = (error: string | null) => error !== null && /auth|login|sign.?in|unauthori[sz]ed|credential/iu.test(error);
 
 const SETUP = 'bb subscriptions-cascade setup --machine';
 
@@ -81,6 +93,7 @@ const SETUP = 'bb subscriptions-cascade setup --machine';
  * Лимиты и сверка с TAU — предупреждения: неизвестная квота решается onUnknown.
  */
 export function checkStep(config: CascadeConfig, step: Step, p: StepProbes): StepCheck {
+  if (isAcpStep(step)) return checkAcpStep(config, step, p);
   const machine = config.machines.find(m => m.hostId === step.hostId)?.label ?? step.hostId;
   const cli = step.providerId === 'codex' ? 'codex' : step.providerId === 'claude-code' ? 'claude' : step.providerId;
   const items: CheckItem[] = [];
@@ -125,6 +138,55 @@ export function checkStep(config: CascadeConfig, step: Step, p: StepProbes): Ste
   // «Сухой» запуск без трат лимита: версия CLI из providerCliStatus (модельного запроса нет).
   add({ id: 'dry-run', ok: installed && Boolean(p.account?.cliVersion), blocking: false,
     title: p.account?.cliVersion ? `${cli} --version отвечает` : `${cli} --version: нет ответа`, fix: `проверьте ${cli} на ${machine}` });
+  const failed = items.find(i => i.blocking && !i.ok);
+  return { stepId: step.id, title: stepTitle(config, step), ready: !failed, items, reason: failed ? `${failed.title}${failed.fix ? ` — ${failed.fix}` : ''}` : null };
+}
+
+/**
+ * 0.5.2: готовность ACP-ступени. Агент — команда из запуска ступени (customAgents
+ * provider-acp); запускается ли он, есть ли вход и модели — по штатному каталогу провайдера
+ * на машине ступени (тот же ответ, что `bb provider models <провайдер> --machine <машина>`).
+ * Реплика, Mutagen и SSH не нужны: ход Neon идёт только у тредов на машине ступени.
+ */
+function checkAcpStep(config: CascadeConfig, step: Step, p: StepProbes): StepCheck {
+  const machine = config.machines.find(m => m.hostId === step.hostId)?.label ?? step.hostId;
+  const command = step.launch?.command ?? null;
+  const agent = command ? `агент ${command}` : 'агент';
+  const models = p.acp?.models ?? [];
+  const error = p.acp?.error ?? null;
+  const catalogCmd = `bb provider models ${step.providerId} --machine ${machine}`;
+  const items: CheckItem[] = [];
+  const add = (item: Omit<CheckItem, 'fix'> & { fix?: string | null }) => items.push({ ...item, fix: item.ok ? null : item.fix ?? null });
+  add({ id: 'machine', ok: p.connected, blocking: true,
+    title: p.connected ? `машина ${machine} на связи` : `машина ${machine} не на связи`, fix: `разбудите ${machine} или выключите её в «Машинах»` });
+  const started = models.length > 0 || acpAuthError(error);
+  add({ id: 'cli', ok: command !== null && started, blocking: true,
+    title: !command ? 'у ступени нет запуска агента (customAgents provider-acp)'
+      : started ? `${agent} запускается на ${machine} (штатный каталог ${step.providerId})`
+      : `${agent} не запустился на ${machine}${error ? `: ${error}` : p.acp ? ': каталог пуст' : ': каталог не получен'}`,
+    fix: !command ? 'добавьте агента в provider-acp → Custom agents; каскад возьмёт запуск при обнаружении' : `проверьте ${command} на ${machine}: ${catalogCmd}` });
+  const loggedIn = models.length > 0 && !acpAuthError(error);
+  add({ id: 'login', ok: loggedIn, blocking: true,
+    title: loggedIn ? `вход в агента выполнен (каталог отдаёт ${models.length} ${models.length === 1 ? 'модель' : 'моделей'})` : `нет входа в агента${error ? ` (${error})` : ''}`,
+    fix: `войдите на ${machine} под пользователем BB (для agy: ${command ?? 'agy'} acp --login), затем ${catalogCmd}` });
+  const state = !p.health.available ? 'unavailable' : p.health.exhausted ? 'exhausted' : p.health.unknown ? 'unknown' : 'available';
+  add({ id: 'limits', ok: state === 'available' || state === 'exhausted', blocking: false,
+    title: state === 'unknown' || state === 'unavailable' ? `лимиты не читаются: ${p.health.reason ?? 'причина неизвестна'}` : `лимиты читаются: ${state === 'exhausted' ? 'исчерпан' : 'есть'}${p.usedPercent !== null ? `, ${Math.round(p.usedPercent)} %` : ''}`,
+    fix: `источник: ${quotaSourceOf(step)}` });
+  if (p.tau) {
+    const same = p.tau.state === state && (p.tau.usedPercent === null || p.usedPercent === null || Math.abs(p.tau.usedPercent - p.usedPercent) < 1);
+    add({ id: 'tau', ok: same, blocking: false,
+      title: same ? 'совпадает с Thread Account Usage' : `расходится с Thread Account Usage: там ${p.tau.state}${p.tau.usedPercent !== null ? ` ${Math.round(p.tau.usedPercent)} %` : ''}, у каскада ${state}${p.usedPercent !== null ? ` ${Math.round(p.usedPercent)} %` : ''}`,
+      fix: 'обновите оба (bb settings usage --refresh); если расхождение остаётся — это дефект чтения каскада' });
+  }
+  // Таблица хранит базу модели (`gemini-4-neon`), effort идёт уровнем рассуждения; старая ячейка с вариантом сводится к базе.
+  const base = (id: string) => id.replace(/-(low|medium|high|xhigh)$/u, '');
+  const wanted = config.models.filter(r => r.enabled && r.providerId === step.providerId && r.cells[step.hostId]?.modelId);
+  const catalog = new Set(models.flatMap(m => [m.id, m.model ?? m.id]));
+  const missing = wanted.filter(r => !catalog.has(base(r.cells[step.hostId]!.modelId!)));
+  add({ id: 'models', ok: models.length > 0 && missing.length === 0, blocking: models.length > 0 && wanted.length > 0 && missing.length === wanted.length,
+    title: models.length === 0 ? 'каталог агента не получен' : missing.length === 0 ? `модели таблицы есть в каталоге ${step.providerId} (${wanted.length})` : `нет в каталоге ${step.providerId}: ${missing.map(r => r.displayName).join(', ')}`,
+    fix: catalogCmd });
   const failed = items.find(i => i.blocking && !i.ok);
   return { stepId: step.id, title: stepTitle(config, step), ready: !failed, items, reason: failed ? `${failed.title}${failed.fix ? ` — ${failed.fix}` : ''}` : null };
 }

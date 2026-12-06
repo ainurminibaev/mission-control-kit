@@ -1720,3 +1720,20 @@ Opus 5.5 > Gemini 4 Neon > Codex (`chain.ts`).
   `limits-contract.test.ts`, `resolve-spawn.test.ts`, `tree.test.ts`, `codex-fallback.test.ts`,
   `launcher/codex-goal.test.ts` (настоящий `codex app-server` с пустым `CODEX_HOME`: задание с
   `/goal` → `thread/goal/get` видит цель; без codex — пропуск с причиной).
+
+## 0.5.2 — готовность ступени Neon по штатному каталогу ACP
+
+- Дефект 0.5.0–0.5.1: `check` проверял ACP-ступень как CLI по имени провайдера (аккаунт
+  обнаружения, `providerCliStatus`, `--version`). У ACP такого аккаунта нет — ступень всегда «не
+  готова», отметка готовности снимала её с маршрута («Все ступени недоступны» у профиля
+  «Только Neon»).
+- `readiness.ts` `checkAcpStep`: агент — команда из запуска ступени (`launch.command`,
+  customAgents provider-acp); «запускается», «вход» и «модели» — по штатному каталогу провайдера
+  на машине ступени (`bb.sdk.providers.models`, свежий запрос в `check`; ошибка каталога —
+  в причине). Пункты: машина, агент, вход, лимиты, сверка с TAU, модели; без реплики, Mutagen,
+  SSH и `--version` (ход Neon — только у тредов на машине ступени). Ячейка с вариантом
+  (`gemini-4-neon-high`) сводится к базе каталога. Источник квоты в `limits` — `agy usage`
+  через RPC `thread-account-usage.antigravity`.
+- `server.ts`: отметки готовности пишутся с версией (`v: 2`); отметка ACP-ступени без версии
+  (старая проверка) не действует и перепроверяется в фоне сразу, а не через 10 минут.
+- Тест: `readiness.test.ts` («0.5.2: ACP-ступень Neon — готовность по штатному каталогу…»).

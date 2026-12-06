@@ -12,11 +12,11 @@ import {
   type CascadeConfig, type CascadeState, type DiscoveredAccount, type Machine, type Platform, type WizardMachineState,
   type Step,
 } from './contract.ts';
-import { toDiscoveredAccount } from './discovery.ts';
+import { catalogFromModels, toDiscoveredAccount } from './discovery.ts';
 import { registerExecutor } from './bridge/server-register.ts';
 import { describeReading, healthFromReading, LimitMonitor, PollGate, readForReturn, readingFromUsageLimits, readingStale } from './limits.ts';
 import { RETIRED } from './bridge/route-service.ts';
-import { checkStep, limitsReport, tauStateOf, withReadiness, type StepCheck } from './readiness.ts';
+import { checkStep, isAcpStep, limitsReport, tauStateOf, withReadiness, type StepCheck } from './readiness.ts';
 import { applyAutoMatches, resolveCell, suggestRows } from './models.ts';
 import { PROVIDER_MODELS_MAX, providerModels, quotaLookupFor, selectedOnlyModels } from './profiles.ts';
 import { revokeSsh, runWizard, wizardPlan, type ExecResult, type ProbeResult, type WizardDeps } from './wizard.ts';
@@ -121,7 +121,7 @@ export default async function plugin(bb: BbPluginApi) {
         } else return { available: true, exhausted: true, unknown: false, resetsAt: blocked.until, reason: `лимит модели на ступени исчерпан: ${blocked.reason}` };
       }
       // 0.3.5: неготовая ступень (check) недоступна с причиной — маршрут её пропускает.
-      const mark = readiness[id];
+      const mark = readinessMark(id);
       return withReadiness(health, mark && !mark.ready ? mark.reason ?? 'проверка не пройдена' : null);
     }),
     freshenLimits: async (config, candidates, force) => {
@@ -160,7 +160,11 @@ export default async function plugin(bb: BbPluginApi) {
     },
     refreshLimits: async (config, steps) => {
       // Неготовые ступени перепроверяются в фоне не чаще раза в 10 минут: починили — ступень вернётся сама.
-      const stale = steps.filter(s => readiness[s.id] && !readiness[s.id]!.ready && Date.now() - readiness[s.id]!.at > 10 * 60_000).map(s => s.id);
+      const stale = steps.filter(s => {
+        const mark = readiness[s.id];
+        // 0.5.2: отметка ACP-ступени по старой проверке (как CLI) — перепроверка сразу.
+        return mark && !mark.ready && (Date.now() - mark.at > 10 * 60_000 || readinessMark(s.id) === undefined);
+      }).map(s => s.id);
       if (stale.length > 0) void checkSteps({ stepIds: stale }).catch(() => undefined);
       // 0.3.6: опрос квоты не держит ход. Есть показание — ход идёт по нему, опрос в фоне;
       // нет показания (первый ход ступени) — ждём не дольше preTurnBudgetMs.
@@ -215,8 +219,26 @@ export default async function plugin(bb: BbPluginApi) {
 
   // 0.3.5: готовность ступеней (check) — в хранилище плагина, переживает перезагрузку.
   const READINESS_KEY = 'readiness';
-  let readiness: Record<string, { ready: boolean; reason: string | null; at: number }> = {};
+  let readiness: Record<string, { ready: boolean; reason: string | null; at: number; v?: number }> = {};
   void bb.storage.kv.get<typeof readiness>(READINESS_KEY).then(v => { if (v && typeof v === 'object') readiness = { ...v, ...readiness }; }).catch(() => undefined);
+  // 0.5.2: до 0.5.2 ACP-ступень проверялась как CLI по имени провайдера и всегда была «не готова».
+  // Такие отметки (без v) не действуют: ступень идёт в ход, фоновая проверка пересчитает её сразу.
+  const READINESS_VERSION = 2;
+  const readinessMark = (stepId: string) => {
+    const mark = readiness[stepId];
+    return mark && stepId.includes(':acp-') && mark.v !== READINESS_VERSION ? undefined : mark;
+  };
+
+  /** 0.5.2: штатный каталог ACP-провайдера на машине (агент из customAgents) — для check. */
+  async function acpCatalog(hostId: string, providerId: string, refresh: boolean): Promise<{ models: ReturnType<typeof catalogFromModels>['models']; error: string | null }> {
+    try {
+      const raw = await bb.sdk.providers.models({ hostId, providerId, preferCached: !refresh, signal: AbortSignal.timeout(30_000) });
+      const catalog = catalogFromModels(Array.isArray(raw) ? { models: raw } : raw);
+      return { models: catalog.models, error: catalog.error };
+    } catch (error) {
+      return { models: [], error: (error instanceof Error ? error.message : String(error)).slice(0, 200) };
+    }
+  }
 
   /** Аккаунты Thread Account Usage для сверки (её кэш, без обновления). Не установлен — null. */
   async function tauAccounts(): Promise<unknown[] | null> {
@@ -245,7 +267,9 @@ export default async function plugin(bb: BbPluginApi) {
       const health = healthFromReading(reading, null, { connected: connected.has(step.hostId), now: Date.now(), policies: config.policies });
       const percents = reading?.kind === 'sample' ? reading.windows.map(w => w.usedPercent).filter((x): x is number => x !== null) : [];
       const steps = wizard.get(step.hostId)?.steps as Record<string, { status: string; message?: string | null }> | undefined;
+      const acp = isAcpStep(step) && connected.has(step.hostId) ? await acpCatalog(step.hostId, step.providerId, true) : null;
       return checkStep(config, step, {
+        acp,
         connected: connected.has(step.hostId), probe: probes.get(step.hostId) ?? null,
         account: accounts.find(a => a.hostId === step.hostId && a.providerId === step.providerId), health,
         tau: tau ? tauStateOf(tau, step, threshold) : null, usedPercent: percents.length ? Math.max(...percents) : null,
@@ -254,7 +278,7 @@ export default async function plugin(bb: BbPluginApi) {
       });
     }));
     const at = Date.now();
-    for (const c of checks) readiness[c.stepId] = { ready: c.ready, reason: c.reason, at };
+    for (const c of checks) readiness[c.stepId] = { ready: c.ready, reason: c.reason, at, v: READINESS_VERSION };
     await bb.storage.kv.set(READINESS_KEY, readiness).catch(() => undefined);
     return checks;
   }
