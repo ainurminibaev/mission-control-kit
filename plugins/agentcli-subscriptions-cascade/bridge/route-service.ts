@@ -1685,8 +1685,22 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
           return { ok: false, retryAs: 'limit', message, cwd: null, notes: [{ kind: 'problem', message: message.slice(0, 300), stepId: input.stepId.slice(0, 120) }] };
         }
       }
-      const projectId = stored?.engine.projectId ?? '';
-      if (!deps.sync || !stored || !projectId || (input.hostId === anchor && stored.pendingFlushHostId === null)) {
+      // 0.6.3: первый ход (состояния треда ещё нет) — проект из BB. Ступень на опоре без
+      // подготовки — только если мост сам на опоре: мост на другой машине (реле ACP Neon,
+      // app-server Codex) получает папку проекта на опоре и синхронизацию, как в routeTurn
+      // (`!local`). Раньше реле ACP с моста iTAB на Neon Tru получало cwd: null — «нет папки».
+      // Мост на опоре без состояния — как раньше (папка треда там — cwd моста, его здесь нет).
+      const bridgeOffAnchor = homeHost !== null && homeHost !== undefined && anchor !== null && homeHost !== anchor;
+      const projectId = stored?.engine.projectId || (bridgeOffAnchor ? info?.projectId ?? '' : '');
+      const bridgeOnStep = homeHost !== null && homeHost !== undefined && homeHost === input.hostId;
+      const pendingFlush = stored?.pendingFlushHostId ?? null;
+      const workspace = stored?.workspace ?? null;
+      if (deps.sync && projectId && anchor && input.hostId === anchor && !bridgeOnStep && workspace === null
+        && (worktreeInfo(input.threadId, info, stored?.workspace).gitWorktree || info?.isolatedWorkspace === true)) {
+        const message = refusalText(`синхронизация ${machineLabel(config, input.hostId)}`, `отдельная папка треда находится на ${homeHost ? machineLabel(config, homeHost) : 'машине треда'}, её рабочая копия на опоре недоступна`);
+        return { ok: false, message, cwd: null, notes: [{ kind: 'problem', message: message.slice(0, 300), stepId: input.stepId.slice(0, 120), note: REFUSAL_ACTIONS }] };
+      }
+      if (!deps.sync || !projectId || (input.hostId === anchor && bridgeOnStep && pendingFlush === null)) {
         const notes: RouteNote[] = [];
         if (projectId && homeHost === input.hostId && input.hostId === anchor) {
           const warning = await deps.sync?.refreshProjectNote?.({ threadId: input.threadId, projectId, workspace: stored?.workspace ?? info?.workspacePath });
@@ -1695,7 +1709,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         await copyAttachments(notes);
         return { ok: true, message: '', cwd: null, notes };
       }
-      const outcome = await deps.sync.prepareTurn({ threadId: input.threadId, projectId, workspace: stored.workspace ?? null }, { hostId: input.hostId }).catch(error => ({
+      const outcome = await deps.sync.prepareTurn({ threadId: input.threadId, projectId, workspace }, { hostId: input.hostId }).catch(error => ({
         ok: false as const, reason: 'error', message: error instanceof Error ? error.message : String(error), conflicts: [], timings: [], notices: [],
       }));
       const notes = syncNotes(config, outcome);
@@ -1704,7 +1718,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         return { ok: false, message, cwd: null, notes: [...notes, { kind: 'problem', message: message.slice(0, 300), stepId: input.stepId, note: REFUSAL_ACTIONS }] };
       }
       await copyAttachments(notes);
-      if (input.hostId !== anchor) await deps.save(input.threadId, { ...stored, pendingFlushHostId: input.hostId }).catch(() => {});
+      if (stored && input.hostId !== anchor) await deps.save(input.threadId, { ...stored, pendingFlushHostId: input.hostId }).catch(() => {});
       activeTurns.start(input.stepId, input.threadId, deps.now());
       const carried = await takeCarryNotes(input.threadId);
       return { ok: true, message: '', cwd: outcome.cwd, notes: [...carried, ...notes] };
