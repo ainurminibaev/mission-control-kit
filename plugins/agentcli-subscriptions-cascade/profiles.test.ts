@@ -15,7 +15,7 @@ test('подпись профиля (0.5.0): цепочка, старт, тол�
   assert.equal(describe('auto-no-codex'), 'Opus → Neon. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса, без Codex');
   assert.equal(describe('fable-then-auto'), 'Fable → Opus → Neon → Codex. Старт: Fable · Tru; только вниз, конец исчерпан — ждёт сброса; Codex — с подтверждением');
   assert.equal(describe('only-opus-5.5'), 'Только Opus. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса');
-  assert.match(describe('ch-opus.sub-neon-codex'), /^Только Opus\. Старт: Opus · Tru.*Подтреды — Neon → Codex, не выше Neon; конец исчерпан — подтред ждёт сброса$/u);
+  assert.match(describe('ch-opus.sub-neon-codex'), /^Только Opus\. Старт: Opus · Tru.*Подтреды по умолчанию — Neon → Codex; конец исчерпан — подтред ждёт сброса$/u);
   assert.match(describe('ch-opus-neon-codex.sub-codex'), /Потомки — только Codex на любой машине, без подтверждения, задание из 4 частей/u);
   const c = config();
   c.policies.modelPriority = ['fable-5.2'];

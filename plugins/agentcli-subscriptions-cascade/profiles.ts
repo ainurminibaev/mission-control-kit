@@ -295,7 +295,7 @@ export function descendantsNote(config: CascadeConfig, profile: Profile): string
   const target = descendantsOf(profile);
   if (!target || target === profile.id) return null;
   const sub = parseChainSubprofileId(target);
-  if (sub) return `Подтреды — ${chainLabel(sub, 'sub')}, не выше ${TIER_NAME[sub[0]!]}${sub[0] === 'codex' ? ', задание из 4 частей' : ''}; конец исчерпан — подтред ждёт сброса`;
+  if (sub) return `Подтреды по умолчанию — ${chainLabel(sub, 'sub')}${sub[0] === 'codex' ? ', задание из 4 частей' : ''}; конец исчерпан — подтред ждёт сброса`;
   const exhausted = (profile.onDescendantsExhausted ?? 'wait') === 'fallback' ? 'исчерпан — потомок на Авто' : 'исчерпан — потомок ждёт сброса';
   return isSubthreadCodexId(target) ? `${SUBTHREADS_CODEX_NOTE}; Codex ${exhausted}` : `Потомки — по профилю «${profileName(config, target)}»; он ${exhausted}`;
 }

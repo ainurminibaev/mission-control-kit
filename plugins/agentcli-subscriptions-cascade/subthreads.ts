@@ -10,9 +10,9 @@
 // ближайшего предка, у профиля которого оно задано. Явный выбор (pin:…, другой
 // профиль) действует только на этот подтред; его потомки снова наследуют правило
 // предка. Профиль без descendants ничего не меняет: потомки идут по своему профилю.
-import { AUTO_CODEX_CHILDREN_ID, AUTO_MODEL_ID, SUBTHREAD_CODEX_ID, type CascadeConfig, type Profile } from './contract.ts';
+import { AUTO_CODEX_CHILDREN_ID, AUTO_MODEL_ID, MODEL_ID_PREFIX, SUBTHREAD_CODEX_ID, type CascadeConfig, type Profile } from './contract.ts';
 import type { Decision } from './engine.ts';
-import { chainLabel, chainSubprofileId, descendantsChainOf, parseChainSubprofileId, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
+import { chainLabel, chainSubprofileId, isTier, parseChainSubprofileId, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
 import { parsePin } from './pins.ts';
 
 export const CODEX_PROVIDER_ID = 'codex';
@@ -144,31 +144,21 @@ function utcTime(at: number): string {
   return `${new Date(at).toISOString().slice(11, 16)} UTC`;
 }
 
-/**
- * 0.5.0: с какого звена ранга начинают потомки треда на профиле `profileId` (потолок
- * подтреда). Профиль-цепочка — начало цепочки подтредов (нет — цепочки треда); правило
- * Codex — Codex; синтетический `chain:` — его начало; закреплённая ступень — её модель.
- * Профиль без цепочки (свой, до 0.5.0) — без потолка (null).
- */
-export function descendantsStart(config: Pick<CascadeConfig, 'profiles' | 'models' | 'steps' | 'machines'>, profileId: string | null | undefined, depth = 0): Tier | null {
-  if (!profileId || depth > 3) return null;
+/** Старт самого треда по его профилю или закреплённой модели. */
+export function selfStart(config: Pick<CascadeConfig, 'profiles' | 'models' | 'steps'>, profileId: string | null | undefined): Tier | null {
+  if (!profileId) return null;
   if (isSubthreadCodexId(profileId)) return 'codex';
   const sub = parseChainSubprofileId(profileId);
-  if (sub) return sub[0]!;
-  const p = config.profiles.find(x => x.id === profileId);
-  if (p) {
-    if (p.policy === 'chain') {
-      const target = descendantsOf(p);
-      if (target && target !== p.id) return descendantsStart(config, target, depth + 1);
-      return (descendantsChainOf(p)?.[0] ?? null) as Tier | null;
-    }
-    const target = descendantsOf(p);
-    return target && target !== p.id ? descendantsStart(config, target, depth + 1) : null;
+  if (sub) return sub[0] ?? null;
+  const profile = config.profiles.find(p => p.id === profileId);
+  if (profile?.policy === 'chain') {
+    const start = profile.chain?.[0];
+    return isTier(start) ? start : null;
   }
-  const pin = parsePin(config as never, profileId);
-  if (pin) {
-    const row = pin.modelKey ? config.models.find(r => r.key === pin.modelKey) : null;
-    return (row ? tierOfRow(row) : null) ?? tierOfProvider(pin.step.providerId);
-  }
-  return null;
+  const pin = parsePin(config, profileId);
+  let modelKey = pin?.modelKey ?? null;
+  if (profile?.policy === 'only') modelKey = profile.modelKey;
+  else if (!profile && profileId.startsWith(MODEL_ID_PREFIX)) modelKey = profileId.slice(MODEL_ID_PREFIX.length);
+  const row = modelKey ? config.models.find(r => r.key === modelKey) : undefined;
+  return (row ? tierOfRow(row) : null) ?? (pin ? tierOfProvider(pin.step.providerId) : null);
 }

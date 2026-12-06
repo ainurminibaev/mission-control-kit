@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { descendantsOf } from './subthreads.ts';
 import type { CascadeConfig, Profile } from './contract.ts';
 import { normalizeConfig } from './config.ts';
-import { ACCOUNTS, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, UA_CODEX, config, exhausted, ok, thread } from './fixtures.ts';
+import { NEON_PROVIDER_ID } from './chain.ts';
+import { offerNeonStep } from './neon.ts';
+import { ACCOUNTS, MAC_CODEX, NOW, TRU, TRU_MAX, UA_CODEX, account, config, exhausted, ok, thread } from './fixtures.ts';
 import { createRouteService, type RouteDeps, type StoredThreadState } from './bridge/route-service.ts';
 import type { HealthLookup } from './engine.ts';
 import type { StepHealth } from './limits.ts';
@@ -21,7 +23,7 @@ function cfg(mode: Mode | null = null, patch: (c: CascadeConfig) => CascadeConfi
 }
 
 /** Дерево: thr_root (профиль корня) → остальные по parentOf. */
-function tree(c: CascadeConfig, rootProfile: string, parentOf: Record<string, string>, healthRef: { current: Record<string, StepHealth> } = { current: {} }) {
+function tree(c: CascadeConfig, rootProfile: string, parentOf: Record<string, string>, healthRef: { current: Record<string, StepHealth> } = { current: {} }, accounts = ACCOUNTS) {
   const store = new Map<string, StoredThreadState>();
   store.set('thr_root', {
     engine: thread({ threadId: 'thr_root' }), profileId: rootProfile,
@@ -31,7 +33,7 @@ function tree(c: CascadeConfig, rootProfile: string, parentOf: Record<string, st
   const lookup: HealthLookup = stepId => healthRef.current[stepId] ?? ok;
   let now = NOW;
   const deps: RouteDeps = {
-    loadConfig: async () => c, accounts: () => ACCOUNTS, health: () => lookup, refreshLimits: async () => {}, observeLimit: () => {},
+    loadConfig: async () => c, accounts: () => accounts, health: () => lookup, refreshLimits: async () => {}, observeLimit: () => {},
     threadInfo: async id => ({ projectId: 'proj_1', hostId: TRU, parentThreadId: parentOf[id] ?? null, providerId: 'subscriptions-cascade', isolatedWorkspace: false }),
     load: async id => store.get(id), save: async (id, s) => { store.set(id, s); },
     sync: { prepareTurn: async () => outcome, finishTurn: async () => outcome }, now: () => now,
@@ -57,22 +59,60 @@ test('потомок без явного профиля (нет --model, про�
   }
 });
 
-test('0.5.0: подтред не выше родителя — закреплённая ступень выше потолка отклоняется с причиной; явный профиль выше — ход по правилу родителя', async () => {
-  const t = tree(cfg(), PROFILE, { thr_pin: 'thr_root', thr_grand: 'thr_pin' });
-  const pin = `pin:${MAC_GW}`;
-  const own = await t.turn('thr_pin', pin);
-  assert.ok(own.action === 'refuse' && /выше потолка подтреда \(Codex\)/u.test(own.message), JSON.stringify(own));
-  // Потолок идёт по всем предкам: внук с тем же pin:… тоже не выше Codex.
-  const grandPin = await t.turn('thr_grand', pin);
-  assert.ok(grandPin.action === 'refuse' && /выше потолка подтреда/u.test(grandPin.message), JSON.stringify(grandPin));
-  // Внук без явного профиля — правило корня.
-  const grand = await t.turn('thr_grand', null);
-  assert.ok(grand.action === 'run' && grand.providerId === 'codex' && grand.env.BB_CASCADE_PROFILE === 'subthread-codex', JSON.stringify(grand));
-  // Явный профиль у подтреда (Opus) выше потолка Codex — ход по правилу родителя со строкой в ленте.
-  const t2 = tree(cfg(), PROFILE, { thr_child: 'thr_root' });
-  const explicit = await t2.turn('thr_child', 'only-opus-5.5');
-  assert.ok(explicit.action === 'run' && explicit.providerId === 'codex', JSON.stringify(explicit));
-  assert.ok(explicit.action === 'run' && explicit.notes.some(n => n.kind === 'notice' && /Подтред не стартует выше родителя \(Codex\)/u.test(n.message)), JSON.stringify(explicit.notes));
+const OPUS_NEON_CODEX = 'ch-opus.sub-neon-codex';
+const OPUS_PIN = `pin:${TRU_MAX}:opus-5.5`;
+const TRU_NEON = `${TRU}:${NEON_PROVIDER_ID}:*`;
+
+function neonTree(parentOf: Record<string, string>, rootProfile = OPUS_NEON_CODEX) {
+  const c = offerNeonStep(cfg(), { command: '/usr/local/bin/agy', args: ['acp'] });
+  const accounts = [...ACCOUNTS, account(TRU, NEON_PROVIDER_ID, [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }])];
+  return tree(c, rootProfile, parentOf, { current: {} }, accounts);
+}
+
+test('Только Opus · подтреды Neon → Codex: без выбора подтред начинает на Neon, после исчерпания идёт на Codex', async () => {
+  const t = neonTree({ child: 'thr_root' });
+  const neon = await t.turn('child', null);
+  assert.ok(neon.action === 'run' && neon.stepId === TRU_NEON, JSON.stringify(neon));
+  assert.equal(t.store.get('child')?.ceiling, 'opus');
+  t.health.current = { [TRU_NEON]: exhausted(NOW + 3_600_000) };
+  const codex = await t.turn('child', null);
+  assert.ok(codex.action === 'run' && codex.providerId === 'codex', JSON.stringify(codex));
+  const state = t.store.get('child')!;
+  t.store.set('child', { ...state, ceiling: 'neon' });
+  const opus = await t.turn('child', 'only-opus-5.5');
+  assert.ok(opus.action === 'run' && opus.modelId === 'claude-opus-5-5', JSON.stringify(opus));
+  assert.equal(t.store.get('child')?.ceiling, 'opus');
+});
+
+test('под Opus явные профиль и pin Opus разрешены, профиль Fable идёт по правилу родителя с причиной', async () => {
+  const t = neonTree({ profile: 'thr_root', pin: 'thr_root', fable: 'thr_root' });
+  for (const [id, requested] of [['profile', 'only-opus-5.5'], ['pin', OPUS_PIN]] as const) {
+    const run = await t.turn(id, requested);
+    assert.ok(run.action === 'run' && run.modelId === 'claude-opus-5-5', JSON.stringify(run));
+    assert.equal(run.env.BB_CASCADE_PROFILE, requested);
+  }
+  const fable = await t.turn('fable', 'only-fable-5.2');
+  assert.ok(fable.action === 'run' && fable.stepId === TRU_NEON, JSON.stringify(fable));
+  assert.ok(fable.notes.some(n => n.kind === 'notice' && /Подтред не стартует выше родителя \(Opus\)/u.test(n.message)), JSON.stringify(fable.notes));
+});
+
+test('для внука действует самый низкий старт предка, старый сохранённый потолок не учитывается', async () => {
+  const t = neonTree({ child: 'thr_root', grand: 'child', deep: 'grand' }, 'only-fable-5.2');
+  const root = t.store.get('thr_root')!;
+  t.store.set('child', { ...root, profileId: 'only-opus-5.5', ceiling: 'neon' });
+  const opus = await t.turn('grand', OPUS_PIN);
+  assert.ok(opus.action === 'run' && opus.modelId === 'claude-opus-5-5', JSON.stringify(opus));
+  assert.equal(t.store.get('grand')?.ceiling, 'opus');
+  const fable = await t.turn('deep', `pin:${TRU_MAX}:fable-5.2`);
+  assert.ok(fable.action === 'refuse' && /выше потолка подтреда \(Opus\)/u.test(fable.message), JSON.stringify(fable));
+});
+
+test('фактический профиль подтреда Neon → Codex задаёт потомкам потолок Neon', async () => {
+  const t = neonTree({ child: 'thr_root', grand: 'child' });
+  const neon = await t.turn('child', null);
+  assert.ok(neon.action === 'run' && neon.stepId === TRU_NEON, JSON.stringify(neon));
+  const grand = await t.turn('grand', OPUS_PIN);
+  assert.ok(grand.action === 'refuse' && /выше потолка подтреда \(Neon\)/u.test(grand.message), JSON.stringify(grand));
 });
 
 test('глубина: правило корня доходит до правнука', async () => {

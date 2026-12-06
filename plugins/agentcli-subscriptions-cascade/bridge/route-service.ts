@@ -20,8 +20,7 @@ import { briefRefusalText, briefTextFromEvents, checkBrief, BRIEF_PART_TITLES } 
 import { AUTO_MODEL_ID, MODEL_ID_PREFIX, SUBTHREAD_CODEX_ID } from '../contract.ts';
 import { effectiveModelId } from '../models.ts';
 import { NEON_PROVIDER_ID, TIER_NAME, isChainSubprofileId, lowerCeiling, type Tier } from '../chain.ts';
-import { descendantsStart } from '../subthreads.ts';
-import { MAX_ANCESTOR_DEPTH, SUBTHREAD_FALLBACK_PROFILE_ID, codexFallbackReason, codexUnavailableLine, descendantsRule, inheritsRule, isSubthreadCodexId, type DescendantsRule } from '../subthreads.ts';
+import { MAX_ANCESTOR_DEPTH, SUBTHREAD_FALLBACK_PROFILE_ID, codexFallbackReason, codexUnavailableLine, descendantsRule, inheritsRule, isSubthreadCodexId, selfStart, type DescendantsRule } from '../subthreads.ts';
 import { subthreadsPreview } from '../profiles.ts';
 import type {
   AcpRoute, AnswerConfirmationInput, AnswerConfirmationOutput, ConfirmPrompt, FinishTurnInput, LimitObservation, NativeProvider, NativeSessions,
@@ -108,8 +107,8 @@ type InputReceipt = { id: string; seq: number; steer: boolean; expiresAt: number
 /** Состояние треда в хранилище плагина: состояние движка + последний ход. */
 export interface StoredThreadState {
   /**
-   * 0.5.0: потолок подтреда — звено ранга, выше которого он не стартует (начало цепочки
-   * подтредов родителя; у родителя-подтреда — не выше его потолка). Внуки наследуют.
+   * Потолок подтреда для быстрой проверки автоповтора. На новом ходе вычисляется
+   * по цепочкам самих предков.
    */
   ceiling?: Tier | null;
   /** Исходный ввод, которому каскад отказал до передачи в CLI. */
@@ -828,25 +827,17 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
   }
 
   /**
-   * 0.3.5: правило потомков ближайшего предка (профиль = self + descendants).
-   * Ищется вверх по parentThreadId (не глубже MAX_ANCESTOR_DEPTH) среди сохранённых
-   * профилей предков в каскаде. Применяется, только если подтред не выбрал профиль
-   * явно (`inheritsRule`). Явный выбор — только на этот тред: его потомки снова
-   * найдут правило выше. Предок вне каскада пропускается.
+   * Потолок — самый низкий старт цепочки самого треда среди предков. Пересчитываем
+   * его по профилям: сохранённый потолок мог быть получен по старому правилу.
    */
-  /**
-   * 0.5.0: потолок подтреда — самый низкий по предкам (не глубже MAX_ANCESTOR_DEPTH): у каждого
-   * предка — его сохранённый потолок и начало цепочки подтредов его профиля. Предок без
-   * состояния (ход ещё не шёл или отклонён) не обрывает поиск — смотрим выше.
-   */
-  async function subthreadCeiling(config: CascadeConfig, parentThreadId: string): Promise<Tier | null> {
+  async function subthreadCeiling(config: CascadeConfig, threadId: string, parentThreadId: string): Promise<Tier | null> {
     let ceiling: Tier | null = null;
-    const seen = new Set<string>();
+    const seen = new Set<string>([threadId]);
     let current: string | null = parentThreadId;
-    for (let depth = 0; current && depth < MAX_ANCESTOR_DEPTH && !seen.has(current); depth += 1) {
+    while (current && !seen.has(current)) {
       seen.add(current);
       const state = await deps.load(current).catch(() => undefined);
-      ceiling = lowerCeiling(ceiling, lowerCeiling(state?.ceiling ?? null, descendantsStart(config, state?.profileId)));
+      ceiling = lowerCeiling(ceiling, selfStart(config, state?.profileId));
       const up: ThreadInfo | null = await deps.threadInfo(current).catch(() => null);
       current = up?.parentThreadId ?? null;
     }
@@ -858,8 +849,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
    * правилу родителя (строка в ленте); закреплённая ступень выше — остаётся (движок откажет с
    * причиной: её выбрали ради этой модели).
    */
-  async function capToCeiling(config: CascadeConfig, info: ThreadInfo | null, profileId: string): Promise<{ ceiling: Tier | null; profileId: string; note: string | null }> {
-    const ceiling = info?.parentThreadId ? await subthreadCeiling(config, info.parentThreadId) : null;
+  async function capToCeiling(config: CascadeConfig, threadId: string, info: ThreadInfo | null, profileId: string): Promise<{ ceiling: Tier | null; profileId: string; note: string | null }> {
+    const ceiling = info?.parentThreadId ? await subthreadCeiling(config, threadId, info.parentThreadId) : null;
     if (!ceiling || !info?.parentThreadId || isPinId(profileId)) return { ceiling, profileId, note: null };
     const plan = buildPlan({ config, requestedModel: profileId, accounts: deps.accounts(), thread: { isSubthread: true, homeHostId: null }, ceiling, ignoreHome: true });
     if (!Array.isArray(plan) || plan.length === 0 || plan.some(a => a.skip === null) || !plan.some(a => a.skip === 'above-ceiling')) return { ceiling, profileId, note: null };
@@ -870,6 +861,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     return { ceiling, profileId: ruleId, note: `Подтред не стартует выше родителя (${TIER_NAME[ceiling]}): «${profileName(config, profileId)}» выше — ход по правилу родителя «${profileName(config, ruleId)}».` };
   }
 
+  /** По умолчанию подтред идёт по правилу ближайшего предка с descendants. */
   async function inheritedRule(config: CascadeConfig, threadId: string, info: ThreadInfo | null, requested: string | null): Promise<(DescendantsRule & { ownerThreadId: string }) | null> {
     if (!info?.parentThreadId) return null;
     const parentState = await deps.load(info.parentThreadId).catch(() => undefined);
@@ -1083,8 +1075,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       let prefer: string | null = null;
       // Codex-подтред (0.3.5): и маршрут Codex, и откат на «Авто» не держат его на машине
       // родителя (S11) — иначе при исчерпанной машине родителя подтред никуда не идёт.
-      // 0.5.0: подтред не стартует выше родителя; потолок хранится и наследуется вниз по дереву.
-      const capped = await capToCeiling(config, info, profileId);
+      // Потолок рассчитывается по предкам; сохраняем его для быстрой проверки автоповтора.
+      const capped = await capToCeiling(config, input.threadId, info, profileId);
       const ceiling = capped.ceiling;
       if ((stored.ceiling ?? null) !== ceiling) stored = { ...stored, ceiling };
       if (capped.note) { settingsNote = settingsNote ? `${settingsNote} ${capped.note}` : capped.note; profileId = capped.profileId; }
@@ -1879,7 +1871,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     const requested = recoverProfile(config, deps.accounts(), input.requestedModel ?? state.profileId ?? deps.profileHint?.(input.threadId) ?? config.profiles.find(p => p.enabled)?.id ?? 'auto', state.profileId).profileId;
     // Правило потомков предка (0.3.5) — тот же выбор, что у routeTurn.
     const rule = await inheritedRule(config, input.threadId, info, input.requestedModel ?? null);
-    const capped = await capToCeiling(config, info, rule ? rule.profileId : requested);
+    const capped = await capToCeiling(config, input.threadId, info, rule ? rule.profileId : requested);
     const profileId = capped.profileId;
     // 0.4.4: первое задание Codex-потомка неполное — ход ответит текстом (мягкий отказ) через мост
     // Claude: сессию Codex ради ответа без модели не открываем.

@@ -63,7 +63,7 @@ export interface PlanInput {
   ignoreHome?: boolean;
   /**
    * 0.5.0: потолок подтреда — звено ранга, выше которого подтред не стартует (начало
-   * цепочки подтредов предка). Попытки выше — `skip: 'above-ceiling'`.
+   * цепочки самого предка). Попытки выше — `skip: 'above-ceiling'`.
    */
   ceiling?: Tier | null;
   /**

@@ -146,7 +146,7 @@ test('перебор: «подтреды Neon → Codex» никогда не у
   assert.ok(codex > 0, 'Neon исчерпан — ход идёт на Codex');
 });
 
-test('подтред не стартует выше родителя: потолок Neon — ни одна попытка на Claude, ни при каких лимитах', () => {
+test('если цепочка родителя начинается с Neon, потолок Neon исключает все попытки на Claude', () => {
   const c = withNeon();
   for (const p of c.profiles.filter(x => x.policy === 'chain' && !x.hidden)) for (const health of healthCombos(c)) {
     const d = selectStep({ config: c, requestedModel: p.id, accounts: NEON_ACCOUNTS, now: NOW, thread: thread({ isSubthread: true }), health, ceiling: 'neon' });
