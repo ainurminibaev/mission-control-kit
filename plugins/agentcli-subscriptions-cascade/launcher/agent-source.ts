@@ -75,7 +75,10 @@ function rootSafeArgs(args) {
 const MACHINE_BB = new Set(['BB_SERVER_URL', 'BB_CLI', 'BB_HOST_DAEMON_PORT']);
 function bbDataDir(env) {
   const m = /^(.*)[\/]npm[\/]lib[\/]node_modules[\/]/.exec(env.BB_CLI || '');
-  return m ? m[1] : path.join(os.homedir(), '.bb');
+  if (m) return m[1];
+  // 0.6.1: bb из каталога версий приложения: <данные BB>/app-versions/<версия>/…
+  const v = /^(.*)[\/]app-versions[\/][^\/]+[\/]/.exec(env.BB_CLI || '');
+  return v ? v[1] : path.join(os.homedir(), '.bb');
 }
 function stageEnv(base, extra) {
   const env = {};
@@ -87,6 +90,61 @@ function stageEnv(base, extra) {
     try { fs.mkdirSync(dir, { recursive: true }); env.BB_THREAD_STORAGE = dir; } catch {}
   }
   return env;
+}
+// 0.6.1 (stageRewrite: 'codex'): строки JSON-RPC штатного моста Codex несут значения машины
+// моста: хранилище треда и путь/адрес bb в shell_environment_policy.set, корни записи
+// песочницы (хранилище треда, git-каталоги). На этой машине их нет — bwrap не запускает ни
+// одной команды. Здесь они заменяются своими: BB_* — из окружения CLI ступени, хранилище
+// треда — своё, корней, которых здесь нет, песочница не получает. Личность треда
+// (BB_THREAD_ID, BB_PROJECT_ID, BB_ENVIRONMENT_ID) одинакова на обеих машинах и не меняется.
+const STAGE_BB = ['BB_THREAD_STORAGE', 'BB_CLI', 'BB_SERVER_URL', 'BB_HOST_DAEMON_PORT'];
+const STORAGE_ROOT = /[\/]thread-storage[\/]thr_[a-z0-9]+[\/]?$/;
+let childEnv = {}, inBuf = Buffer.alloc(0);
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+function stageSet(set, prefix) {
+  for (const k of STAGE_BB) {
+    const key = prefix + k;
+    if (!own(set, key)) continue;
+    if (childEnv[k]) set[key] = childEnv[k]; else delete set[key];
+  }
+}
+function stageRoots(roots) {
+  const kept = [];
+  for (const r of roots) {
+    let v = r;
+    if (typeof r === 'string' && !fs.existsSync(r)) v = STORAGE_ROOT.test(r) && childEnv.BB_THREAD_STORAGE ? childEnv.BB_THREAD_STORAGE : null;
+    if (v !== null && !kept.includes(v)) kept.push(v);
+  }
+  return kept;
+}
+function codexStageLine(line) {
+  if (!line.includes('"params"')) return line;
+  try {
+    const m = JSON.parse(line);
+    const p = m && m.params;
+    if (!p || typeof p !== 'object') return line;
+    const was = JSON.stringify(p);
+    const cfg = p.config;
+    if (cfg && typeof cfg === 'object') {
+      stageSet(cfg, 'shell_environment_policy.set.');
+      const sep = cfg.shell_environment_policy;
+      if (sep && typeof sep === 'object' && sep.set && typeof sep.set === 'object') stageSet(sep.set, '');
+      if (Array.isArray(cfg['sandbox_workspace_write.writable_roots'])) cfg['sandbox_workspace_write.writable_roots'] = stageRoots(cfg['sandbox_workspace_write.writable_roots']);
+    }
+    if (p.sandboxPolicy && typeof p.sandboxPolicy === 'object' && Array.isArray(p.sandboxPolicy.writableRoots)) p.sandboxPolicy.writableRoots = stageRoots(p.sandboxPolicy.writableRoots);
+    return JSON.stringify(p) === was ? line : JSON.stringify(m);
+  } catch { return line; }
+}
+/** Ввод CLI: без stageRewrite — как есть; с ним — целыми строками (\n), каждая через codexStageLine. */
+function stageInput(data) {
+  if (!header || header.stageRewrite !== 'codex') return data;
+  inBuf = inBuf.length ? Buffer.concat([inBuf, data]) : data;
+  const nl = inBuf.lastIndexOf(10);
+  if (nl === -1) return Buffer.alloc(0);
+  const whole = inBuf.subarray(0, nl + 1).toString('utf8');
+  inBuf = inBuf.subarray(nl + 1);
+  const lines = whole.split('\n');
+  return Buffer.from(lines.map((l, i) => i === lines.length - 1 ? l : codexStageLine(l)).join('\n'), 'utf8');
 }
 function start() {
   const h = header;
@@ -131,7 +189,8 @@ function start() {
     }
     if (next.join('\0') !== args.join('\0')) { args = next; emit('E ' + b64('cascade: сессия ' + id + ' есть на машине ступени — продолжение (--resume)\n')); }
   }
-  child = spawn(h.command, rootSafeArgs(args), { cwd: h.cwd, env: stageEnv(process.env, h.env || {}), stdio: ['pipe', 'pipe', 'pipe'] });
+  childEnv = stageEnv(process.env, h.env || {});
+  child = spawn(h.command, rootSafeArgs(args), { cwd: h.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
   child.on('error', e => fail('не удалось запустить ' + h.command + ': ' + e.message));
   child.stdout.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('O ' + (seq++) + ' ' + b64(d.subarray(i, i + CHUNK))); backpressure(); });
   child.stderr.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('E ' + b64(d.subarray(i, i + CHUNK))); backpressure(); });
@@ -173,7 +232,7 @@ function trackedInput(id, indexText, countText, payload) {
   const data = Buffer.concat(Array.from({ length: count }, (_, index) => input.parts.get(index)));
   pendingWrites += 1;
   child.stdout.pause();
-  child.stdin.write(data, error => {
+  child.stdin.write(stageInput(data), error => {
     pendingWrites -= 1;
     if (!error) emit('D ' + id);
     if (!pendingWrites && queue.length - qHead < 256) child.stdout.resume();
@@ -202,9 +261,9 @@ process.stdin.on('data', chunk => {
     }
     else if (type === 'P') putParts.push(Buffer.from(a, 'base64'));
     else if (type === 'G') { if (header && !child) start(); }
-    else if (type === 'I') { if (child) child.stdin.write(Buffer.from(a, 'base64')); }
+    else if (type === 'I') { if (child) { const data = stageInput(Buffer.from(a, 'base64')); if (data.length) child.stdin.write(data); } }
     else if (type === 'J') trackedInput(a, b, c, d);
-    else if (type === 'C') { if (child) child.stdin.end(); }
+    else if (type === 'C') { if (child) { if (inBuf.length) { child.stdin.write(inBuf); inBuf = Buffer.alloc(0); } child.stdin.end(); } }
     else if (type === 'A') { const n = Number(a); if (Number.isInteger(n) && n > acked) { acked = n; flush(); } }
     else if (type === 'K') { if (child) child.kill(a || 'SIGTERM'); else finish(0); }
   }

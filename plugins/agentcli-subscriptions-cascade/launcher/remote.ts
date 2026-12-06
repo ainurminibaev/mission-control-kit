@@ -51,6 +51,8 @@ export interface RemoteRunOptions {
    * `command` — безобидная команда (`true`), которую агент запускает ради выдачи файла.
    */
   pullOnly?: boolean;
+  /** 0.6.1: перевод строк JSON-RPC Codex на машину ступени (BeginHeader.stageRewrite). */
+  stageRewrite?: 'codex';
 }
 
 /** 0.4.16: исход забора сессии (`pullOnly`). */
@@ -164,6 +166,7 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
     watchdogMs: options.watchdogMs ?? 120_000,
     ...(ackWindow > 0 ? { ackWindow } : {}),
     ...(base ? { sessionBase: base } : {}),
+    ...(options.stageRewrite ? { stageRewrite: options.stageRewrite } : {}),
   });
   /** Окончательный B, хвост сессии (from — с какого байта; null — не слать), старт CLI. */
   async function begin(from: number | null): Promise<void> {

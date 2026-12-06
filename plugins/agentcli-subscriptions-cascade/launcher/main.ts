@@ -720,7 +720,7 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
   const done = runRemote({
     api: httpTerminalApi(io.env.BB_SERVER_URL ?? '', io.fetch), hostId: route.hostId, cwd: route.cwd ?? io.cwd,
     command: provider === 'codex' ? 'codex' : 'claude', args: filtered, env: { ...remoteEnv(io.env), ...route.env },
-    ...(provider === 'codex' ? { watchdogMs: 300_000 } : {}),
+    ...(provider === 'codex' ? { watchdogMs: 300_000, stageRewrite: 'codex' as const } : {}),
     inputReceipt: sink.receiptFor, onInputWritten,
     session: session?.sessionId ? { id: session.sessionId, put, get: !session.ephemeral } : null,
     stdin: sink.stream, stdout: { write: (d: Buffer) => out.push(d) }, stderr: io.stderr,
@@ -782,6 +782,9 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     return 0;
   }
   if (route.action === 'refuse') { io.stderr.write(`${route.message}\n`); return route.retryable ? 75 : 1; }
+  // 0.6.1: app-server знает свой тред (BB_THREAD_ID), даже если штатный мост его не передал
+  // (тред сообщил мост каскада): от его окружения зависят MCP-серверы (env_vars) и `bb` в них.
+  if (io.env.BB_THREAD_ID !== threadId) io = { ...io, env: { ...io.env, BB_THREAD_ID: threadId } };
   // Реле JSON-RPC: пути машины треда → путь ступени, синхронизация на каждый ход.
   const stageCwd = route.cwd;
   const runRoute = route;

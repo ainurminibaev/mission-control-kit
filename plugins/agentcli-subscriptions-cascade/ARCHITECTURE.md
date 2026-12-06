@@ -1771,3 +1771,39 @@ Opus 5.5 > Gemini 4 Neon > Codex (`chain.ts`).
 - Перевод существующих тредов — `scripts/migrations/cascade_060_thread_models.py` в bb-config
   (шаг выпуска `cascade-0-6-thread-models`).
 - Тесты: `model-060.test.ts`, `launcher/set-model.test.ts`, `profiles-041.test.ts` («Только Codex»).
+
+## 0.6.1 — Codex на чужой ступени: shell работает, `bb` знает свой тред
+
+- Дефект (живой случай 06.12.2026): подтред с мостом на iTAB BI, ход на ступени Codex на Tru.
+  Каждая shell-команда Codex падала: `bwrap: Can't bind mount … /home/bb/.bb-machines/…/thread-storage/thr_…:
+  No such file or directory`. Штатный мост Codex кладёт в `thread/start` и `turn/start`
+  значения своей машины. Корни записи песочницы (`sandbox_workspace_write.writable_roots`,
+  `sandboxPolicy.writableRoots`): хранилище треда и git-каталоги машины моста.
+  `shell_environment_policy.set.*`: BB_THREAD_STORAGE, BB_CLI, BB_SERVER_URL, BB_HOST_DAEMON_PORT
+  машины моста. Реле переводит только путь проекта, поэтому этих путей на ступени нет. Агент
+  уходил в `ctx_execute`, а у MCP Codex нет переменных BB (это чинит context-mode-rollout 0.4.2).
+  В итоге `bb thread tell` приходил родителю как сообщение владельца.
+- Стало: запускатель шлёт агенту на ступени `stageRewrite: "codex"` (`BeginHeader`). Агент
+  (`launcher/agent-source.ts`) собирает ввод app-server в целые строки (кадры I/J режут
+  байты, UTF-8 не портится) и в строках с `params` подставляет свои значения:
+  - `shell_environment_policy.set.{BB_THREAD_STORAGE,BB_CLI,BB_SERVER_URL,BB_HOST_DAEMON_PORT}`
+    (и вложенная форма `shell_environment_policy.set`) — из окружения CLI ступени; нет там —
+    ключ убирается. BB_THREAD_ID, BB_PROJECT_ID, BB_ENVIRONMENT_ID одинаковы на обеих машинах и
+    не трогаются;
+  - корни записи: существующие здесь остаются, хранилище треда моста
+    (`…/thread-storage/thr_…`) заменяется своим, прочих путей моста (git-каталоги чужого
+    checkout) песочница не получает; повторы убираются.
+  Строка без таких полей, не JSON и ввод Claude (без флага) идут байт в байт.
+- Хранилище треда на ступени: данные BB определяются и по `BB_CLI` из каталога версий
+  (`<данные>/app-versions/<версия>/…`), а не только по npm-префиксу. Раньше на сервере бралось
+  `~/.bb`.
+- Запускатель Codex кладёт `BB_THREAD_ID` в окружение app-server, если штатный мост его не дал
+  (тред от моста каскада). Так и локально, и на ступени MCP-серверы с `env_vars` знают тред.
+- Опирается на provider-codex BB 0.51.0: `buildCodexConfig` (dotted keys
+  `shell_environment_policy.set.*`, `sandbox_workspace_write.writable_roots`), `sandboxPolicy`
+  `workspaceWrite.writableRoots`. Изменится форма — строка пройдёт без перевода (как в 0.6.0).
+- Тесты: `launcher/stage-identity.test.ts`. Настоящий агент на «чужой машине»
+  (свой HOME, bb, адрес сервера) и фальшивый codex возвращают полученное и своё окружение.
+  Проверяются перевод `thread/start`/`turn/start`, кириллица на границе кадров и ввод без
+  флага. Сквозной тест: запускатель без BB_THREAD_ID, тред от моста, app-server на ступени
+  с BB_THREAD_ID и своим BB_SERVER_URL.
