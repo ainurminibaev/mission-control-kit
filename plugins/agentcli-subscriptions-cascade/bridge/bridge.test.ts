@@ -603,7 +603,8 @@ test('тред в отдельной копии на опоре: единица 
   assert.match(unknown.action === 'refuse' ? unknown.message : '', /рабочая папка треда не определена — машина треда не определена/u);
   assert.equal(seen.length, 0, 'синхронизация не запускалась — основная папка проекта не тронута');
   const remoteWorktree = await make({ hostId: MAC, isolatedWorkspace: true }).routeTurn({ ...turn, cwd: '/home/user/wt/proj' });
-  assert.equal(remoteWorktree.action, 'refuse', 'worktree не на опоре не подменяется папкой проекта');
+  // 0.6.8: отдельная папка на машине моста — ход на ступени этой машины прямо в ней (cwd моста), без реле.
+  assert.ok(remoteWorktree.action === 'run' && remoteWorktree.hostId === MAC && remoteWorktree.cwd === null, `worktree не на опоре не подменяется папкой проекта: ${JSON.stringify(remoteWorktree).slice(0, 300)}`);
   assert.equal(seen.length, 0);
 });
 

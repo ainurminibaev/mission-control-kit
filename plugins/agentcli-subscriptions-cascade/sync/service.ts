@@ -30,6 +30,8 @@ export interface SyncService {
   threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
   worktreeOnAnchor(root: string, anchorHostId: string): Promise<boolean>;
+  /** 0.6.8: папка проекта на машине из источника BB (для текста отказа треда в отдельной папке). */
+  projectFolderOn(projectId: string, hostId: string): Promise<string | null>;
   gc(options: GcOptions): Promise<GcReport>;
   prepareTurn(thread: SyncThreadInput, step: SyncStepRef, progress?: SyncProgress): Promise<SyncResult>;
   finishTurn(thread: SyncThreadInput, step: SyncStepRef): Promise<SyncResult>;
@@ -446,6 +448,7 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
       }
     },
     worktreeOnAnchor: async (root, anchorHostId) => (await call(anchorHostId, 'syncCheckWorktree', { root })).exists,
+    projectFolderOn: async (projectId, hostId) => projectSourceOn(await projectOf(projectId), hostId),
     gc: async options => {
       const { config } = await loadConfig();
       return runGc(gcPorts, { ...options, ignores: options.ignores ?? syncIgnores(config) });

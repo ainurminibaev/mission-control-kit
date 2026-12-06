@@ -198,6 +198,9 @@ export interface ParkedCodexPorts {
   log(line: string): void;
 }
 
+/** Метка отказа app-server на паузе: по ней мост каскада выбирает ступень заново (0.6.8). */
+export const PARKED_APP_SERVER = 'app-server на паузе';
+
 /**
  * 0.4.6 (Д1, Д10): app-server «на паузе». Маршрут при старте app-server отказал с
  * автоповтором (переход на Claude, ожидание сброса): вместо выхода с кодом 75
@@ -231,7 +234,7 @@ export async function runParkedCodex(ports: ParkedCodexPorts): Promise<void> {
         else fail(id, ports.message);
         break;
       }
-      default: fail(id, `Каскад подписок: app-server на паузе — ${ports.message}`);
+      default: fail(id, `Каскад подписок: ${PARKED_APP_SERVER} — ${ports.message}`);
     }
   }
 }

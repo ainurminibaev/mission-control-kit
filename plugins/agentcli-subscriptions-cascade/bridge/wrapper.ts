@@ -30,6 +30,7 @@ import { ACP_ENV, LAUNCHER_ENV } from '../launcher/main.ts';
 import { historyHint } from './context-brief.ts';
 import { CodexOwners, installChildRecorder } from './codex-owner.ts';
 import { isAcpQuotaError } from '../launcher/acp-relay.ts';
+import { PARKED_APP_SERVER } from '../launcher/codex-relay.ts';
 import type { AcpRoute, AnswerConfirmationOutput, ChoosePrompt, ConfirmPrompt, NativeSessions, ReplayTurnInput, RouteNote, RouteTurnOutput } from './route-contract.ts';
 import { catalogFrom, selectedOnlyFrom } from './static-catalog.ts';
 import { isContinuation, NO_CONTEXT_BLOCK } from './handoff.ts';
@@ -110,6 +111,10 @@ const shellQuote = (value: string) => `'${value.replace(/'/gu, `'\\''`)}'`;
 const PROVIDER_LABEL: Record<NativeProviderId, string> = { 'claude-code': 'Claude', codex: 'Codex', acp: 'Neon' };
 
 /** 0.5.0: отказ каскада в ходе ACP (ступень Neon) — ход не идёт; retryAs как у запускателя. */
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** 0.6.8: сессия ступени не открылась, потому что её app-server на паузе (маршрут выбрал другую ступень). */
+const isParked = (error: unknown): boolean => !(error instanceof NativeLoadError) && errorText(error).includes(PARKED_APP_SERVER);
+
 class AcpRefusal extends Error {
   readonly retryable: boolean;
   readonly retryAs: 'limit' | 'overload' | 'answer' | null;
@@ -223,6 +228,13 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
   /** Сервер ответил, что сессий другого провайдера у треда нет: не спрашивать на каждую команду. */
   const nativeMissing = new Set<string>();
   const nativeToOuter = new Map<string, string>();
+  /**
+   * 0.6.8: сессия штатного моста, которую обёртка сейчас открывает для перехода (threadId → внешний ID).
+   * Штатный мост объявляет `thread/identity` новой сессии до ответа на thread/start: без этой
+   * отметки уведомление уходило с нативным ID, BB привязывал тред к нему, а вызовы bb-инструментов
+   * (item/tool/call, ID уже переписан на внешний) демон не находил — «dynamic tool request failed».
+   */
+  const openingSessions = new Map<string, string>();
   const threadTemplate = new Map<string, Json>();
   const startRequests = new Map<string, string>();
   const internalWaiters = new Map<string, (message: Json) => void>();
@@ -372,8 +384,44 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         changed = rewriteProviderId(d) || changed;
       }
     }
+    if (message.method === 'thread/identity') learnIdentity(rec(message.params));
     if (nativeToOuter.size > 0) changed = rewriteNativeIds(message) || changed;
     return changed ? JSON.stringify(message) : line;
+  }
+
+  /**
+   * 0.6.8: `thread/identity` штатного моста. BB знает тред под внешним ID; нативный ID сессии,
+   * которую мост объявил, связывается с ним до отправки уведомления (rewriteNativeIds перепишет).
+   * - открывается сессия перехода — её ID → внешний;
+   * - тред уже переходил, активная сессия сменила ID (мост пересоздал сессию) — новый ID активной → внешний;
+   * - тред не переходил (внешний ID = ID активной сессии) — новый ID становится внешним, BB узнает его сам.
+   */
+  function learnIdentity(params: Json): void {
+    const threadId = typeof params.threadId === 'string' ? params.threadId : null;
+    const id = typeof params.providerThreadId === 'string' ? params.providerThreadId : null;
+    if (!threadId || !id || nativeToOuter.has(id)) return;
+    const opening = openingSessions.get(threadId);
+    if (opening !== undefined) {
+      if (id !== opening) nativeToOuter.set(id, opening);
+      return;
+    }
+    const outer = threadOuter.get(threadId);
+    if (outer === undefined || outer === id) return;
+    const state = threadNative.get(threadId);
+    const active = state?.sessions[state.active];
+    if (state && active && active.nativeId !== state.outerId) {
+      log(`identity ${threadId}: сессия ${state.active} ${active.nativeId} → ${id}, BB остаётся на ${state.outerId}`);
+      const next: NativeSessions = { ...state, sessions: { ...state.sessions, [state.active]: { ...active, nativeId: id } } };
+      remember(threadId, next);
+      void server.call('nativeSessions', { threadId, sessions: next }).catch(error => log(`nativeSessions save ${threadId}: ${String(error)}`));
+      return;
+    }
+    threadOuter.set(threadId, id);
+    if (state && active) {
+      const next: NativeSessions = { ...state, outerId: id, sessions: { ...state.sessions, [state.active]: { ...active, nativeId: id } } };
+      threadNative.set(threadId, next);
+      void server.call('nativeSessions', { threadId, sessions: next }).catch(error => log(`nativeSessions save ${threadId}: ${String(error)}`));
+    }
   }
 
   /**
@@ -729,8 +777,22 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         const session = state.sessions[active];
         if (session) {
           if (active === 'codex') noteCodexStart(threadId);
-          const resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: session.nativeId, options: optionsFor(template.options ?? params.options, active, modelId, active === 'acp' ? acpRoute : null, active === 'acp' ? acpRelayCommand(acpRoute, threadId) : null) });
+          openingSessions.set(threadId, state.outerId);
+          let resumed: Json;
+          try {
+            resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: session.nativeId, options: optionsFor(template.options ?? params.options, active, modelId, active === 'acp' ? acpRoute : null, active === 'acp' ? acpRelayCommand(acpRoute, threadId) : null) });
+          } finally {
+            openingSessions.delete(threadId);
+          }
           if (resumed.error) throw new Error(`${PROVIDER_LABEL[active]}: прежняя сессия не восстановилась — ${String(rec(resumed.error).message ?? 'ошибка')}`);
+          // 0.6.8: мост восстановил сессию под новым ID — ход пойдёт в неё.
+          const restored = rec(resumed.result).providerThreadId;
+          if (typeof restored === 'string' && restored !== session.nativeId) {
+            const updated: NativeSessions = { ...state, sessions: { ...state.sessions, [active]: { ...session, nativeId: restored } } };
+            remember(threadId, updated);
+            void server.call('nativeSessions', { threadId, sessions: updated }).catch(error => log(`nativeSessions save ${threadId}: ${String(error)}`));
+            if (next.providerThreadId === session.nativeId) next.providerThreadId = restored;
+          }
           if (active === 'acp') noteAcpSession(threadId, acpRoute);
         }
         deferredResume.delete(threadId);
@@ -764,25 +826,31 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     let handoff = await brief(existing?.coveredSeq ?? 0, existing ? 'delta' : 'snapshot');
     let nativeId: string | null = null;
     const notes: RouteNote[] = [];
-    if (existing) {
-      // Возврат: прежняя сессия этого провайдера (--resume) + дельта после её курсора.
-      if (target === 'codex') noteCodexStart(threadId);
-      const resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: existing.nativeId, options: sessionOptions });
-      const result = rec(resumed.result);
-      if (!resumed.error && result.sessionRestorable !== false) nativeId = typeof result.providerThreadId === 'string' ? result.providerThreadId : existing.nativeId;
-      else {
-        const reason = String(rec(resumed.error).message ?? 'сессия не восстанавливается');
-        log(`resume ${target} ${existing.nativeId} failed: ${reason}`);
-        notes.push({ kind: 'problem', message: `Прежняя сессия ${to} недоступна (${reason.slice(0, 120)}) — новая сессия со сводкой треда.` });
-        handoff = await brief(0, 'snapshot');
+    // 0.6.8: уведомления открывающейся сессии (thread/identity до ответа) — под внешним ID треда.
+    openingSessions.set(threadId, state.outerId);
+    try {
+      if (existing) {
+        // Возврат: прежняя сессия этого провайдера (--resume) + дельта после её курсора.
+        if (target === 'codex') noteCodexStart(threadId);
+        const resumed = await innerRequest(inner, 'thread/resume', { ...template, threadId, providerThreadId: existing.nativeId, options: sessionOptions });
+        const result = rec(resumed.result);
+        if (!resumed.error && result.sessionRestorable !== false) nativeId = typeof result.providerThreadId === 'string' ? result.providerThreadId : existing.nativeId;
+        else {
+          const reason = String(rec(resumed.error).message ?? 'сессия не восстанавливается');
+          log(`resume ${target} ${existing.nativeId} failed: ${reason}`);
+          notes.push({ kind: 'problem', message: `Прежняя сессия ${to} недоступна (${reason.slice(0, 120)}) — новая сессия со сводкой треда.` });
+          handoff = await brief(0, 'snapshot');
+        }
       }
-    }
-    if (!nativeId) {
-      if (target === 'codex') noteCodexStart(threadId);
-      const started = await innerRequest(inner, 'thread/start', { ...template, threadId, options: sessionOptions });
-      const id = rec(started.result).providerThreadId;
-      if (started.error || typeof id !== 'string') throw new Error(`${to}: новая сессия не открылась — ${String(rec(started.error).message ?? 'нет providerThreadId')}`);
-      nativeId = id;
+      if (!nativeId) {
+        if (target === 'codex') noteCodexStart(threadId);
+        const started = await innerRequest(inner, 'thread/start', { ...template, threadId, options: sessionOptions });
+        const id = rec(started.result).providerThreadId;
+        if (started.error || typeof id !== 'string') throw new Error(`${to}: новая сессия не открылась — ${String(rec(started.error).message ?? 'нет providerThreadId')}`);
+        nativeId = id;
+      }
+    } finally {
+      openingSessions.delete(threadId);
     }
 
     const leaving = state.sessions[active];
@@ -923,7 +991,22 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       };
       if (threadId && starts) {
         const next = replay ? { ...params, input: replay.input } : params;
-        const switched = await prepareTurnStart(threadId, next, provider, digests, replay);
+        let switched: Switched;
+        try {
+          switched = await prepareTurnStart(threadId, next, provider, digests, replay);
+        } catch (error) {
+          // 0.6.8: сессия ступени не открылась — её app-server на паузе (маршрут хода выбрал
+          // другую ступень). Выбор ступени заново в этом же ходе, с тем же заданием; не вышло
+          // и во второй раз — ход уходит в автоповтор BB (ввод сохранён rememberRefusedInput).
+          if (!isParked(error)) throw error;
+          log(`switch ${threadId}: ${errorText(error)} — выбор ступени заново в том же ходе`);
+          try {
+            switched = await prepareTurnStart(threadId, next, provider, digests, replay);
+          } catch (again) {
+            if (!isParked(again)) throw again;
+            throw new AcpRefusal(errorText(again), true, 'overload');
+          }
+        }
         provider = switched.provider;
         // 0.5.0: ход ACP (ступень Neon) не проходит через запускатель CLI — маршрут хода
         // (учёт ступени, карточки, отказ по лимиту) спрашивает сам мост каскада.

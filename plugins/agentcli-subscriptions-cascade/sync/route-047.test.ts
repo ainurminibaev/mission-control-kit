@@ -260,10 +260,23 @@ test('D и E: маршрут и закреплённый Codex копируют 
   assert.deepEqual(prepared.at(-1), worktree, 'anchor uses the verified worktree, not the project checkout');
   assert.deepEqual(copies.at(-1), [thread.threadId, UA, TRU]);
   foundOnAnchor = false;
+  // 0.6.8: worktree только на машине моста (UA) — ход идёт на ступень этой машины, а не отказ.
   const missing = await make().routeTurn({ ...requested, cwd: worktree });
-  assert.equal(missing.action, 'refuse');
-  assert.match(missing.action === 'refuse' ? missing.message : '', /рабочая копия на опоре Tru недоступна/u);
+  assert.ok(missing.notes.some(n => n.kind === 'switch' && n.stepId === UA_CODEX), JSON.stringify(missing));
   assert.deepEqual(prepared, [turn.cwd, turn.cwd, worktree], 'missing worktree never prepares the shared checkout');
+  const allSteps = c.steps;
+  c.steps = c.steps.map(s => s.id === UA_CODEX ? { ...s, enabled: false } : s);
+  const own = await make().routeTurn({ ...requested, cwd: worktree });
+  assert.ok(own.action === 'run' && own.hostId === UA && own.cwd === null, JSON.stringify(own));
+  assert.equal(prepared.length, 3, 'ступень на машине моста идёт в папке треда — без подготовки реле');
+  const ownCodex = await make().syncTurn({ ...thread, stepId: UA_CODEX, hostId: UA, phase: 'prepare' });
+  assert.ok(ownCodex.ok && ownCodex.cwd === null, JSON.stringify(ownCodex));
+  assert.equal(prepared.length, 3);
+  c.steps = c.steps.map(s => s.hostId === UA ? { ...s, enabled: false } : s);
+  const refused = await make().routeTurn({ ...requested, cwd: worktree });
+  assert.equal(refused.action, 'refuse');
+  assert.match(refused.action === 'refuse' ? refused.message : '', /отдельной папке \(worktree\) на UA/u);
+  c.steps = allSteps;
   foundOnAnchor = true;
   c.steps = c.steps.filter(s => s.hostId !== TRU);
   assert.equal((await make().routeTurn({ ...requested, cwd: worktree })).action, 'refuse');

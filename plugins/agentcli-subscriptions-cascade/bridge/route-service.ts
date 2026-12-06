@@ -50,6 +50,8 @@ export interface SyncPort {
   threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   refreshProjectNote?(thread: { threadId: string; projectId: string; workspace?: string | null }): Promise<string | null>;
   worktreeOnAnchor?(workspace: string, anchorHostId: string): Promise<boolean>;
+  /** 0.6.8: папка проекта на машине из источника BB; null — источника на этой машине нет. */
+  projectFolderOn?(projectId: string, hostId: string): Promise<string | null>;
   /** workspace — рабочая папка треда на опоре (worktree): своя единица синхронизации и блокировка. */
   prepareTurn(thread: { threadId: string; projectId: string; workspace?: string | null }, step: { hostId: string }, progress?: (event: SyncProgressEvent) => void): Promise<SyncOutcome>;
   finishTurn(thread: { threadId: string; projectId: string; workspace?: string | null }, step: { hostId: string }): Promise<SyncOutcome>;
@@ -101,7 +103,18 @@ function worktreeInfo(threadId: string, info: ThreadInfo | null, path?: string |
 }
 
 export const GIT_WORKTREE_REASON = 'git worktree треда работает только на опоре (на исполнителе нет общего .git)';
-export function worktreeGuard(base: HealthLookup, config: CascadeConfig, info: Pick<ThreadInfo, 'gitWorktree'> | null | undefined): HealthLookup {
+/** 0.6.8: отдельная папка треда (worktree, своё окружение) на машине моста не на опоре. */
+export interface SeparateFolder { hostId: string; label: string }
+export const separateFolderReason = (folder: SeparateFolder) => `отдельная папка треда (worktree) только на ${folder.label} — на других машинах её нет`;
+export function worktreeGuard(base: HealthLookup, config: CascadeConfig, info: Pick<ThreadInfo, 'gitWorktree'> | null | undefined, folder: SeparateFolder | null = null): HealthLookup {
+  if (folder) {
+    const reason = separateFolderReason(folder);
+    return (stepId, modelId) => {
+      const step = config.steps.find(st => st.id === stepId);
+      if (step && step.hostId !== folder.hostId) return { available: false, exhausted: false, unknown: false, resetsAt: null, reason };
+      return base(stepId, modelId);
+    };
+  }
   const anchor = config.machines.find(m => m.anchor)?.hostId ?? null;
   if (!info?.gitWorktree || anchor === null) return base;
   return (stepId, modelId) => {
@@ -447,6 +460,17 @@ export function descendantsEnv(profileId: string): Record<string, string> {
 /** «Ход не запущен: Каскад подписок → <источник>: <причина>». */
 export function refusalText(source: string, reason: string): string {
   return `Ход не запущен: Каскад подписок → ${source}: ${reason}`;
+}
+
+/**
+ * 0.6.8: тред в отдельной папке (worktree) на машине моста, а в профиле нет ступени на этой машине.
+ * `projectPath` — папка проекта на этой машине из источника BB; нет — подсказка добавить источник.
+ */
+export function separateFolderRefusal(folder: SeparateFolder, stage: string, projectPath: string | null): string {
+  const where = projectPath
+    ? `Создайте тред в общей папке проекта: bb thread spawn … --environment ${projectPath}`
+    : `У проекта нет папки на ${folder.label}: добавьте её источником проекта (bb project source add) и создайте тред с --environment <эта папка>`;
+  return `Каскад подписок: тред работает в отдельной папке (worktree) на ${folder.label} — ступень ${stage} её не видит. ${where}, или выберите ступень на ${folder.label}.`;
 }
 
 /** Ошибка прежнего экземпляра плагина после переустановки. */
@@ -958,6 +982,21 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     return { ceiling, profileId: ruleId, note: `Подтред не стартует выше родителя (${TIER_NAME[ceiling]}): «${profileName(config, profileId)}» выше — ход по правилу родителя «${profileName(config, ruleId)}».` };
   }
 
+  /**
+   * 0.6.8: отдельная папка треда (git worktree, своё окружение) на машине моста, а мост не на опоре:
+   * реле не синхронизирует такую папку, ступени других машин её не видят. null — папка общая,
+   * мост на опоре или та же папка есть на опоре.
+   */
+  async function separateFolder(config: CascadeConfig, threadId: string, info: ThreadInfo | null, cwd: string | null | undefined): Promise<SeparateFolder | null> {
+    const anchor = anchorHostId(config);
+    const bridge = info?.hostId ?? null;
+    if (!anchor || !bridge || bridge === anchor) return null;
+    if (!worktreeInfo(threadId, info, cwd).gitWorktree && info?.isolatedWorkspace !== true) return null;
+    const path = info?.workspacePath ?? cwd ?? null;
+    if (path && deps.sync?.worktreeOnAnchor && await deps.sync.worktreeOnAnchor(path, anchor).catch(() => false)) return null;
+    return { hostId: bridge, label: machineLabel(config, bridge) };
+  }
+
   /** По умолчанию подтред идёт по правилу ближайшего предка с descendants. */
   async function inheritedRule(config: CascadeConfig, threadId: string, info: ThreadInfo | null, requested: string | null): Promise<(DescendantsRule & { ownerThreadId: string }) | null> {
     if (!info?.parentThreadId) return null;
@@ -1079,7 +1118,11 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const flushMarks = (to: string) => { if (performance.now() - startMark > 1_000) deps.trace?.(`ход ${input.threadId} до подготовки (${to}): ${marks.join(', ')}`); };
       mark('состояние');
       // 0.3.9: в модели треда оказался ID модели CLI или неизвестный профиль — подбор вместо отказа.
-      const requestedRaw = input.requestedModel ?? stored.profileId ?? deps.profileHint?.(input.threadId) ?? config.profiles.find(p => p.enabled)?.id ?? LEGACY_PROFILE_MAP[AUTO_MODEL_ID]!;
+      // 0.6.8: ход Codex приходит без модели треда (app-server её не знает) — модель треда в BB:
+      // подсказка deriveProviderOptions, иначе запрос к BB (подсказка живёт в памяти сервера).
+      const bbModel = input.requestedModel ? null : deps.profileHint?.(input.threadId)
+        ?? (deps.threadModel ? await deps.threadModel(input.threadId).catch(() => null) : null);
+      const requestedRaw = input.requestedModel ?? stored.profileId ?? bbModel ?? config.profiles.find(p => p.enabled)?.id ?? LEGACY_PROFILE_MAP[AUTO_MODEL_ID]!;
       const recovered = recoverProfile(config, deps.accounts(), requestedRaw, stored.profileId);
       // 0.6.0: неизвестный профиль, по которому владелец уже выбрал в карточке, — его выбор.
       const choice = recovered.kind === 'unknown' && stored.profileChoice?.requested === requestedRaw && !unknownProfile(config, stored.profileChoice.profileId)
@@ -1110,7 +1153,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       // 0.3.5: профиль — правило на дерево. Потомок без явного профиля идёт по
       // descendants ближайшего предка; явный выбор — только на этот тред. Деревья
       // без правила — как раньше, по своему профилю.
-      const rule = await inheritedRule(config, input.threadId, info, input.requestedModel);
+      // 0.6.8: правило предка — по модели треда в BB, как в peekProvider. Иначе закреплённая
+      // ступень подтреда (pin:…) в ходе Codex считалась «без явного профиля»: мост открывал Codex,
+      // маршрут уводил ход на правило родителя — сессия Codex на паузе, первое задание терялось.
+      const rule = await inheritedRule(config, input.threadId, info, input.requestedModel ?? bbModel);
       // 0.6.0: модель треда — неизвестный или обрезанный ID профиля: ход ждёт выбора
       // владельца в карточке (2–3 ближайших профиля), а не уходит молча на другой профиль.
       if (!rule && recovered.kind === 'unknown' && !choice) {
@@ -1192,6 +1238,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const anchorNow = anchorHostId(config);
       const worktree = worktreeInfo(input.threadId, info, input.cwd);
       const { gitWorktree } = worktree;
+      const folder = await separateFolder(config, input.threadId, info, input.cwd);
       const workspacePath = info?.workspacePath && worktreeInfo(input.threadId, info).gitWorktree ? info.workspacePath : input.cwd;
       const unitWorkspace = bridgeHost !== null && bridgeHost === anchorNow ? workspacePath : null;
       const holder = deps.sync?.writerOf && projectId
@@ -1209,9 +1256,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       if ((stored.ceiling ?? null) !== ceiling) stored = { ...stored, ceiling };
       if (capped.note) { settingsNote = settingsNote ? `${settingsNote} ${capped.note}` : capped.note; profileId = capped.profileId; }
       const codexRouted = isSubthreadCodexId(profileId) || isChainSubprofileId(profileId);
-      const selection = (at: number) => ({
+      const selection = (at: number, guardFolder = true) => ({
         preferHostId: prefer, ignoreHome: codexRouted, ceiling, bridgeHostId: bridgeHost,
-        config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] }, health: worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, worktree), now: at,
+        config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] },
+        health: guardFolder || !folder ? worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, worktree, folder) : withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), now: at,
         running: (stepId: string) => activeTurns.count(stepId, input.threadId, at),
       });
       let decidedWith = selection(deps.now());
@@ -1329,6 +1377,18 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
 
       const save = (next: StoredThreadState) => deps.save(input.threadId, next).catch(error => warn(`состояние треда: ${String(error)}`));
 
+      // 0.6.8: тред в отдельной папке на машине моста — ступени других машин недоступны (worktreeGuard).
+      // Ход не нашёл ступени только из-за этого — понятный отказ с папкой проекта на этой машине.
+      if (folder && decision.kind !== 'run' && decision.kind !== 'confirm') {
+        const open = selectStep(selection(deps.now(), false));
+        if ((open.kind === 'run' || open.kind === 'confirm') && open.hostId !== folder.hostId) {
+          const label = stageLabel(config, open);
+          const projectPath = projectId && deps.sync?.projectFolderOn ? await deps.sync.projectFolderOn(projectId, folder.hostId).catch(() => null) : null;
+          const message = separateFolderRefusal(folder, `${label.provider ?? 'ступень'} · ${label.machine}`, projectPath);
+          return { action: 'refuse', retryable: false, message, notes: [{ kind: 'problem', message: message.slice(0, 300), stepId: open.stepId }] };
+        }
+      }
+
       if (decision.kind === 'unavailable') {
         const reason = decision.reason === 'no-steps' || decision.reason === 'above-ceiling'
           ? `${explainNoSteps({ config, requestedModel: profileId, accounts: deps.accounts(), thread: engine, ignoreHome: codexRouted, ceiling, bridgeHostId: bridgeHost })}.`
@@ -1438,7 +1498,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const anchor = anchorHostId(config);
       // Опора на чужой машине (мост не на опоре) тоже готовится через sync: так ход
       // получает папку проекта на опоре, а не путь машины моста.
-      const needsSync = deps.sync !== null && projectId !== '' && (decision.hostId !== anchor || stored.pendingFlushHostId !== null || !local);
+      // 0.6.8: ступень на машине моста в отдельной папке треда — ход прямо в этой папке, без реле:
+      // реплика проекта на этой машине — другая папка, а папки треда нет больше нигде.
+      const ownFolder = folder !== null && decision.hostId === folder.hostId;
+      const needsSync = deps.sync !== null && projectId !== '' && !ownFolder && (decision.hostId !== anchor || stored.pendingFlushHostId !== null || !local);
       // Единица синхронизации — рабочая папка треда (cwd моста), а не папка проекта:
       // ход треда никогда не пишет в чужой checkout. Мост на опоре — его cwd и есть
       // папка на опоре. Определить её нельзя — отказ, а не основная папка проекта.
@@ -1674,6 +1737,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const info = await deps.threadInfo(input.threadId).catch(() => null);
       const anchor = anchorHostId(config);
       const homeHost = info?.hostId ?? stored?.engine.homeHostId;
+      // 0.6.8: отдельная папка треда на машине моста, ступень на ней же — ход в этой папке, без реле.
+      if (homeHost && input.hostId === homeHost && await separateFolder(config, input.threadId, info, stored?.workspace ?? info?.workspacePath)) {
+        return { ok: true, message: '', cwd: null, notes: [] };
+      }
       if (anchor && input.hostId !== anchor && worktreeInfo(input.threadId, info, stored?.workspace).gitWorktree) {
         return { ok: false, retryAs: 'limit', message: GIT_WORKTREE_REASON, cwd: null, notes: [{ kind: 'problem', message: GIT_WORKTREE_REASON }] };
       }
@@ -2066,11 +2133,12 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     const now = deps.now();
     const forever = await projectConsentsOf(projectId);
     const turnId = `peek-${now}`;
+    const folder = await separateFolder(config, input.threadId, info, state.workspace ?? info?.workspacePath);
     // Согласие «на ход», перенесённое на автоповтор, действует и здесь: мост выберет Codex сразу.
     const carry = state.carryConsent && state.carryConsent.until > now ? config.steps.find(st => st.id === state.carryConsent!.stepId) : undefined;
     if (carry) forever.push(grant('turn', { stepId: carry.id, bindingEpoch: bindingEpoch(carry), threadId: input.threadId, turnId, projectId, now }, null));
     const { decision } = selectWithFallback({
-      config, accounts: deps.accounts(), health: worktreeGuard(withObserved(deps.health(config, input.threadId), state.observed, now, state.modelBlocks), config, worktreeInfo(input.threadId, info, state.workspace)), now,
+      config, accounts: deps.accounts(), health: worktreeGuard(withObserved(deps.health(config, input.threadId), state.observed, now, state.modelBlocks), config, worktreeInfo(input.threadId, info, state.workspace), folder), now,
       ceiling: capped.ceiling, bridgeHostId: info?.hostId ?? null,
       thread: { ...state.engine, projectId, homeHostId: state.engine.homeHostId ?? info?.hostId ?? null, turnId, skippedStepIds: [], consents: [...state.engine.consents, ...forever], lastRunAt: state.lastRun && state.lastRun.stepId === state.engine.currentStepId ? state.lastRun.at : null },
     }, profileId, rule);

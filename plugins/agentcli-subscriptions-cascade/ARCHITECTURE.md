@@ -1935,3 +1935,30 @@ W хвоста остановили, и Neon на Tru записал файл. r
   проверка, как у align. Нет W или сбой — отказ с причиной; `finishTurn` даёт строку «Файлы на
   <машина> не обновлены после хода». R, хвост и его срок не трогаются.
 - Тест: `replica-067.test.ts`.
+
+## 0.6.8 — ID сессии до ответа, закрепление подтреда, отдельная папка на машине моста
+
+1. **«dynamic tool request failed».** Штатные мосты шлют `thread/identity` до ответа на
+   `thread/start`. BB привязывал тред к нативному ID, а `item/tool/call` уже шёл под внешним, и демон
+   не находил тред («Unable to resolve BB thread id for tool call»).
+   `bridge/wrapper.ts` `learnIdentity`: пока `prepareTurnStart` открывает сессию (`openingSessions`),
+   соответствие нативный → внешний ID записывается по `thread/identity`, и уведомление уходит под
+   внешним ID. Пересоздана активная сессия переключённого треда — обновляется её `nativeId`,
+   BB остаётся на внешнем. Тред без переключений получает новый ID как раньше.
+2. **Закреплённый Codex у подтреда под правилом «подтреды → Neon».** `peekProvider` видел модель хода
+   (pin) и правило не применял. Запускатель Codex звал `routeTurn` без модели, и там правило
+   применялось: ход уходил на Neon, сессия Codex оставалась на паузе, первое задание терялось,
+   модель треда переписывалась. `routeTurn` без модели берёт модель треда из BB
+   (`profileHint`/`threadModel`) — и для профиля, и для `inheritedRule`. Если `thread/start` всё же
+   получил «app-server на паузе» (`PARKED_APP_SERVER`), обёртка в том же ходе выбирает ступень
+   заново. Вторая пауза — отказ с повтором (`AcpRefusal … 'overload'`), задание сохраняется
+   `rememberRefusedInput`.
+3. **Отдельная папка треда на машине моста** (git worktree или `isolatedWorkspace`, мост не на опоре,
+   на опоре такой папки нет). `route-service.ts` `separateFolder` → `worktreeGuard(…, folder)`:
+   ступени других машин недоступны с причиной «отдельная папка треда (worktree) только на …».
+   Ступень на машине моста идёт без реле (`ownFolder`: `cwd: null`, ход в cwd моста). Так же
+   `syncTurn` для Codex. Без такой ступени — `separateFolderRefusal` с папкой проекта на этой машине
+   из источника BB (`SyncPort.projectFolderOn` → `projectSourceOn`), без источника — подсказка
+   `bb project source add`. В реле единицы синхронизации для worktree нет — отдельная задача.
+- Тесты: `bridge/switch-068.test.ts`, `pin-068.test.ts`, `worktree-068.test.ts`;
+  `sync/route-047.test.ts` и `bridge/bridge.test.ts` приведены к пункту 3.
