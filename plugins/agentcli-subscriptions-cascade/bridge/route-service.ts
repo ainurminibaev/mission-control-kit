@@ -44,6 +44,8 @@ export interface SyncPort {
   /** workspace — рабочая папка треда на опоре (worktree): своя единица синхронизации и блокировка. */
   prepareTurn(thread: { threadId: string; projectId: string; workspace?: string | null }, step: { hostId: string }, progress?: (event: SyncProgressEvent) => void): Promise<SyncOutcome>;
   finishTurn(thread: { threadId: string; projectId: string; workspace?: string | null }, step: { hostId: string }): Promise<SyncOutcome>;
+  /** 0.6.4: выровнять реплику машины моста (исполнитель) по опоре после хода не на ней. */
+  refreshReplica?(thread: { threadId: string; projectId: string; workspace?: string | null }, hostId: string): Promise<SyncOutcome>;
   /** Режим синхронизации проекта для паспорта. */
   modeOf?(config: CascadeConfig, projectId: string): string;
   /** Кто пишет рабочую папку на исполнителе (0.3.0): второй тред идёт на ту же машину. */
@@ -1793,6 +1795,20 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         const saveCarry = carry.length ? { carryNotes: [...(stored.carryNotes ?? []), ...carry].slice(-5) } : {};
         if (outcome.ok) await deps.save(input.threadId, { ...stored, pendingFlushHostId: null, ...saveCarry }).catch(() => {});
         else if (carry.length) await deps.save(input.threadId, { ...stored, ...saveCarry }).catch(() => {});
+      }
+      // 0.6.4: мост треда на исполнителе (iTAB), ход шёл на другой машине (Neon на опоре Tru) —
+      // правки лежат на опоре, а реплика машины треда выравнивается только в начале хода на ней.
+      // Выравниваем её сейчас; сбой — строка в ленте, ход не ломается.
+      if (deps.sync?.refreshReplica && projectId && anchor) {
+        const info = await deps.threadInfo(input.threadId).catch(() => null);
+        const bridgeHost = info?.hostId ?? stored?.engine.homeHostId ?? null;
+        if (bridgeHost && bridgeHost !== anchor && bridgeHost !== input.hostId && config.machines.some(m => m.hostId === bridgeHost && m.enabled)) {
+          const outcome = await deps.sync.refreshReplica({ threadId: input.threadId, projectId, workspace: stored?.workspace ?? null }, bridgeHost).catch(error => ({
+            ok: false as const, reason: 'error', message: error instanceof Error ? error.message : String(error), conflicts: [], timings: [], notices: [],
+          }));
+          notes.push(...syncNotes(config, outcome));
+          if (!outcome.ok) notes.push({ kind: 'problem', message: `Файлы на ${machineLabel(config, bridgeHost)} не обновлены после хода: ${outcome.message}`.slice(0, 300), stepId: input.stepId });
+        }
       }
       const rejected = input.limits.find(l => l.status === 'rejected');
       if (rejected) notes.push({ kind: 'problem', message: `Лимит ступени исчерпан${rejected.resetsAt ? ` до ${new Date(rejected.resetsAt).toISOString()}` : ''} — следующий ход пойдёт на следующую ступень.`, stepId: input.stepId });

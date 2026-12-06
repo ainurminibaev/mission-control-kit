@@ -57,7 +57,13 @@ export async function mutagen(args: readonly string[], timeoutMs: number): Promi
 
 function globToRegExp(glob: string): RegExp {
   let source = '';
-  for (const ch of glob) source += ch === '*' ? '[^/]*' : ch === '?' ? '[^/]' : ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  // 0.6.4: `**` — как в Mutagen (doublestar): `**/` — ноль и больше каталогов, `**` — что угодно.
+  for (let i = 0; i < glob.length; i += 1) {
+    const ch = glob[i]!;
+    if (glob.startsWith('**/', i)) { source += '(?:.*/)?'; i += 2; continue; }
+    if (glob.startsWith('**', i)) { source += '.*'; i += 1; continue; }
+    source += ch === '*' ? '[^/]*' : ch === '?' ? '[^/]' : ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
   return new RegExp(`^${source}$`);
 }
 
@@ -78,6 +84,13 @@ export function ignoreMatcher(patterns: readonly string[]): IgnoreMatcher {
     const name = relPath.slice(relPath.lastIndexOf('/') + 1);
     return rules.some(rule => (!rule.directory || directory) && rule.re.test(rule.anchored ? relPath : name));
   };
+}
+
+// Путь исключён сам или через исключённый каталог-предок (`sub/.git/HEAD` под шаблоном вложенного .git).
+export function ignoredPath(match: IgnoreMatcher, relPath: string): boolean {
+  const parts = relPath.split('/');
+  for (let i = 1; i <= parts.length; i += 1) if (match(parts.slice(0, i).join('/'), i < parts.length)) return true;
+  return false;
 }
 
 export interface Entry { size: number; mtimeMs: number; mode: number; link?: string }
@@ -140,7 +153,9 @@ export async function quarantine(dataDir: string, root: string, key: string, ign
   if (!before) return { changed: 0, deleted: 0, dir: null, hadSnapshot: false, seconds: (performance.now() - started) / 1000 };
   const now = await walk(root, ignores);
   const changed = [...now].filter(([rel, entry]) => { const old = before.get(rel); return !old || !same(old, entry); }).map(([rel]) => rel);
-  const deleted = [...before.keys()].filter(rel => !now.has(rel));
+  // Исключённое сейчас (исключения сменились после снимка) — не «удалено»: Mutagen его не трогает.
+  const match = ignoreMatcher(ignores);
+  const deleted = [...before.keys()].filter(rel => !now.has(rel) && !ignoredPath(match, rel));
   if (!changed.length && !deleted.length) return { changed: 0, deleted: 0, dir: null, hadSnapshot: true, seconds: (performance.now() - started) / 1000 };
   const dir = join(expandHome(quarantineBase), stamp());
   await mkdir(dir, { recursive: true });

@@ -160,9 +160,17 @@ export function syncModeFor(config: CascadeConfig, projectId: string) {
 }
 
 /** Исключения Mutagen: `.env` убирается из синхронизации, только если владелец выключил её. */
+// 0.6.4: `.git` вложенных репозиториев (stradaos/.git внутри проекта) не синхронизируется ни
+// одной сессией: у вложенного репозитория своя история, писать её двум машинам нельзя. Корневой
+// `.git` синхронизируется как раньше (`--no-ignore-vcs`, пишет одна машина), рабочие файлы
+// вложенного репозитория — как обычные. Проверено на Mutagen 0.18.1: корень остаётся, вложенные
+// `.git` любой глубины (каталог или файл) исключены. Шаблон: любой каталог, затем ноль и больше
+// каталогов, затем `.git`.
+export const NESTED_GIT_IGNORE = '*/**/.git';
+
 export function syncIgnores(config: CascadeConfig, projectId?: string): string[] {
   const project = projectId === undefined ? [] : (config.files.projectSyncIgnores?.[projectId] ?? []);
-  const list = [...config.files.ignores, `/${SYNC_NOTE}`, ...project.map(path => `/${path.replace(/^\/|\/$/gu, '')}/`)];
+  const list = [...config.files.ignores, NESTED_GIT_IGNORE, `/${SYNC_NOTE}`, ...project.map(path => `/${path.replace(/^\/|\/$/gu, '')}/`)];
   if (!config.files.syncEnv) list.push('.env', '.env.*');
   return [...new Set(list)];
 }

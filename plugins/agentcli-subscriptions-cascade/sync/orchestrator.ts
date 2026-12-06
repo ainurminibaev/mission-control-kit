@@ -235,6 +235,19 @@ export class SyncOrchestrator {
     return this.exclusive(thread.projectId, () => this.withProgress(progress, () => this.run((timings, notices) => this.doFinish(thread, step, timings, notices))));
   }
 
+  /**
+   * 0.6.4: выровнять реплику машины по опоре после хода, который шёл не на ней, — мост треда
+   * на исполнителе (iTAB), ступень на опоре или другом исполнителе. Как начало хода, но без W:
+   * сессии, карантин опоздавших записей («Ленивый»), R resume → flush → проверка → pause и
+   * новый stat-снимок, чтобы следующий ленивый prepare не унёс выровненное в карантин.
+   * Нечего делать (машина — опора, не исполнитель, «Выключено», «Тёплый» — R и так идёт,
+   * на машине идёт ход или тёплый хвост — W держит её в согласии) — успех без шагов
+   * (`timings` пуст), `cwd` — папка опоры.
+   */
+  refreshReplica(thread: SyncThreadRef, hostId: string, progress?: SyncProgress): Promise<SyncResult> {
+    return this.exclusive(thread.projectId, () => this.withProgress(progress, () => this.run((timings, notices) => this.doRefreshReplica(thread, hostId, timings, notices))));
+  }
+
   private readonly progressStore = new AsyncLocalStorage<SyncProgress>();
 
   private withProgress<T>(progress: SyncProgress | undefined, fn: () => Promise<T>): Promise<T> {
@@ -524,6 +537,44 @@ export class SyncOrchestrator {
     const tailMs = ctx.mode === 'lazy' && machine ? ctx.tailMs ?? 0 : 0;
     await this.release(ctx, state, timings, notices, tailMs > 0 ? { tailMs, threadId: thread.threadId } : undefined);
     return { cwd: projectRoot(ctx.anchor, ctx.slug), env: {} };
+  }
+
+  private async doRefreshReplica(thread: SyncThreadRef, host: string, timings: SyncTiming[], notices: string[]) {
+    const ctx = await this.deps.context(thread.projectId);
+    const anchorCwd = { cwd: projectRoot(ctx.anchor, ctx.slug), env: {} };
+    const machine = ctx.executors.find(m => m.hostId === host);
+    if (host === ctx.anchor.hostId || !machine || ctx.mode !== 'lazy' || machine.pathTranslation || machine.platform === 'windows') return anchorCwd;
+    const state = await this.load(thread.projectId);
+    if (state.writer?.hostId === host || state.tail?.hostId === host) return anchorCwd;
+    const ssh = ctx.anchorSsh(host);
+    if (!ssh) throw new Refused('not-configured', `${machine.label}: не задан SSH-доступ к ${ctx.anchor.label} для Mutagen`);
+    const guard = await this.guardFolder(ctx, state, timings);
+    if (!guard.ok) return anchorCwd;
+    await this.ensureMount(ctx, timings, false);
+    const root = projectRoot(machine, ctx.slug);
+    const created = await this.ensureSessions(ctx, machine, ssh, timings, notices);
+    // Правки на реплике вне хода (руками, другим инструментом) — в карантин, как в начале хода:
+    // R односторонний и перезаписал бы их молча.
+    if (!created.beta) {
+      const q = await this.timed(timings, 'quarantine', host, () => this.hostCall(host, 'syncQuarantine', { root, key: this.snapshotKey(ctx, machine), ignores: ctx.ignores, quarantineBase: this.quarantineBase(ctx) }),
+        out => (out.changed || out.deleted ? `отложено ${out.changed} изм., ${out.deleted} удал.` : undefined));
+      if (q.dir) notices.push(`Отложено файлов ${machine.label}: ${q.changed} изменённых, ${q.deleted} удалённых — ${q.dir}`);
+    }
+    const r = sessionName(ctx.projectId, host, 'r');
+    const anchor = ctx.anchor.hostId;
+    await this.timed(timings, 'align', host, async () => {
+      await this.mutagenOk(host, sessionArgs('resume', r), 120_000);
+      try {
+        await this.watching('align', host, ctx.projectId, r, { from: anchor, to: host }, () => this.mutagenOk(host, sessionArgs('flush', r), created.fresh ? 600_000 : 180_000));
+        const health = await this.health(host, ctx.projectId, r);
+        pushWarnings(notices, `Выравнивание ${machine.label}`, health.warnings);
+        if (!health.ok) throw new Refused('error', `Выравнивание ${machine.label} по ${ctx.anchor.label} не прошло: ${health.reasons.join('; ')}`, health.conflicts);
+      } finally {
+        await this.mutagenOk(host, sessionArgs('pause', r), 60_000).catch(() => undefined);
+      }
+    }, undefined, { from: anchor, to: host });
+    await this.timed(timings, 'snapshot', host, () => this.hostCall(host, 'syncSnapshot', { root, key: this.snapshotKey(ctx, machine), ignores: ctx.ignores }));
+    return { cwd: root, env: {} };
   }
 
   /**

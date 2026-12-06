@@ -31,6 +31,8 @@ export interface SyncService {
   gc(options: GcOptions): Promise<GcReport>;
   prepareTurn(thread: SyncThreadInput, step: SyncStepRef, progress?: SyncProgress): Promise<SyncResult>;
   finishTurn(thread: SyncThreadInput, step: SyncStepRef): Promise<SyncResult>;
+  /** 0.6.4: выровнять реплику машины (мост треда на исполнителе) по опоре после хода не на ней. */
+  refreshReplica(thread: SyncThreadInput, hostId: string): Promise<SyncResult>;
   /** Кто сейчас пишет рабочую папку треда на исполнителе: машина и треды (0.3.0). */
   writerOf(thread: SyncThreadInput): Promise<{ hostId: string; threadIds: string[] } | null>;
   /**
@@ -425,6 +427,7 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
       return orchestrator.prepareTurn(await unitOf(thread), step, progress);
     },
     finishTurn: async (thread, step) => orchestrator.finishTurn(await unitOf(thread), step),
+    refreshReplica: async (thread, hostId) => orchestrator.refreshReplica(await unitOf(thread), hostId),
     writerOf: async thread => orchestrator.writerOf((await unitOf(thread)).projectId),
     folderOn: async (thread, hostId) => folderIn(await context((await unitOf(thread)).projectId), hostId),
     applyMode: projectId => orchestrator.applyMode(projectId),
