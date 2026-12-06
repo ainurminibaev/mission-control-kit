@@ -187,14 +187,26 @@ export function threadActiveFrom(raw: unknown): boolean | null {
   return LIVE_STATUSES.has(status);
 }
 
+/**
+ * 0.6.6: срок вызова хост-RPC синхронизации — и для AbortSignal, и для BB (`timeoutMs`).
+ * Mutagen — предел шага + 15 с на сам вызов; остальное — 120 с (снимок, карантин и проверка
+ * больших папок). BB без `timeoutMs` даёт 30 с и затем убивает рабочий процесс хоста.
+ */
+export function syncCallTimeoutMs(method: string, input: unknown): number {
+  const step = Number((input as { timeoutMs?: unknown } | null)?.timeoutMs);
+  return method === 'syncMutagen' ? (Number.isFinite(step) && step > 0 ? step : 120_000) + 15_000 : 120_000;
+}
+
 export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ config: CascadeConfig }>): SyncService {
   const client = bb.hosts.experimental_client({ contract: syncHostContract });
   const call: SyncHostCall = (hostId, method, input) => {
-    const timeoutMs = method === 'syncMutagen' ? Number((input as { timeoutMs?: number }).timeoutMs ?? 120_000) + 15_000 : 120_000;
+    const timeoutMs = syncCallTimeoutMs(method, input);
     const signal = AbortSignal.timeout(timeoutMs);
     return diagnosedRpc({
       hostId, method, signal, step: syncRpcStep.getStore()?.step ?? method, log: line => bb.log.warn(line),
-      call: () => { signal.throwIfAborted(); return client.call(method, input, { hostId, signal }) as never; },
+      // 0.6.6: срок вызова BB — свой (по умолчанию 30 с, потом рабочий процесс хоста убивается
+      // SIGKILL). AbortSignal его не продлевает: без timeoutMs flush R дольше 30 с обрывался.
+      call: () => { signal.throwIfAborted(); return client.call(method, input, { hostId, signal, timeoutMs }) as never; },
     });
   };
 
@@ -270,6 +282,7 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
   const orchestrator = new SyncOrchestrator({
     call,
     context,
+    log: line => bb.log.info(line),
     store: {
       get: id => bb.storage.kv.get<ProjectSyncState>(STATE_KEY(id)),
       set: (id, state) => bb.storage.kv.set(STATE_KEY(id), state),

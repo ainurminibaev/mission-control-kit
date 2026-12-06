@@ -183,6 +183,8 @@ export interface SyncOrchestratorDeps {
    * заархивирован, удалён, ход не идёт). null/undefined — неизвестно: только срок.
    */
   threadActive?(threadId: string): Promise<boolean | null>;
+  /** 0.6.6: журнал (plugin.log): исход каждого выравнивания реплики — пропуск, успех, отказ. */
+  log?(line: string): void;
 }
 
 export const syncRpcStep = new AsyncLocalStorage<{ step: SyncStepKind; calls: { hostId: string; hostMs?: number; elapsedMs: number }[] }>();
@@ -245,7 +247,23 @@ export class SyncOrchestrator {
    * (`timings` пуст), `cwd` — папка опоры.
    */
   refreshReplica(thread: SyncThreadRef, hostId: string, progress?: SyncProgress): Promise<SyncResult> {
-    return this.exclusive(thread.projectId, () => this.withProgress(progress, () => this.run((timings, notices) => this.doRefreshReplica(thread, hostId, timings, notices))));
+    return this.exclusive(thread.projectId, async () => {
+      // 0.6.6: каждый исход — строка в журнале. Раньше пропуск и провал проверки папки не
+      // оставляли ни строки, и по журналу нельзя было понять, дошла ли цепочка до выравнивания.
+      const skip: { reason: string | null } = { reason: null };
+      const started = this.now();
+      const result = await this.withProgress(progress, () => this.run((timings, notices) => this.doRefreshReplica(thread, hostId, timings, notices, skip)));
+      const head = `refreshReplica ${thread.threadId} ${thread.projectId} → ${hostId}`;
+      const seconds = ((this.now() - started) / 1000).toFixed(1);
+      if (!result.ok) this.log(`${head}: отказ (${result.reason}) за ${seconds} с — ${result.message}`);
+      else if (skip.reason) this.log(`${head}: пропуск — ${skip.reason}`);
+      else this.log(`${head}: выровнена за ${seconds} с (${result.timings.map(t => `${t.step} ${t.seconds.toFixed(1)} с${t.ok ? '' : ' ✗'}`).join(', ')})`);
+      return result;
+    });
+  }
+
+  private log(line: string): void {
+    try { this.deps.log?.(line); } catch { /* журнал не обязателен */ }
   }
 
   private readonly progressStore = new AsyncLocalStorage<SyncProgress>();
@@ -539,13 +557,18 @@ export class SyncOrchestrator {
     return { cwd: projectRoot(ctx.anchor, ctx.slug), env: {} };
   }
 
-  private async doRefreshReplica(thread: SyncThreadRef, host: string, timings: SyncTiming[], notices: string[]) {
+  private async doRefreshReplica(thread: SyncThreadRef, host: string, timings: SyncTiming[], notices: string[], skip: { reason: string | null } = { reason: null }) {
     const ctx = await this.deps.context(thread.projectId);
     const anchorCwd = { cwd: projectRoot(ctx.anchor, ctx.slug), env: {} };
     const machine = ctx.executors.find(m => m.hostId === host);
-    if (host === ctx.anchor.hostId || !machine || ctx.mode !== 'lazy' || machine.pathTranslation || machine.platform === 'windows') return anchorCwd;
+    const skipped = (reason: string) => { skip.reason = reason; return anchorCwd; };
+    if (host === ctx.anchor.hostId) return skipped('машина — опора');
+    if (!machine) return skipped('машина не исполнитель проекта');
+    if (ctx.mode !== 'lazy') return skipped(`режим «${ctx.mode}» — реплику держит постоянная сессия`);
+    if (machine.pathTranslation || machine.platform === 'windows') return skipped('перевод путей / Windows — реплики нет');
     const state = await this.load(thread.projectId);
-    if (state.writer?.hostId === host || state.tail?.hostId === host) return anchorCwd;
+    if (state.writer?.hostId === host) return skipped('на машине идёт ход — реплику держит W');
+    if (state.tail?.hostId === host) return skipped('тёплый хвост на машине — реплику держит W');
     const ssh = ctx.anchorSsh(host);
     if (!ssh) throw new Refused('not-configured', `${machine.label}: не задан SSH-доступ к ${ctx.anchor.label} для Mutagen`);
     const guard = await this.guardFolder(ctx, state, timings);

@@ -33,7 +33,7 @@ import { ownerSwitchNotice, routePresentation, stageShort, type RoutePresentatio
 type ItemKey = { providerItemId: string };
 type ExtensionItem = { type: 'extension'; kind: typeof ROUTE_KIND; payload: RoutePayload };
 export type RouteDelta =
-  | { kind: 'item.open'; key: ItemKey; item: ExtensionItem; presentation: RoutePresentation; providerTurnId?: string }
+  | { kind: 'item.open'; key: ItemKey; item: ExtensionItem; presentation: RoutePresentation; providerTurnId?: string; attach?: 'currentOrLast' }
   | { kind: 'item.progress'; key: ItemKey; message: string; providerTurnId?: string }
   | { kind: 'item.close'; key: ItemKey; item: ExtensionItem; presentation: RoutePresentation; status: 'completed'; providerTurnId?: string }
   | { kind: 'extension.state'; extensionKind: typeof ROUTE_KIND; payload: RouteState };
@@ -166,7 +166,10 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
     let closed = false;
     // 0.4.15: обновления и закрытие строки — с тем же ходом, что открытие (одна область BB).
     const opened = turn();
-    send({ kind: 'item.open', key, item: item(current), presentation: routePresentation(current, ctx()), ...opened });
+    // 0.6.6: ход без своего ID (ACP открывает ход `{kind:'turn.open'}` без providerTurnId) —
+    // строка привязывается к текущему или последнему ходу треда. Без этого демон BB молча
+    // отбрасывал строку, если не видел текущего хода (в ленте ACP-треда оставалось только состояние).
+    send({ kind: 'item.open', key, item: item(current), presentation: routePresentation(current, ctx()), ...opened, ...(opened.providerTurnId ? {} : { attach: 'currentOrLast' as const }) });
     return {
       id: key.providerItemId,
       get closed() { return closed; },

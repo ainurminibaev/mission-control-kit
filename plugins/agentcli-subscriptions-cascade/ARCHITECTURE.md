@@ -1907,3 +1907,19 @@ Neon (`agy acp`) работал только у тредов, чей мост н
   changan-update это 2,5 ГБ, больше предела 2 ГБ). Проверка папки по-прежнему считает
   `.bb-machines` на верхнем уровне признаком домашнего каталога.
 - Тест: `replica-065.test.ts`.
+
+## 0.6.6 — срок вызова хоста; журнал выравнивания; строки ленты ACP
+
+Приёмка 0.6.5 не прошла. Выравнивание реплики iTAB шло (`lastSync … verify: mismatch`,
+39 с), но BB оборвал flush R через 30 с: `host plugin call … exceeded its deadline`, и рабочий
+процесс каскада на iTAB получил SIGKILL. Строка о сбое в ленту ACP-треда не попала.
+
+- `sync/service.ts` `syncCallTimeoutMs`: каждый вызов хоста передаёт BB `timeoutMs` — предел
+  шага Mutagen + 15 с, иначе 120 с. Без него SDK даёт 30 с, а AbortSignal срок BB не продлевает.
+- `sync/orchestrator.ts` `refreshReplica`: каждый исход — строка в plugin.log
+  (`refreshReplica <тред> <единица> → <машина>: выровнена за N с (шаги…) | пропуск — <причина> |
+  отказ (<код>) за N с — <причина>`).
+- `timeline/emitter.ts`: строка без ID хода (ACP открывает ход без `providerTurnId`) уходит с
+  `attach: 'currentOrLast'` штатного протокола. Без ID хода и без текущего хода в демоне BB
+  строка отбрасывалась молча, проходило только состояние (`lastSync`).
+- Тест: `replica-066.test.ts`.
