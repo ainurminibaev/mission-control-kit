@@ -6,6 +6,7 @@ import { access, constants, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
+import { BB_ENV_VARS, codexEnv } from './codex-env.ts';
 import { hostContract, type EnsureResult } from './contract.ts';
 import { MCP_TARGETS, probeMcp, sameServer, type McpServer, type TargetCtx } from './mcp-targets.ts';
 import { AGENTS, SETUP_AGENTS, agentsNeedingSetup, chooseCandidate, packageIsCurrent, parseAgents, satisfiesNode, type AgentState } from './logic.ts';
@@ -156,6 +157,17 @@ export default experimental_defineHostEntry({
         }
       }
 
+      // 0.4.2: `bb` inside ctx_execute under Codex must know its thread (env_vars of the MCP entry).
+      if (setupClis.includes('codex')) {
+        const step = await codexEnv(env, apply, { which: name => which(name, env.PATH!), run: (cmd, args, runEnv) => run(cmd, args, runEnv, 60_000, signal) });
+        if (step.action) result.actions.push(step.action);
+        result.agents.push({ id: 'codex-env', status: step.status, changes: step.changed ? 1 : 0 });
+        if (!apply && step.changed) return { ...result, state: 'planned', message: `Codex: ${step.message} (${BB_ENV_VARS.join(', ')})` };
+        if (step.status === 'FAIL') return fail(`Codex env_vars: ${step.message}`);
+        if (step.status === 'WARN') result.message = `Codex env_vars: ${step.message}`;
+        if (step.changed) result.state = 'installed';
+      }
+
       // MCP-only agents (Antigravity, Cursor): point their user-level MCP config at this install's server.
       if (mcpTargets.length) {
         const nodeBin = (await which('node', env.PATH!))!;
@@ -185,9 +197,11 @@ export default experimental_defineHostEntry({
         if (errors.length) return fail(`MCP-подключение: ${errors.join('; ')}`);
       }
 
+      const warning = result.message;
       result.message = result.state === 'installed'
         ? `установлено/настроено (${result.clis.join(', ')}); новые сессии агентов подхватят MCP${setupClis.length ? ' и хуки' : ''}`
         : `context-mode ${result.versionAfter} настроен для ${result.clis.join(', ')}`;
+      if (warning) result.message += `; ${warning}`;
       if (version !== candidates[0]!.version) result.message += ` (новее ${candidates[0]!.version} требует Node ${candidates[0]!.node ?? '?'}, здесь ${result.nodeVersion})`;
       return result;
     },
