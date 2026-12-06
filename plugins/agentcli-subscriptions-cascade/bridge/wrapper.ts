@@ -18,7 +18,7 @@
 // - Запускатель шлёт в локальный сокет моста события ленты и запросы карточки
 //   подтверждения; карточка уходит в runtime как `interaction/request`, ответ —
 //   строкой обратно в сокет.
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -105,6 +105,8 @@ export interface CascadeBridgeOptions {
   codexOwners?: CodexOwners;
   /** Не ставить обёртку регистратора процессов (тесты, где он не нужен). */
   noChildRecorder?: boolean;
+  /** 0.6.10: журнал моста в файл <данные>/launcher/bridge.log (по умолчанию да). */
+  fileLog?: boolean;
 }
 
 interface Inner { loaded: LoadedNativeBridge; started: boolean; initialized: boolean }
@@ -208,18 +210,53 @@ export function optionsFor(options: unknown, provider: NativeProviderId, modelId
     // Модель и effort — штатно: мост ставит их опциями сессии ACP (model, thought_level).
     base.model = neonModelId(modelId);
     base.reasoningLevel = neonVariant(typeof base.reasoningLevel === 'string' ? base.reasoningLevel : null);
-    // Штатный ACP-мост не поддерживает режим «auto». Решение владельца (05.12.2026): тред в
-    // auto или full — мост Neon в full (BB одобряет сам; agy запускается из customAgents как
-    // есть, с --dangerously-skip-permissions); тред в accept-edits — accept-edits.
-    if (base.permissionMode === 'auto' || base.permissionMode === 'full') {
-      Object.assign(base, { permissionMode: 'full', permissionScope: 'full', approvalReviewer: null, permissionEscalation: null });
-    }
+    acpPermission(base);
   }
   return base;
 }
 
+/**
+ * Штатный ACP-мост не поддерживает режим «auto». Решение владельца (05.12.2026): тред в
+ * auto или full — мост Neon в full (BB одобряет сам; agy запускается из customAgents как
+ * есть, с --dangerously-skip-permissions); тред в accept-edits — accept-edits.
+ * Возвращает true, если режим пришлось перевести.
+ */
+export function acpPermission(options: Json): boolean {
+  if (options.permissionMode !== 'auto' && options.permissionMode !== 'full') return false;
+  const was = options.permissionMode;
+  Object.assign(options, { permissionMode: 'full', permissionScope: 'full', approvalReviewer: null, permissionEscalation: null });
+  return was === 'auto';
+}
+
+/**
+ * 0.6.10: последний рубеж перед штатным ACP-мостом — ни одна команда (turn/steer, thread/*,
+ * служебные запросы) не уходит в него с режимом «auto»: мост отвечает provider/error
+ * «ACP does not support permission mode "auto"» и ход падает. Возвращает строку для моста
+ * (переписанную, если в options был auto) и признак перевода.
+ */
+export function acpSafeLine(line: string): { line: string; fixed: boolean } {
+  let message: Json;
+  try { message = JSON.parse(line) as Json; } catch { return { line, fixed: false }; }
+  const options = rec(rec(message.params).options);
+  if (options.permissionMode !== 'auto') return { line, fixed: false };
+  acpPermission(options);
+  return { line: JSON.stringify(message), fixed: true };
+}
+
 export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry & { close(): Promise<void>; ingestInnerOutput(text: string): void } {
-  const log = options.log ?? (() => {});
+  // 0.6.10: журнал моста ещё и в файл <данные>/launcher/bridge.log (stderr процесса моста BB не
+  // сохраняет — без файла не разобрать, куда делись строки ленты хода). До 5 МБ, затем .1.
+  const stderrLog = options.log ?? (() => {});
+  let fileLog: string | null = null;
+  let fileLogWrites = 0;
+  const log = (line: string) => {
+    stderrLog(line);
+    if (!fileLog) return;
+    try {
+      if ((fileLogWrites += 1) % 200 === 1 && statSync(fileLog, { throwIfNoEntry: false })?.size! > 5 * 1024 * 1024) renameSync(fileLog, `${fileLog}.1`);
+      appendFileSync(fileLog, `${new Date().toISOString()} pid=${process.pid} ${line}\n`);
+    } catch { /* журнал не обязателен */ }
+  };
   let rawWrite: (line: string) => void = options.write ?? (line => { process.stdout.write(line); });
   const inners = new Map<NativeProviderId, Inner>();
   const threadInner = new Map<string, Inner>();
@@ -352,7 +389,12 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         const merged: unknown[] = [];
         for (const delta of params.deltas as unknown[]) {
           if (rec(delta).kind === 'turn.boundary') {
-            try { merged.push(...options.feed.endTurn(threadId, threadTurn.get(threadId))); } catch (error) { log(`feed endTurn: ${String(error)}`); }
+            try {
+              const closing = options.feed.endTurn(threadId, threadTurn.get(threadId));
+              const closed = closing.filter(x => rec(x).kind === 'item.close').length;
+              if (closed > 0) log(`endTurn ${threadId}: закрыто строк ${closed}`);
+              merged.push(...closing);
+            } catch (error) { log(`feed endTurn: ${String(error)}`); }
           }
           merged.push(delta);
         }
@@ -558,7 +600,12 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         .then(answer => { if (!socket.destroyed) socket.end(`${JSON.stringify(answer)}\n`); });
       return;
     }
-    if (Array.isArray(message.notes)) emitNotes(threadId, message.notes as RouteNote[]);
+    if (Array.isArray(message.notes)) {
+      const notes = message.notes as RouteNote[];
+      // Прогресс подготовки (раз в 1,5 с) не пишем — только строки с решением, итогом, сбоем.
+      if (notes.some(n => n.kind !== 'prep')) log(`feed ${threadId} ${notes.map(n => n.kind).join(',')} live=${liveTurns.has(threadId) ? 1 : 0} turn=${threadTurn.get(threadId) ?? '-'}${awaitingTurn.has(threadId) ? ' awaiting' : ''}`);
+      emitNotes(threadId, notes);
+    }
   }
 
   /**
@@ -575,6 +622,8 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
    * У Codex ID хода есть: строка привязывается к его ходу и закрывается — отправляется сразу.
    */
   const liveTurns = new Set<string>();
+  /** 0.6.10: options последнего хода ACP треда — для turn/steer в этот ход. */
+  const acpTurnOptions = new Map<string, Json>();
   const afterTurn = new Map<string, RouteNote[]>();
   function holdAfterTurn(threadId: string, rows: readonly RouteNote[]): void {
     let queue = afterTurn.get(threadId) ?? [];
@@ -710,7 +759,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       const timer = setTimeout(() => { if (internalWaiters.delete(id)) resolve({ error: { message: `${method}: штатный мост не ответил` } }); }, options.innerTimeoutMs ?? 120_000);
       timer.unref?.();
       internalWaiters.set(id, message => { clearTimeout(timer); resolve(message); });
-      inner.loaded.entry.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+      toInner(inner, JSON.stringify({ jsonrpc: '2.0', id, method, params }));
     });
   }
 
@@ -1048,6 +1097,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         // 0.5.0: ход ACP (ступень Neon) не проходит через запускатель CLI — маршрут хода
         // (учёт ступени, карточки, отказ по лимиту) спрашивает сам мост каскада.
         if (provider === 'acp') await routeAcpTurn(threadId, switched.params, requestId, typeof rec(next.options).model === 'string' ? String(rec(next.options).model) : null);
+        if (provider === 'acp') acpTurnOptions.set(threadId, rec(rec(switched.params).options));
         outgoing = JSON.stringify({ ...message, params: withReceipt(switched.params) });
       } else {
         const next = withReceipt({ ...params });
@@ -1073,6 +1123,15 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
           // 0.4.6 (Д4): сессия Codex открывается без профиля каскада в model («auto» Codex не знает).
           next.options = optionsFor(params.options, 'codex', modelId);
           deferredResume.delete(threadId);
+        }
+        if (threadId && provider === 'acp' && method === 'turn/steer') {
+          // 0.6.10: сообщение в идущий ход ACP (tell, ответ во время ожидания инструмента) — штатный
+          // мост ставит его в очередь с options steer и на следующем prompt сверяет их с сессией.
+          // Сырые options треда несли режим «auto» (provider/error, ход падал) и не несли запуск
+          // ступени (реле Neon на другой машине пересоздало бы сессию без своего окружения).
+          // Берём options хода, с которыми ACP-сессия уже работает.
+          const route = acpRoutes.get(threadId) ?? null;
+          next.options = acpTurnOptions.get(threadId) ?? optionsFor(params.options, 'acp', null, route, route ? acpRelayCommand(route, threadId) : null);
         }
         if (threadId && provider === 'acp' && opening) {
           // 0.5.0: сессия ACP открывается с запуском агента ступени Neon (acpLaunchSpec) и моделью Neon.
@@ -1128,7 +1187,17 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     // выхода процесса): запускатель спросит мост, чей это процесс.
     if (threadId && provider === 'codex') noteCodexStart(threadId);
     if (threadId && nativeReceipt) nativeInputReceipts.set(JSON.stringify(message.id), { threadId, receipt: nativeReceipt });
-    inner.loaded.entry.handleLine(outgoing);
+    toInner(inner, outgoing);
+  }
+
+  /** 0.6.10: строка штатному мосту; мосту ACP — без режима «auto» (acpSafeLine). */
+  function toInner(inner: Inner, line: string): void {
+    if (inner.loaded.spec.providerId === 'acp') {
+      const safe = acpSafeLine(line);
+      if (safe.fixed) log(`acp: permissionMode auto → full (${String(rec(JSON.parse(line) as unknown).method ?? '?')})`);
+      line = safe.line;
+    }
+    inner.loaded.entry.handleLine(line);
   }
 
   // Очередь входящих: импорт асинхронный, порядок строк сохраняем. Ответы
@@ -1210,6 +1279,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       installTap();
       startFeed();
       writeLaunchers(ctx);
+      if (options.fileLog !== false) fileLog = join(ctx.dataDir, 'launcher', 'bridge.log');
       for (const inner of inners.values()) if (!inner.started) { inner.loaded.entry.start?.(ctx); inner.started = true; }
       log(`start plugin=${ctx.pluginId} feed=${feedPath ?? '-'}`);
     },

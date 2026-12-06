@@ -1985,3 +1985,28 @@ W хвоста остановили, и Neon на Tru записал файл. r
   BB: `item.close` с `attach` или закрытие pending-элементов законченного хода при `turn/completed`.
 - Тест: `bridge/feed-069.test.ts` (на старой обёртке два сценария падают); `replica-066.test.ts`
   и `bridge/bridge.test.ts` приведены к 0.6.9.
+
+## 0.6.10 — в ACP-мост никогда не уходит режим «auto»; журнал моста в файл
+
+Подтреды на Neon в режиме auto падали provider/error «ACP does not support permission mode "auto"».
+По журналам двух тредов ошибка всегда шла после `client/turn/requested` с `source: tell` в идущий
+ход Neon. BB шлёт `turn/steer`. `routeThreadCommand` переводил options только у `turn/start` (через
+`prepareTurnStart`) и у открывающих сессию команд, а steer уходил с options треда как есть.
+Штатный ACP-мост кладёт steer в `queuedInputs` с этими options. На следующем prompt
+`reconcileExecutionSettings` отказывает по `permissionMode === 'auto'`, и ход падает. Без auto
+сверка всё равно пересоздала бы сессию: в options steer нет `acpLaunchSpec` и окружения реле.
+
+- `bridge/wrapper.ts`: `acpTurnOptions` — options хода ACP (после `prepareTurnStart`); `turn/steer`
+  на ACP берёт их, иначе `optionsFor` с маршрутом треда. `acpPermission` — перевод auto/full → full
+  (решение владельца 05.12.2026), им пользуется `optionsFor`. `acpSafeLine` + `toInner` — последний
+  рубеж: всё, что идёт в ACP-мост (`routeThreadCommand`, `innerRequest`), без auto.
+- Журнал: `log` обёртки пишет и в `<dataDir>/launcher/bridge.log`. Там строки ленты с решением
+  (`feed <тред> <виды> live= turn=`, без прогресса подготовки) и `endTurn <тред>: закрыто строк N`.
+  `sendFeed` запускателя пишет в `launcher.log` недоставленные строки. Причина: в живой проверке
+  0.6.9 строка перехода Claude → UA (тред cl2) осталась pending, без `run` и состояния `running`.
+  Ход шёл во время перезапуска мостов после установки 0.6.9. Повтор на новых мостах (cl4) строку
+  закрыл в ходе. Журналов обёртки тогда не было.
+- Тест: `bridge/acp-auto-0610.test.ts`. Это `acpSafeLine`; все пути в ACP-мост (переход Claude → Neon,
+  steer, resume, следующий ход, старт сразу на Neon, fork, steer без хода) с заглушкой, которая, как
+  настоящий мост, отказывает на auto; tell в идущий ход через настоящий provider-acp 0.51
+  (`fake-acp-agent.mjs`, текст SLOW). На старой обёртке оба сценария падают.

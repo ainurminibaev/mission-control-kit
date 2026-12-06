@@ -159,12 +159,18 @@ export function askBridgeThread(io: Pick<LauncherIo, 'env' | 'pid' | 'ppid'>, ti
 function sendFeed(io: LauncherIo, threadId: string, notes: readonly RouteNote[]): Promise<void> {
   const path = io.env[LAUNCHER_ENV.feed];
   if (!path || notes.length === 0) return Promise.resolve();
+  // 0.6.10: строки, не дошедшие до моста, видны в журнале запускателя (раньше терялись молча).
   return new Promise(resolve => {
     const socket = connect(path);
-    const done = () => { socket.destroy(); resolve(); };
-    socket.setTimeout(2_000, done);
-    socket.on('error', done);
-    socket.on('connect', () => socket.end(`${JSON.stringify({ threadId, notes })}\n`, done));
+    let sent = false;
+    const done = (problem: string | null) => {
+      if (problem && !sent) logLine(io, `feed ${notes.map(n => n.kind).join(',')} → ${path}: не доставлено (${problem})`);
+      socket.destroy();
+      resolve();
+    };
+    socket.setTimeout(2_000, () => done('мост не принял за 2 с'));
+    socket.on('error', error => done(error.message));
+    socket.on('connect', () => socket.end(`${JSON.stringify({ threadId, notes })}\n`, () => { sent = true; done(null); }));
   });
 }
 

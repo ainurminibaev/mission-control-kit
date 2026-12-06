@@ -3,7 +3,8 @@
 // `gemini-4-neon`, low/medium/high/xhigh), session/set_config_option, session/prompt. Каждое входящее
 // сообщение пишет в журнал (argv[2]) — тест сверяет, что прислал штатный ACP-мост BB.
 // Ответ на prompt с текстом QUOTA — ошибка квоты Google (RESOURCE_EXHAUSTED); с текстом WRITE —
-// файл neon.txt в папке сессии и tool_call с его путём (0.6.2: реле на другую машину).
+// файл neon.txt в папке сессии и tool_call с его путём (0.6.2: реле на другую машину). С текстом
+// SLOW — ответ через 1,5 с (0.6.10: сообщение в идущий ход, turn/steer).
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -50,8 +51,12 @@ input.on('line', line => {
         send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'w1', title: `Write ${file}`, kind: 'edit', status: 'completed', locations: [{ path: file }] } } });
       }
       if (text.includes('QUOTA')) return send({ id, error: { code: 429, message: 'RESOURCE_EXHAUSTED: Gemini quota exceeded for this window' } });
-      send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Neon (${config.model.currentValue}, ${config.thought_level.currentValue}) ответил` } } } });
-      return send({ id, result: { stopReason: 'end_turn' } });
+      const answer = () => {
+        send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Neon (${config.model.currentValue}, ${config.thought_level.currentValue}) ответил` } } } });
+        send({ id, result: { stopReason: 'end_turn' } });
+      };
+      if (text.includes('SLOW')) { setTimeout(answer, 1_500); return; }
+      return answer();
     }
     case 'session/cancel':
       return;
