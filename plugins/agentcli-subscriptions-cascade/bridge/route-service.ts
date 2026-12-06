@@ -1239,6 +1239,9 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const worktree = worktreeInfo(input.threadId, info, input.cwd);
       const { gitWorktree } = worktree;
       const folder = await separateFolder(config, input.threadId, info, input.cwd);
+      // 0.6.11: git worktree треда на опоре — ступени других машин его тоже не видят (GIT_WORKTREE_REASON).
+      // Для отказа он — та же «отдельная папка» на опоре.
+      const anchorFolder: SeparateFolder | null = !folder && gitWorktree && anchorNow ? { hostId: anchorNow, label: machineLabel(config, anchorNow) } : null;
       const workspacePath = info?.workspacePath && worktreeInfo(input.threadId, info).gitWorktree ? info.workspacePath : input.cwd;
       const unitWorkspace = bridgeHost !== null && bridgeHost === anchorNow ? workspacePath : null;
       const holder = deps.sync?.writerOf && projectId
@@ -1259,7 +1262,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const selection = (at: number, guardFolder = true) => ({
         preferHostId: prefer, ignoreHome: codexRouted, ceiling, bridgeHostId: bridgeHost,
         config, requestedModel: profileId, accounts: deps.accounts(), thread: { ...engine, skippedStepIds: [...cardSkipped, ...skipped], consents: [...engine.consents, ...forever] },
-        health: guardFolder || !folder ? worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, worktree, folder) : withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), now: at,
+        health: guardFolder ? worktreeGuard(withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), config, worktree, folder) : withObserved(deps.health(config, input.threadId), stored.observed, at, stored.modelBlocks), now: at,
         running: (stepId: string) => activeTurns.count(stepId, input.threadId, at),
       });
       let decidedWith = selection(deps.now());
@@ -1379,12 +1382,15 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
 
       // 0.6.8: тред в отдельной папке на машине моста — ступени других машин недоступны (worktreeGuard).
       // Ход не нашёл ступени только из-за этого — понятный отказ с папкой проекта на этой машине.
-      if (folder && decision.kind !== 'run' && decision.kind !== 'confirm') {
+      // 0.6.11: то же для git worktree на опоре, когда ход иначе получил бы отказ «Все ступени
+      // недоступны» (закреплена ступень другой машины). Ожидание сброса на опоре не подменяем.
+      const guarded = folder ?? (anchorFolder && (decision.kind === 'ask-owner' || decision.kind === 'unavailable') ? anchorFolder : null);
+      if (guarded && decision.kind !== 'run' && decision.kind !== 'confirm') {
         const open = selectStep(selection(deps.now(), false));
-        if ((open.kind === 'run' || open.kind === 'confirm') && open.hostId !== folder.hostId) {
+        if ((open.kind === 'run' || open.kind === 'confirm') && open.hostId !== guarded.hostId) {
           const label = stageLabel(config, open);
-          const projectPath = projectId && deps.sync?.projectFolderOn ? await deps.sync.projectFolderOn(projectId, folder.hostId).catch(() => null) : null;
-          const message = separateFolderRefusal(folder, `${label.provider ?? 'ступень'} · ${label.machine}`, projectPath);
+          const projectPath = projectId && deps.sync?.projectFolderOn ? await deps.sync.projectFolderOn(projectId, guarded.hostId).catch(() => null) : null;
+          const message = separateFolderRefusal(guarded, `${label.provider ?? 'ступень'} · ${label.machine}`, projectPath);
           return { action: 'refuse', retryable: false, message, notes: [{ kind: 'problem', message: message.slice(0, 300), stepId: open.stepId }] };
         }
       }
