@@ -23,6 +23,7 @@ import { createInterface } from 'node:readline';
 import { codexInputReceipt } from './input-receipt.ts';
 import { codexGoalObjective } from './codex-goal.ts';
 import type { LimitObservation } from '../bridge/route-contract.ts';
+import { pathMapper, reversePairs } from './path-map.ts';
 
 type Json = Record<string, unknown>;
 
@@ -55,6 +56,8 @@ export interface CodexRelayPorts {
   stageCwd: string | null;
   /** 0.4.16: вложения треда на исполнителе не по исходному пути — перевод путей в ввод app-server. */
   attachmentPaths?: { from: string; to: string } | null;
+  /** 0.6.5: хранилище треда на машине моста → на машине ступени (переводится раньше папки проекта). */
+  storagePaths?: { from: string; to: string } | null;
   /** Подготовка файлов к ходу (не первому); retryAs: 'limit' — отказ как лимит Codex (0.4.6). */
   prepareFirstAttachments?: boolean;
   prepare(): Promise<{ ok: boolean; message: string; retryAs?: 'limit' | null }>;
@@ -79,9 +82,12 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
   let prepared = true; // первый ход подготовил маршрут при старте app-server
   let finishing: Promise<void> = Promise.resolve();
   // Песочница и сеть — ровно как прислал штатный мост BB (0.3.0); меняются только пути.
-  const files = ports.attachmentPaths ?? null;
-  const toStage = (line: string) => rewriteLine(rewriteLine(line, ports.bridgeCwd, ports.stageCwd), files?.from ?? null, files?.to ?? null);
-  const toBridge = (line: string) => rewriteLine(rewriteLine(line, ports.stageCwd, ports.bridgeCwd), files?.to ?? null, files?.from ?? null);
+  // 0.6.5: вложения и хранилище треда переводятся раньше папки проекта (launcher/path-map.ts).
+  const pairs = [ports.attachmentPaths ?? null, ports.storagePaths ?? null, ports.stageCwd ? { from: ports.bridgeCwd, to: ports.stageCwd } : null];
+  const stageMap = pathMapper(pairs);
+  const bridgeMap = pathMapper(reversePairs(pairs));
+  const toStage = (line: string) => stageMap.map(line);
+  const toBridge = (line: string) => bridgeMap.map(line);
   // 0.5.0: свои запросы `thread/goal/set` — ответ ждёт реле, мосту он не нужен.
   const goalRequests = new Map<string, (ok: boolean) => void>();
   const goalSet = new Map<string, string>(); // тред Codex → последняя поставленная цель

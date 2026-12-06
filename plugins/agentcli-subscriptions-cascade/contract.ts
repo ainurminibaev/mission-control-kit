@@ -130,7 +130,7 @@ export type SyncMode = z.infer<typeof syncModeSchema>;
 
 export const DEFAULT_SYNC_IGNORES = [
   'node_modules', '.pnpm-store', 'dist', 'build', 'out', '.next', '.nuxt', '.turbo',
-  '.cache', 'target', '__pycache__', '.venv', 'venv', 'coverage',
+  '.cache', 'target', '__pycache__', '.venv', 'venv', 'coverage', '.worktrees', '.bb-machines',
 ] as const;
 
 const projectIgnore = z.string().trim().min(1).max(200).refine(value =>

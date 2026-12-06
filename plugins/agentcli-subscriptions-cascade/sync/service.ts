@@ -26,6 +26,8 @@ export interface SyncService {
   copyThreadAttachments(threadId: string, sourceHostId: string, targetHostId: string): Promise<AttachmentCopyReport | null>;
   /** 0.4.16: где на исполнителе лежат вложения треда, если не по исходному пути (для перевода путей Codex). */
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
+  /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
+  threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
   worktreeOnAnchor(root: string, anchorHostId: string): Promise<boolean>;
   gc(options: GcOptions): Promise<GcReport>;
@@ -342,14 +344,16 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
   const targetRoots = new Map<string, string>();
   /** 0.4.16: о переносе в новое место уже сказано (строка — только при первом переносе). */
   const relocatedNoted = new Set<string>();
-  /** Папка Attachments треда в хранилище BB машины; null — BB не сообщил хранилище. */
-  async function attachmentsRoot(hostId: string, threadId: string): Promise<string | null> {
+  /** Папка треда (или её подпапка) в хранилище BB машины; null — BB не сообщил хранилище. */
+  async function storageDir(hostId: string, threadId: string, ...sub: string[]): Promise<string | null> {
     const machine = await bb.sdk.hosts.get({ hostId, signal: AbortSignal.timeout(10_000) });
     if (!machine.threadStorageRootPath) return null;
     const base = machine.threadStorageRootPath.replace(/[\\/]+$/u, '');
     const sep = base.includes('\\') ? '\\' : '/';
-    return [base, threadId, 'Attachments'].join(sep);
+    return [base, threadId, ...sub].join(sep);
   }
+  /** Папка Attachments треда в хранилище BB машины; null — BB не сообщил хранилище. */
+  const attachmentsRoot = (hostId: string, threadId: string) => storageDir(hostId, threadId, 'Attachments');
   /** 0.4.16: корень вложений на исполнителе (`resolveAttachmentRoot`); удачный ответ запоминается на тред и машину. */
   async function targetRootFor(threadId: string, _source: string, target: string, root: string): Promise<{ root: string; unreachable: string | null }> {
     const key = `${threadId}:${target}`;
@@ -369,6 +373,17 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
         return resolved.root !== root ? { from: root, to: resolved.root } : null;
       } catch (error) {
         bb.log.warn(`пути вложений треда ${threadId} на ${target}: ${String(error)}`);
+        return null;
+      }
+    },
+    // 0.6.5: хранилище треда машины моста → машины ступени; реле переводит его раньше папки проекта.
+    threadStoragePaths: async (threadId, source, target) => {
+      if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;
+      try {
+        const [from, to] = await Promise.all([storageDir(source, threadId), storageDir(target, threadId)]);
+        return from && to && from !== to ? { from, to } : null;
+      } catch (error) {
+        bb.log.warn(`хранилище треда ${threadId} на ${target}: ${String(error)}`);
         return null;
       }
     },

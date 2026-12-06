@@ -549,7 +549,9 @@ export class SyncOrchestrator {
     const ssh = ctx.anchorSsh(host);
     if (!ssh) throw new Refused('not-configured', `${machine.label}: не задан SSH-доступ к ${ctx.anchor.label} для Mutagen`);
     const guard = await this.guardFolder(ctx, state, timings);
-    if (!guard.ok) return anchorCwd;
+    // 0.6.5: раньше здесь был молчаливый выход — ход шёл в реальной папке опоры, реплика
+    // оставалась старой, а в ленте и журнале не было ни строки. Теперь — отказ с причиной.
+    if (!guard.ok) throw new Refused('unsafe', `${guard.reason}: на другие машины не синхронизируется`);
     await this.ensureMount(ctx, timings, false);
     const root = projectRoot(machine, ctx.slug);
     const created = await this.ensureSessions(ctx, machine, ssh, timings, notices);

@@ -168,9 +168,15 @@ export function syncModeFor(config: CascadeConfig, projectId: string) {
 // каталогов, затем `.git`.
 export const NESTED_GIT_IGNORE = '*/**/.git';
 
+// 0.6.5: всегда исключены, для всех проектов и при любом списке files.ignores в настройках:
+// `.worktrees` — штатное место worktree BB внутри папки проекта (каждый worktree — своя единица
+// синхронизации, в составе родительского проекта не ездит; у changan-update это 2,5 ГБ);
+// `.bb-machines` — данные BB машины (хранилища тредов), в папке проекта им не место.
+export const BUILTIN_SYNC_IGNORES = ['.worktrees', '.bb-machines'] as const;
+
 export function syncIgnores(config: CascadeConfig, projectId?: string): string[] {
   const project = projectId === undefined ? [] : (config.files.projectSyncIgnores?.[projectId] ?? []);
-  const list = [...config.files.ignores, NESTED_GIT_IGNORE, `/${SYNC_NOTE}`, ...project.map(path => `/${path.replace(/^\/|\/$/gu, '')}/`)];
+  const list = [...config.files.ignores, ...BUILTIN_SYNC_IGNORES, NESTED_GIT_IGNORE, `/${SYNC_NOTE}`, ...project.map(path => `/${path.replace(/^\/|\/$/gu, '')}/`)];
   if (!config.files.syncEnv) list.push('.env', '.env.*');
   return [...new Set(list)];
 }

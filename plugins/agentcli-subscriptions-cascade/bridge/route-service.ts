@@ -35,10 +35,19 @@ export type SyncOutcome =
   | { ok: true; cwd: string; env: Record<string, string>; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; hostMs?: number; deliveryMs?: number; ok: boolean; detail?: string }[]; notices: string[] }
   | { ok: false; reason: string; message: string; conflicts: string[]; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; hostMs?: number; deliveryMs?: number; ok: boolean; detail?: string }[]; notices: string[] };
 
+/** Итог syncTurn (0.6.5: пути вложений и хранилища треда для реле ACP). */
+export interface SyncTurnResult {
+  ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; retryAs?: 'limit' | null;
+  attachmentPaths?: { from: string; to: string } | null;
+  storagePaths?: { from: string; to: string } | null;
+}
+
 export interface SyncPort {
   copyThreadAttachments?(threadId: string, sourceHostId: string, targetHostId: string): Promise<AttachmentCopyReport | null>;
   /** 0.4.16: вложения треда на исполнителе не по исходному пути — откуда и куда переводить пути. */
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
+  /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
+  threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   refreshProjectNote?(thread: { threadId: string; projectId: string; workspace?: string | null }): Promise<string | null>;
   worktreeOnAnchor?(workspace: string, anchorHostId: string): Promise<boolean>;
   /** workspace — рабочая папка треда на опоре (worktree): своя единица синхронизации и блокировка. */
@@ -701,7 +710,7 @@ export interface RouteService {
   /** Идущая подготовка хода треда для строки ленты; null — не готовится. */
   turnProgress(threadId: string): PrepNote | null;
   /** Синхронизация хода на закреплённой машине (app-server Codex). */
-  syncTurn(input: { threadId: string; stepId: string; hostId: string; phase: 'prepare' | 'finish' }): Promise<{ ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; retryAs?: 'limit' | null }>;
+  syncTurn(input: { threadId: string; stepId: string; hostId: string; phase: 'prepare' | 'finish' }): Promise<SyncTurnResult>;
   /** Модель недоступна на аккаунте ступени («requires usage credits»). */
   turnModelUnavailable(input: { threadId: string; stepId: string; modelId: string | null; reason: string }): Promise<{ ok: boolean }>;
   /** Лимит, полученный в ходе: ступень помечается исчерпанной сразу. */
@@ -1602,6 +1611,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         // Codex: вложения переносятся на каждом ходе (syncTurn), а пути переводит реле — узнаём место сейчас.
         attachmentPaths = await deps.sync?.attachmentPaths?.(input.threadId, bridgeHost, decision.hostId).catch(() => null) ?? null;
       }
+      // 0.6.5: хранилище треда моста → ступени; реле переводит его раньше папки проекта.
+      const storagePaths = bridgeHost && !local ? await deps.sync?.threadStoragePaths?.(input.threadId, bridgeHost, decision.hostId).catch(() => null) ?? null : null;
       notes.unshift(...busyNotes);
       if (settingsNote) notes.unshift({ kind: 'notice', message: settingsNote.slice(0, 300) });
       // Строки, оставленные этому треду другими (0.3.4: «подтред на Claude» от подтреда).
@@ -1646,12 +1657,13 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         ...(seed && !seed.done ? { seedSession: { sessionId: seed.sessionId } } : {}),
         ...(pullSession && cut ? { pullSession: { ...pullSession, fallbackNote: cut.slice(0, 600) } } : {}),
         ...(attachmentPaths ? { attachmentPaths } : {}),
+        ...(storagePaths ? { storagePaths } : {}),
       };
     }
   }
 
   /** Синхронизация хода на закреплённой машине (app-server Codex): без выбора ступени. */
-  async function syncTurn(input: { threadId: string; stepId: string; hostId: string; phase: 'prepare' | 'finish' }): Promise<{ ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; retryAs?: 'limit' | null }> {
+  async function syncTurn(input: { threadId: string; stepId: string; hostId: string; phase: 'prepare' | 'finish' }): Promise<SyncTurnResult> {
     if (input.phase === 'finish') {
       const out = await finishTurn({ threadId: input.threadId, projectId: null, stepId: input.stepId, hostId: input.hostId, exitCode: 0, limits: [] });
       return { ok: true, message: '', cwd: null, notes: out.notes };
@@ -1666,9 +1678,10 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         return { ok: false, retryAs: 'limit', message: GIT_WORKTREE_REASON, cwd: null, notes: [{ kind: 'problem', message: GIT_WORKTREE_REASON }] };
       }
       const copyAttachments = async (notes: RouteNote[]) => {
-        if (!homeHost || homeHost === input.hostId) return;
+        if (!homeHost || homeHost === input.hostId) return null;
         const transfer = await deps.sync?.copyThreadAttachments?.(input.threadId, homeHost, input.hostId);
         addAttachmentNotes(notes, transfer, { machine: machineLabel(config, input.hostId).slice(0, 80) }, input.stepId.slice(0, 120));
+        return transfer?.relocated ?? null;
       };
       // 0.4.6 (Д6): ступень app-server выбрана при его старте. Исчерпана (лимит из хода,
       // тестовая квота), выключена или недоступна — ход отказывает как лимит Codex: штатный
@@ -1719,11 +1732,13 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         const message = refusalText(`синхронизация ${machineLabel(config, input.hostId)}`, outcome.message);
         return { ok: false, message, cwd: null, notes: [...notes, { kind: 'problem', message: message.slice(0, 300), stepId: input.stepId, note: REFUSAL_ACTIONS }] };
       }
-      await copyAttachments(notes);
+      const attachmentPaths = await copyAttachments(notes);
       if (stored && input.hostId !== anchor) await deps.save(input.threadId, { ...stored, pendingFlushHostId: input.hostId }).catch(() => {});
       activeTurns.start(input.stepId, input.threadId, deps.now());
       const carried = await takeCarryNotes(input.threadId);
-      return { ok: true, message: '', cwd: outcome.cwd, notes: [...carried, ...notes] };
+      // 0.6.5: пути вложений и хранилища треда — реле ACP (переводит их раньше папки проекта).
+      const storagePaths = homeHost && homeHost !== input.hostId ? await deps.sync.threadStoragePaths?.(input.threadId, homeHost, input.hostId).catch(() => null) ?? null : null;
+      return { ok: true, message: '', cwd: outcome.cwd, notes: [...carried, ...notes], ...(attachmentPaths ? { attachmentPaths } : {}), ...(storagePaths ? { storagePaths } : {}) };
     });
   }
 

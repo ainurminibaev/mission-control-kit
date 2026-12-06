@@ -174,6 +174,8 @@ export const routeTurnOutputSchema = z.discriminatedUnion('action', [
      * `from` → `to` во вводе CLI ступени.
      */
     attachmentPaths: z.object({ from: z.string().min(1), to: z.string().min(1) }).nullable().optional(),
+    /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени (раньше папки проекта). */
+    storagePaths: z.object({ from: z.string().min(1), to: z.string().min(1) }).nullable().optional(),
   }),
   z.object({
     action: z.literal('refuse'),
@@ -372,7 +374,13 @@ export type ThreadStatus = z.infer<typeof threadStatusSchema>;
 export const routeTurnPendingSchema = z.object({ action: z.literal('pending'), ticket: z.string().min(1) });
 export const routeTurnAsyncOutputSchema = z.union([routeTurnPendingSchema, routeTurnOutputSchema]);
 
-export const syncTurnOutputSchema = z.object({ ok: z.boolean(), message: z.string(), cwd: z.string().nullable(), notes: z.array(routeNoteSchema), retryAs: z.enum(['limit']).nullable().optional() });
+const pathPairSchema = z.object({ from: z.string().min(1), to: z.string().min(1) });
+export const syncTurnOutputSchema = z.object({
+  ok: z.boolean(), message: z.string(), cwd: z.string().nullable(), notes: z.array(routeNoteSchema), retryAs: z.enum(['limit']).nullable().optional(),
+  // 0.6.5: реле ACP переводит вложения и хранилище треда раньше папки проекта.
+  attachmentPaths: pathPairSchema.nullable().optional(),
+  storagePaths: pathPairSchema.nullable().optional(),
+});
 export const syncTurnAsyncOutputSchema = z.union([routeTurnPendingSchema, syncTurnOutputSchema]);
 
 const turnInputItems = z.array(z.record(z.string(), z.unknown()));
