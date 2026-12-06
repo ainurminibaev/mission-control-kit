@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-context-mode-rollout",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "module",
   "description": "Keeps the context-mode extension installed in Claude Code and Codex CLI on every BB machine",
   "engines": {
@@ -21,7 +21,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test logic.test.ts codex-env.test.ts"
+    "test": "node --experimental-strip-types --test logic.test.ts codex-env.test.ts agents.test.ts"
   },
   "dependencies": {
     "zod": "^4.6.5"

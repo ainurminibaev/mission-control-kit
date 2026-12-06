@@ -2,13 +2,15 @@
 // Installs the pinned context-mode npm package when it is missing or older, and runs its own
 // setup for the CLIs found in PATH. Never uses sudo and never touches accounts or auth.
 import { execFile } from 'node:child_process';
-import { access, constants, realpath } from 'node:fs/promises';
+import { access, constants, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
 import { BB_ENV_VARS, codexEnv } from './codex-env.ts';
 import { hostContract, type EnsureResult } from './contract.ts';
-import { MCP_TARGETS, probeMcp, sameServer, type McpServer, type TargetCtx } from './mcp-targets.ts';
+import { AGY_RULES } from './agy-rules.ts';
+import { MCP_AGENT_ID, baseName, homeFromWrapper, parseSetupList, planAgent, type BbAgent } from './agents.ts';
+import { OUTSIDE_BB_TARGETS, agyTarget, ensureAgyRules, probeMcp, sameServer, type McpServer, type McpTarget, type TargetCtx } from './mcp-targets.ts';
 import { AGENTS, SETUP_AGENTS, agentsNeedingSetup, chooseCandidate, packageIsCurrent, parseAgents, satisfiesNode, type AgentState } from './logic.ts';
 
 const WIN = process.platform === 'win32';
@@ -57,7 +59,7 @@ const tail = (text: string) => text.trim().split('\n').slice(-3).join(' ').slice
 export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
-    ensure: async ({ candidates, apply, verify }, ctx): Promise<EnsureResult> => {
+    ensure: async ({ candidates, apply, verify, bbAgents }, ctx): Promise<EnsureResult> => {
       const signal = ctx.signal;
       const env: NodeJS.ProcessEnv = { ...process.env, PATH: await loginPath(signal), NO_COLOR: '1', CI: '1' };
       const result: EnsureResult = {
@@ -68,10 +70,50 @@ export default experimental_defineHostEntry({
 
       for (const id of AGENTS) if (await which(SETUP_AGENTS[id]!, env.PATH!)) result.clis.push(id);
       const tctx: TargetCtx = { home: homedir(), which: name => which(name, env.PATH!), run: (cmd, args) => run(cmd, args, env, 60_000, signal) };
-      const mcpTargets = [];
-      for (const t of MCP_TARGETS) if (await t.detect(tctx).catch(() => false)) mcpTargets.push(t);
+      // 0.4.3: agents BB sees here. Each agy command (agy, wrappers like agy-antig with their own
+      // HOME) is its own MCP target with its own rules; others — setup CLIs or a status line.
+      const notes: EnsureResult['agents'] = [];
+      const agyTargets: { target: McpTarget; home: string; detail: string }[] = [];
+      const seenAgy = new Map<string, { providers: string[]; at: number }>();
+      const addAgy = async (command: string, providers: string): Promise<boolean> => {
+        const found = /[\\/]/u.test(command) ? (await access(command, constants.X_OK).then(() => command, () => null)) : await which(command, env.PATH!);
+        if (!found) return false;
+        const real = await realpath(found).catch(() => found);
+        const known = seenAgy.get(real);
+        const script = await readFile(real, 'utf8').then(t => t.slice(0, 64 * 1024), () => '');
+        const home = homeFromWrapper(script) ?? homedir();
+        if (known) {
+          // Same command for several providers (acp-antigravity and a custom agent): one target.
+          known.providers.push(providers);
+          agyTargets[known.at]!.detail = `${known.providers.join(', ')}; дом ${home}`;
+          return true;
+        }
+        seenAgy.set(real, { providers: [providers], at: agyTargets.length });
+        const name = baseName(command);
+        const id = name === 'agy' ? 'antigravity-cli' : `antigravity-cli:${name}`;
+        agyTargets.push({ target: agyTarget(id, found), home, detail: `${providers}; дом ${home}` });
+        return true;
+      };
+      const installedBin = await which('context-mode', env.PATH!);
+      const listed = installedBin ? parseSetupList((await run(installedBin, ['setup', '--list', '--json'], env, 60_000, signal)).stdout) : null;
+      const supported = listed ?? AGENTS;
+      if (bbAgents) {
+        for (const agent of bbAgents as BbAgent[]) {
+          const plan = planAgent(agent, supported);
+          if (plan.kind === 'router') continue;
+          if (plan.kind === 'agy') {
+            if (!(await addAgy(plan.command, agent.providerId))) notes.push({ id: agent.providerId, status: 'SKIP', changes: 0, detail: `нет на машине (${plan.command})` });
+          } else if (plan.kind === 'setup') {
+            if (!result.clis.includes(plan.setupId)) notes.push({ id: agent.providerId, status: 'SKIP', changes: 0, detail: `CLI ${SETUP_AGENTS[plan.setupId] ?? plan.setupId} не найден` });
+          } else notes.push({ id: agent.providerId, status: 'SKIP', changes: 0, detail: 'не поддерживается context-mode' });
+        }
+      } else await addAgy('agy', 'agy в PATH');
+      const outside: McpTarget[] = [];
+      for (const t of OUTSIDE_BB_TARGETS) if (await t.detect(tctx).catch(() => false)) outside.push(t);
+      const mcpTargets: { target: McpTarget; home: string | null; detail: string }[] = [...agyTargets, ...outside.map(t => ({ target: t, home: null, detail: 'вне BB' }))];
       const setupClis = [...result.clis];
-      result.clis.push(...mcpTargets.map(t => t.id));
+      result.clis.push(...mcpTargets.map(t => t.target.id));
+      result.agents.push(...notes);
       if (!result.clis.length) return { ...result, state: 'no-cli', message: 'агенты (Claude Code, Codex, Gemini, Pi, Antigravity, Cursor и др.) не найдены: ставить некуда' };
 
       const version_ = async () => {
@@ -136,7 +178,7 @@ export default experimental_defineHostEntry({
         const dry = await run(bin, ['setup', '--dry-run', '--no-input', '--agents', agentsArg, '--json'], env, 5 * 60_000, signal);
         const planned: AgentState[] | null = parseAgents(dry.stdout);
         const todo = result.versionBefore === result.versionAfter ? agentsNeedingSetup(setupClis, planned) : [...setupClis];
-        result.agents = planned ?? [];
+        result.agents = [...notes, ...(planned ?? [])];
 
         if (todo.length) {
           result.actions.push(`context-mode setup --yes --agents ${todo.join(',')}`);
@@ -151,7 +193,7 @@ export default experimental_defineHostEntry({
         if (verify || result.state === 'installed') {
           const r = await run(bin, ['doctor', '--no-input', '--agents', agentsArg, '--json'], env, 10 * 60_000, signal);
           const agents = parseAgents(r.stdout);
-          if (agents) result.agents = agents;
+          if (agents) result.agents = [...notes, ...agents];
           const bad = (agents ?? []).filter(a => a.status !== 'PASS').map(a => `${a.id}=${a.status}`);
           if (r.code !== 0 || !agents || bad.length) return rollback(`context-mode doctor: ${bad.join(', ') || tail(r.stderr || r.stdout) || `код ${r.code}`}`);
         }
@@ -168,33 +210,57 @@ export default experimental_defineHostEntry({
         if (step.changed) result.state = 'installed';
       }
 
-      // MCP-only agents (Antigravity, Cursor): point their user-level MCP config at this install's server.
+      // MCP-only agents (Antigravity, Cursor): point their user-level MCP config at this install's
+      // server with --agent (2.x refuses tool calls without it); agy homes also get the rules file.
       if (mcpTargets.length) {
         const nodeBin = (await which('node', env.PATH!))!;
-        const server: McpServer = { command: nodeBin, args: [join(dirname(await realpath(bin)), 'server.mjs')] };
+        const server: McpServer = { command: nodeBin, args: [join(dirname(await realpath(bin)), 'server.mjs'), '--agent', MCP_AGENT_ID] };
         const errors: string[] = [];
-        for (const t of mcpTargets) {
+        const warnings: string[] = [];
+        const rulesDirs = new Map<string, string>();
+        for (const { target: t, home, detail } of mcpTargets) {
           const current = await t.read(tctx).catch(() => 'unreadable' as const);
           let changed = 0;
+          const parts: string[] = [detail];
           if (!sameServer(current, server)) {
             changed = 1;
             result.actions.push(`MCP context-mode → ${t.id}`);
-            if (!apply) continue;
-            try { await t.write(tctx, server); result.state = 'installed'; } catch (error) {
-              errors.push(`${t.id}: ${error instanceof Error ? error.message : String(error)}`);
-              result.agents.push({ id: t.id, status: 'FAIL', changes: changed });
-              continue;
+            if (apply) {
+              try { await t.write(tctx, server); result.state = 'installed'; } catch (error) {
+                errors.push(`${t.id}: ${error instanceof Error ? error.message : String(error)}`);
+                result.agents.push({ id: t.id, status: 'FAIL', changes: changed, detail });
+                continue;
+              }
             }
           }
-          if (changed || verify) {
-            try { await probeMcp(server, t.clientName, env, homedir()); result.agents.push({ id: t.id, status: 'PASS', changes: changed }); } catch (error) {
-              errors.push(`${t.id}: ${error instanceof Error ? error.message : String(error)}`);
-              result.agents.push({ id: t.id, status: 'FAIL', changes: changed });
+          let status = 'PASS';
+          if (home !== null) {
+            try {
+              const rules = await ensureAgyRules(home, AGY_RULES, apply);
+              const shared = rulesDirs.get(rules.dir);
+              if (rules.state === 'planned') { changed = 1; result.actions.push(`правила context-mode → ${rules.path}`); }
+              if (rules.state === 'written') { changed = 1; result.state = 'installed'; }
+              if (rules.state === 'foreign') { status = 'WARN'; warnings.push(`${rules.path} — свой файл пользователя, не трогаю`); }
+              parts.push(`правила: ${rules.state === 'foreign' ? 'чужой файл' : rules.state === 'planned' ? 'будут записаны' : shared ? `общие с ${shared}` : rules.state === 'written' ? 'записаны' : 'есть'}`);
+              rulesDirs.set(rules.dir, rulesDirs.get(rules.dir) ?? t.id);
+            } catch (error) {
+              errors.push(`${t.id} правила: ${error instanceof Error ? error.message : String(error)}`);
+              status = 'FAIL';
             }
-          } else result.agents.push({ id: t.id, status: 'PASS', changes: 0 });
+          }
+          if (!apply) { result.agents.push({ id: t.id, status: changed ? 'PLAN' : status, changes: changed, detail: parts.join("; ") }); continue; }
+          if (status !== 'FAIL' && (changed || verify)) {
+            try { await probeMcp(server, t.clientName, env, homedir()); } catch (error) {
+              errors.push(`${t.id}: ${error instanceof Error ? error.message : String(error)}`);
+              status = 'FAIL';
+            }
+          }
+          result.agents.push({ id: t.id, status, changes: changed, detail: parts.join("; ") });
         }
-        if (!apply && result.actions.some(a => a.startsWith('MCP '))) return { ...result, state: 'planned', message: `будет подключён MCP context-mode: ${result.actions.filter(a => a.startsWith('MCP ')).map(a => a.replace('MCP context-mode → ', '')).join(', ')}` };
+        const planned = result.actions.filter(a => a.startsWith('MCP ') || a.startsWith('правила '));
+        if (!apply && planned.length) return { ...result, state: 'planned', message: `будет подключён context-mode: ${planned.join(', ')}` };
         if (errors.length) return fail(`MCP-подключение: ${errors.join('; ')}`);
+        if (warnings.length) result.message = [result.message, ...warnings].filter(Boolean).join('; ');
       }
 
       const warning = result.message;

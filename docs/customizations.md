@@ -102,7 +102,7 @@ Context Mode подключается отдельно в пользовател
 Это расширение CLI; его раскатку на машины выполняет собственный плагин BB
 `context-mode-rollout` (ниже).
 
-### Автоустановка и обновление: плагин Context Mode Rollout 0.4.2
+### Автоустановка и обновление: плагин Context Mode Rollout 0.4.3
 
 Собственный плагин `plugins/context-mode-rollout/` (дом — bb-config). Зачем
 плагин, а не шаг `restore.py`: восстановление запускают вручную на одной
@@ -174,6 +174,52 @@ Context Mode подключается отдельно в пользовател
   `setup --dry-run` лишнюю строку изменением не считает. Тесты —
   `codex-env.test.ts`: правка текста, повторный прогон, резервная копия и
   настоящий `codex`. Если codex не установлен, этот тест пропускается с причиной.
+- 0.4.3, агенты, которых видит BB, и правила для agy. Перед проверкой машины
+  сервер одним вызовом `providers.list({hostId})` берёт её провайдеры и читает
+  customAgents provider-acp (только id, displayName, command, args — без env;
+  выключенный в BB custom agent тоже считается). Машине уходит список агентов, и
+  каждый получает строку в status:
+  - через `context-mode setup`: claude-code, codex, pi, а также ACP-агенты с
+    командой opencode/omp/gemini/qwen/copilot. Набор поддерживаемых берётся из
+    `context-mode setup --list --json` установленной версии;
+  - agy: каждая команда agy (`agy`, обёртки вроде `agy-antig`) — отдельная цель
+    `antigravity-cli[:<имя>]`. Провайдеры с одной командой собираются в одну
+    строку. MCP записывается через саму команду (`<cmd> mcp add`), то есть в её
+    профиль. Дом берётся из `export HOME=` обёртки (простые присваивания), иначе
+    это домашняя папка пользователя;
+  - grok, fx, hermes и прочие — `SKIP (не поддерживается context-mode)`.
+    Команды нет на машине — `SKIP (нет на машине)`. subscriptions-cascade
+    пропускается: он работает через свои CLI;
+  - приложение Antigravity и Cursor по-прежнему ищутся по папке, в строке —
+    «вне BB». Сервер не смог спросить BB — машина ищет `agy` в PATH, как раньше.
+
+  context-mode 2.x отказывает в вызове инструмента без `server.mjs --agent <id>`
+  («Project source --agent is missing»). Поэтому MCP-цели регистрируются с
+  `--agent gemini` (проект берётся из папки запуска; `vscode` требует
+  workspaceFolder). До 0.4.3 все вызовы ctx_* у agy заканчивались этой
+  ошибкой, а проверка её не видела. Теперь проверка после записи делает
+  настоящий `ctx_execute` (`echo context-mode-probe-ok`), а не только
+  tools/list.
+
+  Правила для agy: `<дом>/.gemini/config/rules/context-mode.md` (agy читает
+  глобальные правила там) с `trigger: always_on` — без trigger правило не
+  применяется. Текст основан на `configs/antigravity-cli/rules/context-mode.md`
+  из context-mode 1.0.169 (в 2.x адаптера agy нет) и переложен на инструменты
+  2.2.7: ctx_execute (`file` + `CTX_FILE`), ctx_batch, ctx_index (`url`),
+  ctx_search. Источник — `rules/agy-context-mode.md`, в код идёт
+  сгенерированный `agy-rules.ts`; тест сверяет их. Файл с меткой «Managed by BB
+  context-mode-rollout» обновляется, файл без метки — пользовательский: не
+  трогается, статус WARN. Дома с общим config (на Tru `~/.antig-home/.gemini/config`
+  — ссылка на `/root/.gemini/config`) пишутся один раз: «правила: общие с …».
+
+  Хуки agy не ставятся. Адаптер 1.0.169 с agy 1.5.25 не работает: его hooks.json
+  отвергается целиком (формат Stop), а имена инструментов в подсказках —
+  из 1.x. Приёмка 06.12.2026 на Tru — живой ход Neon в `agy acp`: на запрос про
+  git-историю без упоминания ctx Neon сам дважды вызвал ctx_execute и ни разу
+  run_command. Опирается на agy 1.5.25 (`mcp add|list|enable`, rules/ с
+  trigger) и context-mode 2.2.7 (`--agent`, `setup --list --json`). Тесты —
+  `agents.test.ts`: сопоставление агентов, дом обёртки, правила по домам,
+  проверка настоящим вызовом.
 - Опирается на JSON `context-mode setup|doctor --json` версий 2.2.x (поля
   `agents[].id/status/changes`); разбор терпим к лишним полям, при непонятном
   выводе setup выполняется заново, итог проверяет `doctor`. Тест —

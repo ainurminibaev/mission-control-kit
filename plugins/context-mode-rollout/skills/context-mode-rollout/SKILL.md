@@ -1,6 +1,6 @@
 ---
 name: context-mode-rollout
-description: "Check, dry-run or force the install of the context-mode extension in Claude Code and Codex CLI on BB machines (bb context-mode-rollout status/check/apply); explain how new machines get it automatically."
+description: "Check, dry-run or force the install of context-mode in every agent BB sees (Claude Code, Codex, Pi, Antigravity agy homes with their rules, and others) on BB machines (bb context-mode-rollout status/check/apply); explain why an agent is skipped and how new machines get it automatically."
 ---
 
 # Context Mode на всех машинах BB
@@ -16,12 +16,27 @@ description: "Check, dry-run or force the install of the context-mode extension 
 
 ## Какие агенты
 
-- Через штатный `context-mode setup` (MCP + хуки): Claude Code, Codex, Gemini
-  CLI, Pi, OpenCode, Qwen, Copilot CLI — если их бинарник есть в PATH.
-- Только MCP (context-mode их не поддерживает, хуков нет, инструменты `ctx_*`
-  работают): Antigravity CLI (`agy mcp add`), приложение Antigravity
-  (`~/.gemini/antigravity/mcp_config.json`), Cursor (`~/.cursor/mcp.json`).
-  Чужие записи сохраняются, резервная копия — `*.before-context-mode`.
+С 0.4.3 список берётся из того, что видит BB на машине: провайдеры
+(`bb provider list --machine <машина>`) и customAgents provider-acp. У каждого
+агента — своя строка в `status`.
+
+- Через штатный `context-mode setup` (MCP + хуки): Claude Code, Codex, Pi, а также
+  ACP-агенты opencode, omp, gemini, qwen, copilot, если их CLI есть в PATH. Что
+  поддерживается, говорит сам context-mode (`context-mode setup --list`).
+- Antigravity (agy): каждая команда agy — отдельная цель (`antigravity-cli`,
+  `antigravity-cli:agy-antig`…), со своим домом (`export HOME=` в обёртке). В неё
+  пишутся MCP (`<команда> mcp add context-mode -- node …/server.mjs --agent gemini`)
+  и правила `<дом>/.gemini/config/rules/context-mode.md` (`trigger: always_on`).
+  Без правил Neon инструменты видит, но не вызывает. Без `--agent` context-mode 2.x
+  отвечает на любой вызов «Project source --agent is missing». Хуков у agy нет.
+- grok, fx, hermes и прочие — `SKIP (не поддерживается context-mode)`, это не
+  ошибка. Команды нет на машине — `SKIP (нет на машине)`.
+- Приложение Antigravity (`~/.gemini/antigravity/mcp_config.json`) и Cursor
+  (`~/.cursor/mcp.json`) BB как провайдеров не видит: они ищутся по папке, в
+  строке — «вне BB». Чужие записи сохраняются, резервная копия —
+  `*.before-context-mode`.
+- Файл правил без метки «Managed by BB context-mode-rollout» — пользовательский:
+  не трогается, статус WARN.
 
 ## Личность треда у Codex (0.4.2)
 

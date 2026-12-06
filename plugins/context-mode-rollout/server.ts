@@ -1,6 +1,7 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { PluginCliError, cliCommand, defineCli } from '@get-bb/plugin-sdk';
 import { hostContract, type EnsureResult } from './contract.ts';
+import { bbAgentsFrom, type BbAgent } from './agents.ts';
 import { VERSION_RE, pickCandidates, shouldRun, type Candidate, type HostRecord } from './logic.ts';
 
 const TICK_MS = 2 * 60 * 1000;
@@ -74,6 +75,21 @@ export default function plugin(bb: BbPluginApi) {
     }
   }
 
+  /**
+   * 0.4.3: agents BB sees on the host — its providers (one `providers.list` call) and provider-acp
+   * customAgents. null when BB cannot answer: the host then detects agents itself, as before.
+   */
+  async function bbAgents(hostId: string): Promise<BbAgent[] | null> {
+    try {
+      const providers = await bb.sdk.providers.list({ hostId, signal: AbortSignal.timeout(20_000) });
+      const acp = await bb.sdk.plugins.getSettings({ pluginId: 'provider-acp' }).catch(() => null);
+      return bbAgentsFrom(providers, acp).slice(0, 100);
+    } catch (error) {
+      bb.log.warn(`providers.list ${hostId}: ${errText(error)}`);
+      return null;
+    }
+  }
+
   async function ensure(hostId: string, hostName: string, apply: boolean, verify: boolean): Promise<Stored> {
     if (busy.has(hostId)) throw new PluginCliError(`на ${hostName} проверка уже идёт`, { code: 'busy' });
     busy.add(hostId);
@@ -84,7 +100,7 @@ export default function plugin(bb: BbPluginApi) {
       // Skip releases that broke this host before; a newer release is tried again.
       const candidates = all.filter(c => !bad.has(c.version));
       if (!candidates.length) throw new Error(`все доступные версии (${all.map(c => c.version).join(', ')}) уже откатывались на этой машине`);
-      const result = await host.call('ensure', { candidates, apply, verify }, { hostId, timeoutMs: CALL_TIMEOUT_MS });
+      const result = await host.call('ensure', { candidates, apply, verify, bbAgents: await bbAgents(hostId) }, { hostId, timeoutMs: CALL_TIMEOUT_MS });
       if (result.failedVersion) bad.add(result.failedVersion);
       // The server compares `offered` with the newest release; report the unfiltered one so a skipped bad release does not re-trigger.
       result.offered = all[0]!.version;
@@ -142,7 +158,7 @@ export default function plugin(bb: BbPluginApi) {
     const when = new Date(s.lastRunAt).toISOString().replace('T', ' ').slice(0, 16);
     if (!s.result) return `${s.hostName}: ошибка вызова (${when}) — ${s.error}`;
     const r = s.result;
-    const agents = r.agents.map(a => `${a.id}=${a.status}`).join(' ');
+    const agents = r.agents.map(a => `${a.id}=${a.status}${a.detail ? ` (${a.detail})` : ''}`).join(' ');
     const skipped = s.bad?.length ? ` (пропущены после отката: ${s.bad.join(', ')})` : '';
     return `${s.hostName}: ${r.state} (${when}) context-mode ${r.versionAfter ?? '—'}, Node ${r.nodeVersion ?? '—'} [${agents || r.clis.join(',') || 'нет CLI'}] — ${r.message}${skipped}`;
   };
@@ -161,7 +177,7 @@ export default function plugin(bb: BbPluginApi) {
   bb.cli.register(
     defineCli({
       name: 'context-mode-rollout',
-      summary: 'context-mode в Claude Code и Codex на всех машинах BB: состояние, сухой прогон, установка',
+      summary: 'context-mode во всех агентах BB на всех машинах (Claude Code, Codex, Antigravity и др.): состояние, сухой прогон, установка',
       commands: {
         status: cliCommand({
           summary: 'Последний результат автоустановки по каждой машине',

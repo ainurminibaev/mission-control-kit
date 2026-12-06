@@ -17,7 +17,8 @@ export const resultSchema = z.object({
   versionAfter: z.string().nullable(),
   clis: z.array(z.string()),
   actions: z.array(z.string()),
-  agents: z.array(z.object({ id: z.string(), status: z.string(), changes: z.number() })),
+  /** `detail` (0.4.3): home, rules, «не поддерживается», «нет на машине», «вне BB». */
+  agents: z.array(z.object({ id: z.string(), status: z.string(), changes: z.number(), detail: z.string().optional() })),
 });
 export type EnsureResult = z.infer<typeof resultSchema>;
 
@@ -30,6 +31,8 @@ export const hostContract = defineRpcContract({
       apply: z.boolean(),
       /** Run `context-mode doctor` at the end (slow: hook timing probes). */
       verify: z.boolean(),
+      /** 0.4.3: agents BB sees on this host (providers + provider-acp customAgents); null — server could not ask, detect locally. */
+      bbAgents: z.array(z.object({ providerId: z.string().max(200), label: z.string().max(200), command: z.string().max(1000).nullable(), args: z.array(z.string().max(1000)).max(64) })).max(100).nullable().optional(),
     }),
     output: resultSchema,
   },

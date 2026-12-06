@@ -1,8 +1,10 @@
-// Agents that context-mode's own `setup` does not support (it lists Antigravity and Cursor as
-// unsupported hosts) but that load stdio MCP servers from a user-level config. For them only the
-// MCP server is registered: its tools work, context-mode hooks (auto-indexing) do not exist there.
+// Agents that context-mode's own `setup` does not support (Antigravity, Cursor) but that load
+// stdio MCP servers from a user-level config. For them the MCP server is registered with
+// `--agent gemini` (context-mode 2.x refuses tool calls without --agent) and, for agy, a rules
+// file tells the model when to use the tools; context-mode hooks do not exist there.
 import { spawn } from 'node:child_process';
-import { access, mkdir, readFile, rename, stat, writeFile, copyFile } from 'node:fs/promises';
+import { access, mkdir, readFile, realpath, rename, stat, writeFile, copyFile } from 'node:fs/promises';
+import { rulesPlan } from './agents.ts';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -66,44 +68,72 @@ function jsonFileTarget(id: string, clientName: string, dirParts: string[], file
   };
 }
 
-/** Antigravity CLI: managed through its own `agy mcp` commands (user profile ~/.gemini/config). */
-const antigravityCli: McpTarget = {
-  id: 'antigravity-cli', clientName: 'agy',
-  detect: async ctx => (await ctx.which('agy')) !== null,
-  async read(ctx) {
-    const agy = (await ctx.which('agy'))!;
-    const r = await ctx.run(agy, ['mcp', 'list']);
-    if (r.code !== 0) return 'unreadable';
-    const line = r.stdout.split('\n').find(l => /^context-mode\s/.test(l));
-    if (!line) return null;
-    const m = /^context-mode\s+stdio\s+(\S+)\s+(.*)$/.exec(line.trim());
-    if (!m || m[1] !== 'enabled') return { command: '', args: [] };
-    const [command, ...args] = m[2]!.trim().split(/\s+/);
-    return { command: command ?? '', args };
-  },
-  async write(ctx, server) {
-    const agy = (await ctx.which('agy'))!;
-    const r = await ctx.run(agy, ['mcp', 'add', 'context-mode', '--', server.command, ...server.args]);
-    if (r.code !== 0) throw new Error(`agy mcp add: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
-    const e = await ctx.run(agy, ['mcp', 'enable', 'context-mode']);
-    if (e.code !== 0 && !/already/i.test(e.stderr + e.stdout)) throw new Error(`agy mcp enable: ${(e.stderr || e.stdout).trim().slice(0, 300)}`);
-  },
-};
+/**
+ * Antigravity CLI: managed through its own `agy mcp` commands, run as the command BB launches
+ * (`agy`, or a wrapper such as `agy-antig` that sets its own HOME), so the entry lands in that
+ * command's profile (`<home>/.gemini/config/mcp_config.json`).
+ */
+export function agyTarget(id: string, command: string): McpTarget {
+  return {
+    id, clientName: 'agy',
+    detect: async () => true,
+    async read(ctx) {
+      const r = await ctx.run(command, ['mcp', 'list']);
+      if (r.code !== 0) return 'unreadable';
+      const line = r.stdout.split('\n').find(l => /^context-mode\s/.test(l));
+      if (!line) return null;
+      const m = /^context-mode\s+stdio\s+(\S+)\s+(.*)$/.exec(line.trim());
+      if (!m || m[1] !== 'enabled') return { command: '', args: [] };
+      const [cmd, ...args] = m[2]!.trim().split(/\s+/);
+      return { command: cmd ?? '', args };
+    },
+    async write(ctx, server) {
+      const r = await ctx.run(command, ['mcp', 'add', 'context-mode', '--', server.command, ...server.args]);
+      if (r.code !== 0) throw new Error(`${command} mcp add: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
+      const e = await ctx.run(command, ['mcp', 'enable', 'context-mode']);
+      if (e.code !== 0 && !/already/i.test(e.stderr + e.stdout)) throw new Error(`${command} mcp enable: ${(e.stderr || e.stdout).trim().slice(0, 300)}`);
+    },
+  };
+}
 
-export const MCP_TARGETS: McpTarget[] = [
-  antigravityCli,
+/** Agents BB does not list as providers; found by their user-level config folder. */
+export const OUTSIDE_BB_TARGETS: McpTarget[] = [
   jsonFileTarget('antigravity-ide', 'antigravity', ['.gemini', 'antigravity'], 'mcp_config.json'),
   jsonFileTarget('cursor', 'cursor-vscode', ['.cursor'], 'mcp.json'),
 ];
 
+export interface RulesOutcome { state: 'ok' | 'written' | 'planned' | 'foreign'; path: string; dir: string }
+
+/**
+ * agy rules file `<home>/.gemini/config/rules/context-mode.md` (agy reads global rules there).
+ * A file without our marker is the user's own: left alone. `dir` is the real folder, so homes
+ * sharing one config (a symlink) are written once.
+ */
+export async function ensureAgyRules(home: string, wanted: string, apply: boolean): Promise<RulesOutcome> {
+  const dir = join(home, '.gemini', 'config', 'rules');
+  const path = join(dir, 'context-mode.md');
+  const existing = await readFile(path, 'utf8').catch(() => null);
+  const real = await realpath(dir).catch(() => dir);
+  const plan = rulesPlan(existing, wanted);
+  if (plan === 'ok') return { state: 'ok', path, dir: real };
+  if (plan === 'foreign') return { state: 'foreign', path, dir: real };
+  if (!apply) return { state: 'planned', path, dir: real };
+  await mkdir(dir, { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}`;
+  await writeFile(tmp, wanted, { mode: 0o644 });
+  await rename(tmp, path);
+  return { state: 'written', path, dir: await realpath(dir).catch(() => dir) };
+}
+
 export const sameServer = (a: McpServer | null | 'unreadable', b: McpServer) =>
   a !== null && a !== 'unreadable' && a.command === b.command && a.args.join('\0') === b.args.join('\0');
 
-/** MCP initialize + tools/list against the server as `clientName`; returns the tool count or throws. */
+/** MCP initialize + tools/list + one ctx_execute call against the server as `clientName`; returns the tool count or throws. */
 export function probeMcp(server: McpServer, clientName: string, env: NodeJS.ProcessEnv, cwd: string, timeoutMs = 30_000): Promise<number> {
   return new Promise((resolve, reject) => {
     const child = spawn(server.command, server.args, { env, cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     let buf = '';
+    let tools = 0;
     const done = (fn: () => void) => { clearTimeout(timer); child.kill(); fn(); };
     const timer = setTimeout(() => done(() => reject(new Error('MCP не ответил за 30 с'))), timeoutMs);
     const send = (o: unknown) => child.stdin.write(JSON.stringify(o) + '\n');
@@ -114,13 +144,22 @@ export function probeMcp(server: McpServer, clientName: string, env: NodeJS.Proc
       let i: number;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        let m: { id?: number; result?: { tools?: unknown[] }; error?: { message?: string } };
+        let m: { id?: number; result?: { tools?: unknown[]; isError?: boolean; content?: { text?: string }[] }; error?: { message?: string } };
         try { m = JSON.parse(line); } catch { continue; }
         if (m.id === 1) { send({ jsonrpc: '2.0', method: 'notifications/initialized' }); send({ jsonrpc: '2.0', id: 2, method: 'tools/list' }); }
         if (m.id === 2) {
-          const n = Array.isArray(m.result?.tools) ? m.result!.tools!.length : 0;
+          tools = Array.isArray(m.result?.tools) ? m.result!.tools!.length : 0;
+          if (!tools) { child.removeAllListeners('exit'); done(() => reject(new Error(m.error?.message ?? 'tools/list пуст'))); return; }
+          // 0.4.3: a listed tool may still refuse every call (2.x without --agent) — call one.
+          send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ctx_execute', arguments: { language: 'shell', code: 'echo context-mode-probe-ok' } } });
+        }
+        if (m.id === 3) {
+          const call = m as { result?: { isError?: boolean; content?: { text?: string }[] }; error?: { message?: string } };
+          const text = (call.result?.content ?? []).map(c => c.text ?? '').join(' ');
           child.removeAllListeners('exit');
-          done(() => (n > 0 ? resolve(n) : reject(new Error(m.error?.message ?? 'tools/list пуст'))));
+          done(() => (!call.error && !call.result?.isError && text.includes('context-mode-probe-ok')
+            ? resolve(tools)
+            : reject(new Error(`ctx_execute: ${(call.error?.message ?? text).trim().slice(0, 200) || 'нет ответа'}`))));
         }
       }
     });
