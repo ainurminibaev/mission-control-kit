@@ -30,7 +30,8 @@ bb-config — единая точка входа во всю кастомиза�
 | `[codex delegation]` | Custom instructions | поручение Codex — строго по навыку `codex-delegation` (плагин `codex-delegation-watch`, свой репозиторий) |
 | `[agent compatibility]` | Custom instructions (текст — `config/agent-compat-instructions.txt`) | правила для Claude и Codex одновременно; навык `agent-compat` |
 | `[browser relay]` | Custom instructions | Chrome пользователя только через `bb browser-relay` |
-| `[subthreads]` | Custom instructions | подтреды через каскад, модели, архивирование, ступени выбора инструмента |
+| `[subthreads]` | Custom instructions + навык `subthreads` (Shared Guides) | подтреды через каскад, форма задания, архивирование; подробности — навык |
+| `[tool choice]` | Custom instructions | четыре ступени выбора инструмента |
 | `[project memory]` | `shared-guides` («Общие правила для агентов») | индекс «Память проекта» в `AGENTS.md`, заметки в `docs/memory/`, шаблон и правила в навыке `project-memory` |
 | `[infrastructure map]` | `shared-guides`, если задана настройка `mapProject` | где собранная карта и ручной файл доступов, что править при смене сервера/деплоя/доступа/MCP; навык `infrastructure-map` |
 | Git Thread Provenance | `git-thread-provenance` (bb-config) | трейлер `BB-Thread:` в коммитах и PR |
