@@ -235,7 +235,7 @@ export function windowRows(account: Pick<Account, 'providerId' | 'windows'>): Wi
 }
 /** The window that sets a row's percent and timer: the busier of the two. */
 export const rowLead = (r: WindowRow): QuotaWindow =>
-  r.single ?? (r.five && r.week ? (r.week.usedPercent > r.five.usedPercent ? r.week : r.five) : (r.five ?? r.week)!);
+  r.single ?? (r.five && r.week ? (r.week.unknown ? r.five : r.five.unknown ? r.week : r.week.usedPercent > r.five.usedPercent ? r.week : r.five) : (r.five ?? r.week)!);
 /**
  * Host of the endpoint Claude Code on a machine sends requests to: env.ANTHROPIC_BASE_URL
  * from its settings.json, else the process environment. Only the host name leaves the

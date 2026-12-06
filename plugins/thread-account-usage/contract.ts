@@ -8,6 +8,9 @@ export const windowSchema = z.object({
   startsAt: z.string().nullable().optional(),
   // Model families the window limits (Antigravity groups); absent = all models.
   scope: z.array(z.string()).optional(),
+  // Antigravity (0.4.0): no source for the window now — «неизвестно» (usedPercent 0, not counted);
+  // asOf — carried from the last successful `agy usage` run, at that time.
+  unknown: z.boolean().optional(), asOf: z.string().nullable().optional(),
 });
 export const volumeSchema = z.object({
   window: z.string(), tokens: z.number().nullable(), tokensLabel: z.string().nullable(),
@@ -48,6 +51,12 @@ export const rpcContract = defineRpcContract({
   vclaude: { input: z.object({ refresh: z.boolean().default(false) }), output: z.object({ usage: vclaudeUsageSchema.nullable(), error: z.string().nullable() }) },
   thread: { input: z.object({ threadId: z.string().min(1), refresh: z.boolean().default(false) }), output: snapshotSchema },
   accounts: { input: z.object({ refresh: z.boolean().default(false) }), output: z.object({ accounts: z.array(accountSchema) }) },
+  // 0.4.0: окна Antigravity машины для каскада подписок (ступень Neon) — те же, что на карточке.
+  antigravity: { input: z.object({ hostId: z.string().min(1), refresh: z.boolean().default(false) }), output: z.object({
+    account: z.object({ plan: z.string().nullable(), status: z.enum(['ok', 'stale', 'unavailable']), message: z.string().nullable(),
+      fetchedAt: z.string().nullable(), windows: z.array(windowSchema) }).nullable(),
+    error: z.string().nullable(),
+  }) },
   history: { input: z.object({ days: z.number().int().min(1).max(30).default(7) }), output: z.object({
     series: z.array(z.object({ key: z.string(), account: z.string(), label: z.string(), points: z.array(z.tuple([z.number(), z.number()])) })),
   }) },

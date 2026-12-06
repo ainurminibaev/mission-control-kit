@@ -139,5 +139,139 @@
       "usedPercent": 98,
       "remainingUnits": 7110393
     }
+  },
+  "antigravity": {
+    "about": "Antigravity (ступень Neon, acp-antigravity-acp): stdout `agy usage --json` (вид реального ответа 05.12.2026, без личных данных и с круглыми долями) и ответ RPC thread-account-usage.antigravity. Каскад берёт окна группы Gemini.",
+    "agyUsage": {
+      "conversation_id": "00000000-0000-0000-0000-000000000000",
+      "status": "success",
+      "response": "",
+      "duration_seconds": 0,
+      "num_turns": 0,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 0
+      },
+      "command": {
+        "name": "usage",
+        "data": {
+          "description": "Usage limits for your plan.",
+          "groups": [
+            {
+              "name": "Gemini Models",
+              "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon)",
+              "buckets": [
+                {
+                  "id": "gemini-weekly",
+                  "name": "Weekly Limit Remaining",
+                  "description": "You have used some of your weekly limit, it will fully refresh in 6 days, 22 hours.",
+                  "window": "weekly",
+                  "remaining_fraction": 0.75,
+                  "reset_time": "2026-12-02T17:58:55Z"
+                },
+                {
+                  "id": "gemini-5h",
+                  "name": "Five Hour Limit Remaining",
+                  "description": "You have used some of your 5-hour limit, it will fully refresh in 3 hours, 17 minutes.",
+                  "window": "5h",
+                  "remaining_fraction": 0.9375,
+                  "reset_time": "2026-11-28T14:58:55Z"
+                }
+              ]
+            },
+            {
+              "name": "Claude and GPT models",
+              "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+              "buckets": [
+                {
+                  "id": "3p-weekly",
+                  "name": "Weekly Limit Remaining",
+                  "description": "You have used some of your weekly limit, it will fully refresh in 6 days, 22 hours.",
+                  "window": "weekly",
+                  "remaining_fraction": 0.5,
+                  "reset_time": "2026-12-02T18:02:55Z"
+                },
+                {
+                  "id": "3p-5h",
+                  "name": "Five Hour Limit Remaining",
+                  "description": "You have used some of your 5-hour limit, it will fully refresh in 3 hours, 21 minutes.",
+                  "window": "5h",
+                  "remaining_fraction": 0.875,
+                  "reset_time": "2026-11-28T15:02:55Z"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "rpc": {
+      "account": {
+        "email": null,
+        "plan": "Google AI Pro",
+        "status": "ok",
+        "message": null,
+        "fetchedAt": "2026-11-28T11:58:00.000Z",
+        "note": null,
+        "windows": [
+          {
+            "label": "Gemini · неделя",
+            "kind": "weekly",
+            "usedPercent": 25,
+            "resetsAt": "2026-12-02T17:58:55Z",
+            "scope": [
+              "gemini"
+            ]
+          },
+          {
+            "label": "Gemini · 5 ч",
+            "kind": "five-hour",
+            "usedPercent": 6.25,
+            "resetsAt": "2026-11-28T14:58:55Z",
+            "scope": [
+              "gemini"
+            ]
+          },
+          {
+            "label": "Claude · неделя",
+            "kind": "weekly",
+            "usedPercent": 50,
+            "resetsAt": "2026-12-02T18:02:55Z",
+            "scope": [
+              "claude",
+              "gpt"
+            ]
+          },
+          {
+            "label": "Claude · 5 ч",
+            "kind": "five-hour",
+            "usedPercent": 12.5,
+            "resetsAt": "2026-11-28T15:02:55Z",
+            "scope": [
+              "claude",
+              "gpt"
+            ]
+          }
+        ]
+      },
+      "error": null
+    },
+    "expected": {
+      "state": "available",
+      "status": "ok",
+      "windows": {
+        "Gemini · неделя": 25,
+        "Gemini · 5 ч": 6.25
+      },
+      "card": {
+        "Gemini · неделя": 25,
+        "Gemini · 5 ч": 6.25,
+        "Claude · неделя": 50,
+        "Claude · 5 ч": 12.5
+      }
+    }
   }
 }

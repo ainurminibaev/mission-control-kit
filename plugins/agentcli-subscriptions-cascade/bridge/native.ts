@@ -13,19 +13,21 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export type NativeProviderId = 'claude-code' | 'codex';
+/** 0.5.0: `acp` — штатный ACP-мост BB (provider-acp), ступень Neon (Antigravity). */
+export type NativeProviderId = 'claude-code' | 'codex' | 'acp';
 
 export interface NativeBridgeSpec {
   providerId: NativeProviderId;
   /** ID штатного плагина BB, чей артефакт импортируем. */
   pluginId: string;
-  /** Переменные, через которые штатный мост берёт CLI. */
-  executableEnv: { command: string; args?: string };
+  /** Переменные, через которые штатный мост берёт CLI; null — запуск задаётся в options (ACP: acpLaunchSpec). */
+  executableEnv: { command: string; args?: string } | null;
 }
 
 export const NATIVE_BRIDGES: Record<NativeProviderId, NativeBridgeSpec> = {
   'claude-code': { providerId: 'claude-code', pluginId: 'provider-claude-code', executableEnv: { command: 'BB_CLAUDE_CODE_EXECUTABLE' } },
   codex: { providerId: 'codex', pluginId: 'provider-codex', executableEnv: { command: 'BB_CODEX_BRIDGE_APP_SERVER_COMMAND', args: 'BB_CODEX_BRIDGE_APP_SERVER_ARGS' } },
+  acp: { providerId: 'acp', pluginId: 'provider-acp', executableEnv: null },
 };
 
 export interface BridgeContext { pluginId: string; dataDir: string; tempDir: string }
@@ -53,7 +55,7 @@ export class NativeLoadError extends Error {
 }
 
 const DIGEST = /^[0-9a-f]{64}$/u;
-const BRIDGE_LABEL: Record<NativeProviderId, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+const BRIDGE_LABEL: Record<NativeProviderId, string> = { 'claude-code': 'Claude Code', codex: 'Codex', acp: 'ACP (Antigravity)' };
 
 /** Понятный текст для треда и настроек. */
 export function nativeLoadHint(error: NativeLoadError): string {

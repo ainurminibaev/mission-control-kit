@@ -3,6 +3,8 @@ import { z } from 'zod';
 const agWindow = z.object({
   label: z.string(), kind: z.enum(['five-hour', 'weekly', 'model', 'other']), usedPercent: z.number().finite(),
   resetsAt: z.string().nullable(), endsAt: z.string().nullable().optional(), scope: z.array(z.string()).optional(),
+  // 0.4.0: no source for the window now («неизвестно»); carried from the last `agy usage` run at this time.
+  unknown: z.boolean().optional(), asOf: z.string().nullable().optional(),
 });
 const agAccount = z.object({
   email: z.string().nullable(), plan: z.string().nullable(), status: z.enum(['ok', 'stale', 'unavailable']),

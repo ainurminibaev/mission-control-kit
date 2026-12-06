@@ -379,6 +379,14 @@ export default function plugin(bb: BbPluginApi) {
     comparison: ({ refresh }) => readComparison(refresh),
     thread: ({ threadId, refresh }) => threadSnapshot(threadId, refresh),
     accounts: async ({ refresh }) => ({ accounts: await allAccounts(refresh) }),
+    antigravity: async ({ hostId, refresh }) => {
+      try {
+        const { google } = await hostClient.call('antigravity', { refresh }, { hostId, signal: AbortSignal.timeout(40_000) });
+        return { account: google && { plan: google.plan, status: google.status, message: google.message, fetchedAt: google.fetchedAt, windows: google.windows }, error: null };
+      } catch (error) {
+        return { account: null, error: error instanceof Error ? error.message : 'Машина недоступна' };
+      }
+    },
     overview: async ({ refresh }) => {
       const accounts = await allAccounts(refresh);
       const inputs = await volumeInputs(accounts);

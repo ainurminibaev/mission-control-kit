@@ -84,10 +84,10 @@ test('причина отката на Claude: исчерпан, неизвес�
 
 test('профиль в списке моделей и в схеме «i»: подпись правила, вторая цепочка — подтред на Codex', () => {
   const c = config();
-  const model = providerModels(c, ACCOUNTS).find(m => m.id === 'auto-codex-children');
+  const model = providerModels(c, ACCOUNTS).find(m => m.id === 'ch-opus-neon-codex.sub-codex');
   assert.ok(model, 'профиль виден в списке моделей');
   assert.match(model.description, /^Opus → .*Старт: .*Потомки — только Codex на любой машине/u);
-  const p = c.profiles.find(x => x.id === 'auto-codex-children')!;
+  const p = c.profiles.find(x => x.id === 'ch-opus-neon-codex.sub-codex')!;
   assert.equal(describeProfile(c, p, ACCOUNTS), model.description);
   const preview = profilePreview(c, p.id, ACCOUNTS, previewLookup({ ...c, testQuota: { ...c.testQuota, enabled: true } }, {}), NOW);
   assert.ok(preview.subthreads, 'вторая цепочка схемы');

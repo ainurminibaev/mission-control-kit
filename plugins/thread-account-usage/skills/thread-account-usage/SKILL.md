@@ -79,3 +79,11 @@ installed plugin directory. Build alone does not update the running bundle.
 Сверка с каскадом (0.3.3): разбор окон квоты (`usageWindows`) и процента пакета VClaude (`vclaudeUsedPercent`) лежит в `logic.ts`. `limits-contract.test.ts` проверяет их на общем файле образцов `fixtures/limits-samples.json`; этот файл должен совпадать с копией в `agentcli-subscriptions-cascade`. Меняешь разбор или добавляешь источник квоты — обнови образец в обоих плагинах, иначе тесты обоих упадут.
 
 Codex при 403 (0.3.5): если `system.usageLimits` отвечает для Codex «Codex usage request failed (HTTP 403)» (машина с российским IP читает квоту не тем маршрутом), окна берутся у самого Codex на машине. Хост-RPC `codexResets` (app-server `account/rateLimits/read`, тот же вызов, что и для счётчика сбросов, без траты лимита) отдаёт поле `rateLimits`, а `codexAppServerWindows` в `logic.ts` превращает его в окна. Старая хост-сборка поля не отдаёт — тогда в строке, как раньше, остаётся ошибка 403. Тест: `codex-403.test.ts`.
+
+## Antigravity: `agy usage --json` (0.4.0)
+
+Лимиты аккаунта Google Antigravity (`acp-antigravity-acp`) читает хост машины. Источник всех окон — `agy usage --json` (решение владельца от 05.12.2026): плагин запускает только эту команду, не чаще раза в 10 минут, без параллельных запусков, с таймаутом 30 с и без изменения окружения. Читается только stdout как JSON (`command.data.groups[].buckets[]`: `id`, `window`, `remaining_fraction`, `reset_time`); stderr не читается и не пишется в журнал. Код: `antigravity.ts` (`runAgyUsage`, `createAgyUsageSource`, `parseAgyUsage`).
+
+Запуск не прошёл (ошибка, таймаут, не JSON) — запасной путь: `retrieveUserQuotaSummary` и `fetchAvailableModels` (Claude/GPT неделя и 5 ч, Gemini 5 ч). Окна, которые знает только `agy usage` (неделя Gemini), берутся из последнего удачного снимка с отметкой времени (`asOf`, в подсказке «по снимку agy usage от …»); снимка нет — неделя Gemini «неизвестно» (`unknown`, серая штрихованная полоска, не участвует в исчерпании).
+
+Каскад подписок берёт те же окна через серверный RPC `antigravity({ hostId, refresh })` (ступень Neon, `quotaSource: "antigravity"`). Образец ответа — `antigravity` в `fixtures/limits-samples.json`, сверка — `limits-contract.test.ts` в обоих плагинах.

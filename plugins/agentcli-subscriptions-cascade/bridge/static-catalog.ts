@@ -23,7 +23,7 @@ export interface CatalogEntry {
 
 export function staticCatalog(): CatalogEntry[] {
   const models = DEFAULT_MODEL_ROWS.map(r => ({ ...r, enabled: true, cells: {} }));
-  return defaultProfiles({ models }).map((p, i) => ({
+  return defaultProfiles({ models }).filter(p => !p.hidden).map((p, i) => ({
     id: p.id, model: p.id, displayName: p.name, description: PENDING_STEPS_HINT,
     isDefault: i === 0, defaultReasoningEffort: 'medium', supportedReasoningEfforts: EFFORTS.map(e => ({ ...e })),
     reasoningDiscovery: 'known',

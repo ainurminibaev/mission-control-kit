@@ -6,7 +6,8 @@ import {
   AdapterRegistry, pendingRuntime,
   type AdapterEvent, type Capabilities, type Instant, type Limits, type LimitsAdapter, type ProviderAdapter, type Reading, type Stage, type WindowSample,
 } from './adapter.ts';
-import { periodOf, readingFromPackageUsage, readingFromUsageLimits, toInstant } from './limits.ts';
+import { periodOf, readingFromAntigravity, readingFromPackageUsage, readingFromUsageLimits, toInstant } from './limits.ts';
+import { NEON_PROVIDER_ID } from './chain.ts';
 
 const rec = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const str = (v: unknown): string | null => typeof v === 'string' && v.length > 0 ? v : null;
@@ -27,6 +28,8 @@ export interface AdapterDeps {
   vclaudeUsage(refresh: boolean, signal: AbortSignal): Promise<unknown>;
   /** 0.4.0: квота Codex через app-server машины (если usageLimits её не отдал, например HTTP 403). */
   codexRateLimits?(hostId: string, signal: AbortSignal): Promise<unknown>;
+  /** 0.5.0: RPC `thread-account-usage.antigravity`: `{ account, error }` — окна Antigravity машины. */
+  antigravityUsage?(hostId: string, signal: AbortSignal): Promise<unknown>;
   now(): Instant;
 }
 
@@ -202,6 +205,37 @@ export function parseCodexFrame(frame: unknown): AdapterEvent[] {
   }
 }
 
+// ---------------------------------------------------------------- Antigravity (ступень Neon, 0.5.0)
+
+/**
+ * Лимиты ступени Neon: окна группы Gemini (неделя и 5 ч) из thread-account-usage — те же
+ * проценты, что на карточке (`agy usage --json`). Исчерпание в ходе ловит мост (ошибка квоты).
+ */
+export function antigravityLimits(deps: AdapterDeps): LimitsAdapter {
+  return {
+    provider: NEON_PROVIDER_ID,
+    supports: () => ({ poll: !!deps.antigravityUsage, events: false }),
+    async read(stage, signal) {
+      const now = deps.now();
+      if (!deps.antigravityUsage) return { kind: 'unknown', reason: 'unsupported', checkedAt: now };
+      try { return readingFromAntigravity(await deps.antigravityUsage(stage.hostId, signal), stage, deps.now()); }
+      catch { return { kind: 'unknown', reason: 'unsupported', checkedAt: now }; }
+    },
+    onNativeEvent: () => null,
+  };
+}
+
+export function antigravityAdapter(deps: AdapterDeps): ProviderAdapter {
+  return {
+    id: NEON_PROVIDER_ID, displayName: 'Antigravity',
+    capabilities: capabilities('acp/stdio', () => deps.antigravityUsage ? 'query' : 'unknown'),
+    relayEnv: null,
+    ...pendingRuntime(NEON_PROVIDER_ID),
+    parseEvent: () => [],
+    limits: antigravityLimits(deps),
+  };
+}
+
 // ---------------------------------------------------------------- реестр
 
 function capabilities(protocolVersion: string, limits: (stage: Stage) => Capabilities['limits']) {
@@ -237,5 +271,6 @@ export function defaultRegistry(deps: AdapterDeps): AdapterRegistry {
   const registry = new AdapterRegistry();
   registry.register(claudeCodeAdapter(deps));
   registry.register(codexAdapter(deps));
+  registry.register(antigravityAdapter(deps));
   return registry;
 }

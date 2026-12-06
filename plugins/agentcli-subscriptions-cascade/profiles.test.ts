@@ -5,40 +5,43 @@ import { explainProfile, selectStep, type HealthLookup } from './engine.ts';
 import { ACCOUNTS, MAC_CODEX, MAC_GW, NOW, TRU_MAX, UA_CODEX, UA_PRO, config, exhausted, ok, thread, unknown } from './fixtures.ts';
 import type { StepHealth } from './limits.ts';
 import {
-  describeProfile, duplicateProfile, presetProfile, previewLookup, profilePreview, providerModels, quotaLookupFor, testQuotaLookup, usesTestQuota,
+  describeProfile, duplicateProfile, constructorProfile, previewLookup, profilePreview, providerModels, quotaLookupFor, testQuotaLookup, usesTestQuota,
 } from './profiles.ts';
 
 const describe = (id: string, c = config()) => describeProfile(c, c.profiles.find(p => p.id === id)!, ACCOUNTS);
 
-test('подпись профиля (0.4.1): цепочка моделей, старт и правило', () => {
-  assert.equal(describe('auto'), 'Opus → Fable → Sonnet → Codex. Старт: Opus · Tru. Сначала Opus на Tru → Mac → UA, потом лучшая; Codex — с подтверждением');
-  assert.equal(describe('auto-no-codex'), 'Opus → Fable → Sonnet. Старт: Opus · Tru. Сначала Opus на Tru → Mac → UA, потом лучшая, без Codex');
-  assert.equal(describe('fable-then-auto'), 'Fable → Opus → Sonnet → Codex. Старт: Fable · Tru. Сначала Fable на Tru → Mac, потом лучшая; Codex — с подтверждением');
-  assert.equal(describe('only-codex'), 'Codex. Старт: Codex · Mac; внутри модели — ступени Mac → UA, без Claude');
-  assert.equal(describe('only-opus-5.5'), 'Старт: Opus · Tru. Только Opus 5.5 на Tru → Mac → UA');
+test('подпись профиля (0.5.0): цепочка, старт, только вниз и правило подтредов', () => {
+  assert.equal(describe('auto'), 'Opus → Neon → Codex. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса; Codex — с подтверждением');
+  assert.equal(describe('auto-no-codex'), 'Opus → Neon. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса, без Codex');
+  assert.equal(describe('fable-then-auto'), 'Fable → Opus → Neon → Codex. Старт: Fable · Tru; только вниз, конец исчерпан — ждёт сброса; Codex — с подтверждением');
+  assert.equal(describe('only-opus-5.5'), 'Только Opus. Старт: Opus · Tru; только вниз, конец исчерпан — ждёт сброса');
+  assert.match(describe('ch-opus.sub-neon-codex'), /^Только Opus\. Старт: Opus · Tru.*Подтреды — Neon → Codex, не выше Neon; конец исчерпан — подтред ждёт сброса$/u);
+  assert.match(describe('ch-opus-neon-codex.sub-codex'), /Потомки — только Codex на любой машине, без подтверждения, задание из 4 частей/u);
   const c = config();
   c.policies.modelPriority = ['fable-5.2'];
-  assert.match(describe('auto', c), /^Opus → Fable → .*Старт: Opus · Tru/u, '«Авто Opus» начинает с Opus, дальше — приоритет моделей');
+  assert.match(describe('auto', c), /^Opus → Neon → Codex\. Старт: Opus · Tru/u, 'приоритет моделей не поднимает цепочку выше Opus');
 });
 
 test('список моделей провайдера = включённые профили в порядке владельца', () => {
   const c = config();
   // Сначала профили, за ними закреплённые ступени (pin:…, 0.3.0).
   const models = providerModels(c, ACCOUNTS).filter(m => !m.id.startsWith('pin:'));
-  assert.deepEqual(models.map(m => [m.id, m.displayName]), c.profiles.map(p => [p.id, p.name]));
-  assert.deepEqual(models.map(m => m.isDefault), [true, false, false, false, false, false, false, false, false]);
-  assert.ok(models.every(m => m.description.includes('Старт: ')));
+  assert.deepEqual(models.map(m => [m.id, m.displayName]), c.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]));
+  assert.deepEqual(models.map(m => m.isDefault), [true, ...Array(11).fill(false)], '№1 — по умолчанию');
+  assert.equal(models[0]!.id, 'ch-opus.sub-neon');
+  assert.ok(models.filter(m => m.id !== 'ch-neon').every(m => m.description.includes('Старт: ')));
+  assert.match(models.find(m => m.id === 'ch-neon')!.description, /Нет ступеней/u, 'ступени Neon в каскаде нет');
   assert.deepEqual(providerModels(c, ACCOUNTS).slice(0, models.length).map(m => m.id), models.map(m => m.id), 'профили — первыми');
   // «Авто» выключено — по умолчанию следующий профиль; профиль без ступеней остаётся в меню.
-  c.profiles = c.profiles.map(p => p.id === 'auto' ? { ...p, enabled: false } : p);
+  c.profiles = c.profiles.map(p => p.id === 'ch-opus.sub-neon' ? { ...p, enabled: false } : p);
   c.models = c.models.map(r => r.key === 'fable-5.2' ? { ...r, cells: Object.fromEntries(c.machines.map(m => [m.hostId, { modelId: null, source: 'none' as const }])) } : r);
   const after = providerModels(c, ACCOUNTS);
-  assert.equal(after[0]!.id, 'auto-no-codex');
+  assert.equal(after[0]!.id, 'ch-opus.sub-neon-codex');
   assert.equal(after[0]!.isDefault, true);
-  assert.match(after.find(m => m.id === 'only-fable-5.2')!.description, /Нет ступеней/u);
+  assert.match(after.find(m => m.id === 'ch-fable.sub-neon')!.description, /Нет ступеней/u);
   const blocked = providerModels(c, ACCOUNTS, () => true);
   assert.deepEqual(blocked.map(m => m.id), after.map(m => m.id));
-  assert.match(blocked.find(m => m.id === 'only-opus-5.5')!.description, /недоступны/u);
+  assert.match(blocked.find(m => m.id === 'ch-opus-neon.sub-neon')!.description, /недоступны/u);
   c.profiles = c.profiles.map(p => ({ ...p, hidden: true }));
   c.steps = [];
   assert.deepEqual(providerModels(c, []), [], 'скрытые профили не появляются при пустом плане');
@@ -46,17 +49,19 @@ test('список моделей провайдера = включённые п
 
 test('умолчания только для конфигурации без профилей; пустой список владельца сохраняется', () => {
   const legacy = normalizeConfig({ machines: [], steps: [], models: [{ key: 'opus-5.5', displayName: 'Opus 5.5', providerId: 'claude-code' }] });
-  assert.deepEqual(legacy.profiles.map(p => p.id), ['auto', 'auto-no-codex', 'auto-codex-children', 'only-opus-5.5', 'only-codex']);
+  assert.deepEqual(legacy.profiles.filter(p => !p.hidden).map(p => p.id).slice(0, 2), ['ch-opus.sub-neon', 'ch-opus.sub-neon-codex']);
+  assert.deepEqual(legacy.profiles.filter(p => p.hidden).map(p => p.id), ['auto', 'auto-no-codex', 'auto-codex-children', 'only-opus-5.5', 'only-codex']);
   assert.deepEqual(normalizeConfig({ ...legacy, profiles: [] }).profiles, []);
 });
 
-test('«+ Профиль»: заготовки и дублирование с уникальным ID', () => {
+test('«+ Профиль»: конструктор цепочек и дублирование с уникальным ID', () => {
   const c = config();
-  assert.deepEqual([presetProfile('only-model', c).id, presetProfile('only-model', c).policy], ['only-opus-5.5-2', 'only']);
-  assert.equal(presetProfile('model-then-auto', c).name, 'Opus, потом лучшая');
-  assert.deepEqual(presetProfile('no-codex', c).excludedProviders, ['codex']);
-  const copy = duplicateProfile(c.profiles[0]!, c);
-  assert.deepEqual([copy.id, copy.name], ['auto-copy', 'Авто Opus · с Codex (копия)']);
+  const made = constructorProfile(c, { from: 'fable', to: 'opus' }, { from: 'neon', to: 'codex' });
+  assert.ok(!('error' in made));
+  if (!('error' in made)) assert.deepEqual([made.profile.id, made.profile.name, made.existing], ['ch-fable-opus.sub-neon-codex', 'Fable → Opus · подтреды Neon → Codex', false]);
+  const first = c.profiles[0]!;
+  const copy = duplicateProfile(first, c);
+  assert.deepEqual([copy.id, copy.name], [`${first.id}-copy`, `${first.name} (копия)`]);
 });
 
 test('тестовый источник квоты: только в тестовых тредах; превью и схема его учитывают', () => {
@@ -70,7 +75,7 @@ test('тестовый источник квоты: только в тестов
   assert.deepEqual(testQuotaLookup(c)(TRU_MAX, null).resetsAt, NOW + 3_600_000);
   const preview = profilePreview(c, 'auto', ACCOUNTS, previewLookup(c, {}), NOW);
   assert.equal(preview.text, 'сейчас ход пошёл бы на: Opus · UA');
-  assert.deepEqual(preview.attempts.filter(a => a.stepId === TRU_MAX).map(a => a.state), ['exhausted', 'exhausted']);
+  assert.deepEqual(preview.attempts.filter(a => a.stepId === TRU_MAX).map(a => a.state), ['exhausted']);
   c.testQuota.enabled = false;
   assert.equal(quotaLookupFor(c, 'thr_test', real), real, 'флаг выключен — подмены нет');
 });
@@ -108,7 +113,8 @@ test('схема «i» строится из движка: отмеченная 
       checked++;
     }
   }
-  assert.equal(checked, 9 * 128);
+  assert.equal(checked, c.profiles.length * 128);
+  assert.equal(c.profiles.length, 21, '№1–12 и 9 старых ID');
 });
 
 test('тестовая квота своего треда: главнее общей, действует без общего флага, исчерпание с прошедшим сбросом — «лимит есть»', () => {

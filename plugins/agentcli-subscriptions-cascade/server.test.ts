@@ -2,6 +2,7 @@
 // мастер в режиме предпросмотра. Реальные машины и аккаунты не трогаются.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { BUILTIN_CHAIN_IDS } from './chain.ts';
 import { createFakePluginHost, makeHostResponse } from '@get-bb/plugin-sdk/testing';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { seedConfig } from './config.ts';
@@ -81,8 +82,8 @@ test('сервер: состояние, провайдер с каталогом
   const provider = harness.registrations.providerRegistrations.find(p => p.id === 'subscriptions-cascade');
   assert.ok(provider, 'провайдер зарегистрирован');
   const ids = (provider!.models?.fallback ?? []).map(m => m.id);
-  assert.deepEqual(ids.filter(id => !id.startsWith('pin:')), ['auto', 'auto-no-codex', 'auto-codex-children', 'fable-then-auto', 'fable-no-codex', 'fable-codex-children', 'only-opus-5.5', 'only-fable-5.2', 'only-codex'], 'список моделей = профили');
-  assert.deepEqual(ids.slice(0, 9), ids.filter(id => !id.startsWith('pin:')), 'профили — первыми, закреплённые ступени — за ними');
+  assert.deepEqual(ids.filter(id => !id.startsWith('pin:')), [...BUILTIN_CHAIN_IDS], 'список моделей = профили №1–12');
+  assert.deepEqual(ids.slice(0, 12), ids.filter(id => !id.startsWith('pin:')), 'профили — первыми, закреплённые ступени — за ними');
   assert.ok(ids.includes('pin:host_mac:claude-code:*:fable-5.2'), 'закреплённая ступень с моделью из таблицы');
   assert.ok(!ids.includes('pin:host_mac:claude-code:*:opus-5.5'), 'модели без ID на машине нет в меню');
   assert.match(provider!.models!.fallback![0]!.description ?? '', /Старт: Opus · Tru/);
@@ -111,7 +112,7 @@ test('пустые настройки → model/list отдаёт профили
   }
   assert.ok(provider, 'провайдер зарегистрирован при запуске');
   const catalog = (provider!.experimental_bridgeOptions as { catalog: { id: string }[] }).catalog;
-  assert.deepEqual(catalog.map(m => m.id).filter(id => !id.startsWith('pin:')), ['auto', 'auto-no-codex', 'auto-codex-children', 'fable-then-auto', 'fable-no-codex', 'fable-codex-children', 'only-opus-5.5', 'only-fable-5.2', 'only-codex']);
+  assert.deepEqual(catalog.map(m => m.id).filter(id => !id.startsWith('pin:')), [...BUILTIN_CHAIN_IDS]);
   assert.deepEqual((provider!.models?.fallback ?? []).map(m => m.id), catalog.map(m => m.id));
 });
 
@@ -121,7 +122,7 @@ test('нет ни одной машины → каталог всё равно �
   const empty = seedConfig([]);
   assert.equal(empty.policies.executionMode, 'provider', 'пустые настройки — каскад готов к работе');
   const models = providerModels(empty, []);
-  assert.deepEqual(models.map(m => m.id), ['auto', 'auto-no-codex', 'auto-codex-children', 'fable-then-auto', 'fable-no-codex', 'fable-codex-children', 'only-opus-5.5', 'only-fable-5.2', 'only-codex']);
+  assert.deepEqual(models.map(m => m.id), [...BUILTIN_CHAIN_IDS]);
   assert.equal(models[0]!.isDefault, true);
   assert.match(models[0]!.description, /ещё не найдены/u);
 });

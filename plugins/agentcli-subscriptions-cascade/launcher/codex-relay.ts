@@ -15,9 +15,13 @@
 //   а сам мост перед следующим ходом перезапускает app-server — запускатель
 //   снова выбирает ступень. Код выхода 75 до 0.4.6 давал неповторяемую ошибку.
 // - Песочница и сеть: как у штатного треда Codex — параметры моста не меняются.
+// - 0.5.0: задание с первой строкой `/goal …` — реле ставит цель Codex само
+//   (`thread/goal/set`) до `turn/start`; ответ на этот запрос мосту не уходит, а
+//   уведомление `thread/goal/updated` мост показывает как цель треда (codex-goal.ts).
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { codexInputReceipt } from './input-receipt.ts';
+import { codexGoalObjective } from './codex-goal.ts';
 import type { LimitObservation } from '../bridge/route-contract.ts';
 
 type Json = Record<string, unknown>;
@@ -65,6 +69,8 @@ export interface CodexRelayPorts {
   limits?(observation: LimitObservation): void;
   /** 0.4.1: строка «где я выполняюсь» — в конец ввода каждого turn/start (ступень не на машине треда). */
   whereNote?: string | null;
+  /** 0.5.0: ожидание ответа app-server на `thread/goal/set` (по умолчанию 10 с). */
+  goalTimeoutMs?: number;
   log(line: string): void;
 }
 
@@ -76,6 +82,23 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
   const files = ports.attachmentPaths ?? null;
   const toStage = (line: string) => rewriteLine(rewriteLine(line, ports.bridgeCwd, ports.stageCwd), files?.from ?? null, files?.to ?? null);
   const toBridge = (line: string) => rewriteLine(rewriteLine(line, ports.stageCwd, ports.bridgeCwd), files?.to ?? null, files?.from ?? null);
+  // 0.5.0: свои запросы `thread/goal/set` — ответ ждёт реле, мосту он не нужен.
+  const goalRequests = new Map<string, (ok: boolean) => void>();
+  const goalSet = new Map<string, string>(); // тред Codex → последняя поставленная цель
+  async function setGoal(params: Json): Promise<void> {
+    const threadId = typeof params.threadId === 'string' ? params.threadId : null;
+    const objective = threadId ? codexGoalObjective(params.input) : null;
+    if (!threadId || !objective || goalSet.get(threadId) === objective) return;
+    const id = `cascade-goal-${randomUUID()}`;
+    const answered = new Promise<boolean>(resolve => {
+      goalRequests.set(id, resolve);
+      setTimeout(() => { if (goalRequests.delete(id)) resolve(false); }, ports.goalTimeoutMs ?? 10_000).unref?.();
+    });
+    ports.toChild(toStage(JSON.stringify({ jsonrpc: '2.0', id, method: 'thread/goal/set', params: { threadId, objective } })));
+    const ok = await answered;
+    if (ok) goalSet.set(threadId, objective);
+    ports.log(`codex goal ${ok ? 'set' : 'not set'} (${objective.length} chars)`);
+  }
 
   const pump = (async () => {
     const input = createInterface({ input: ports.stdin, crlfDelay: Infinity });
@@ -105,6 +128,7 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
       }
       if (message?.method === 'turn/start' || message?.method === 'turn/steer') {
         const params = (message.params ?? {}) as Json;
+        if (message.method === 'turn/start') await setGoal(params);
         const receipt = codexInputReceipt(params);
         const where = message.method === 'turn/start' ? ports.whereNote : null;
         if (receipt || where) {
@@ -122,6 +146,13 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
   return {
     pump,
     onChildLine(line: string) {
+      if (goalRequests.size > 0 && line.includes('"cascade-goal-')) {
+        try {
+          const reply = JSON.parse(line) as Json;
+          const done = typeof reply.id === 'string' ? goalRequests.get(reply.id) : undefined;
+          if (done) { goalRequests.delete(reply.id as string); done(reply.error === undefined); return; }
+        } catch { /* не ответ на наш запрос */ }
+      }
       ports.toBridge(toBridge(line));
       const limit = ports.limits ? limitFromCodexLine(line) : null;
       if (limit) ports.limits!(limit);

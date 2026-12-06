@@ -27,46 +27,59 @@ test('каскад по умолчанию: Tru → Mac (шлюз) → UA (Pro) 
   assert.deepEqual(c.machines.map(m => [m.label, m.anchor]), [['Tru', true], ['Mac', false], ['UA', false]]);
 });
 
-test('профили из коробки: названия, политики и порядок', () => {
-  assert.deepEqual(config().profiles.map(p => [p.id, p.name, p.policy, p.modelKey, p.excludedProviders]), [
-    ['auto', 'Авто Opus · с Codex', 'prefer-then-any', 'opus-5.5', []],
-    ['auto-no-codex', 'Авто Opus · без Codex', 'prefer-then-any', 'opus-5.5', ['codex']],
-    ['auto-codex-children', 'Авто Opus · подтреды только Codex', 'prefer-then-any', 'opus-5.5', []],
-    ['fable-then-auto', 'Авто Fable · с Codex', 'prefer-then-any', 'fable-5.2', []],
-    ['fable-no-codex', 'Авто Fable · без Codex', 'prefer-then-any', 'fable-5.2', ['codex']],
-    ['fable-codex-children', 'Авто Fable · подтреды только Codex', 'prefer-then-any', 'fable-5.2', []],
-    ['only-opus-5.5', 'Только Opus 5.5', 'only', 'opus-5.5', []],
-    ['only-fable-5.2', 'Только Fable 5.2', 'only', 'fable-5.2', []],
-    ['only-codex', 'Только Codex', 'any', null, ['claude-code']],
+test('профили из коробки (0.5.0): №1–12 цепочками по порядку, старые ID скрыты и исполняются цепочкой', () => {
+  const profiles = config().profiles;
+  assert.deepEqual(profiles.filter(p => !p.hidden).map(p => [p.id, p.name, p.policy, p.chain, p.descendantsChain ?? null, p.top ?? false]), [
+    ['ch-opus.sub-neon', 'Только Opus · подтреды Neon', 'chain', ['opus'], ['neon'], true],
+    ['ch-opus.sub-neon-codex', 'Только Opus · подтреды Neon → Codex', 'chain', ['opus'], ['neon', 'codex'], true],
+    ['ch-opus-neon.sub-neon', 'Opus → Neon · подтреды Neon', 'chain', ['opus', 'neon'], ['neon'], true],
+    ['ch-opus-neon.sub-neon-codex', 'Opus → Neon · подтреды Neon → Codex', 'chain', ['opus', 'neon'], ['neon', 'codex'], true],
+    ['ch-fable.sub-neon', 'Только Fable · подтреды Neon', 'chain', ['fable'], ['neon'], true],
+    ['ch-fable.sub-neon-codex', 'Только Fable · подтреды Neon → Codex', 'chain', ['fable'], ['neon', 'codex'], true],
+    ['ch-fable-opus-neon.sub-neon', 'Fable → Opus → Neon · подтреды Neon', 'chain', ['fable', 'opus', 'neon'], ['neon'], true],
+    ['ch-fable-opus-neon.sub-neon-codex', 'Fable → Opus → Neon · подтреды Neon → Codex', 'chain', ['fable', 'opus', 'neon'], ['neon', 'codex'], true],
+    ['ch-opus-neon-codex', 'Opus → Neon → Codex', 'chain', ['opus', 'neon', 'codex'], null, false],
+    ['ch-opus-neon-codex.sub-codex', 'Opus → Neon → Codex · подтреды Codex', 'chain', ['opus', 'neon', 'codex'], ['codex'], false],
+    ['ch-neon', 'Только Neon', 'chain', ['neon'], null, false],
+    ['ch-codex', 'Только Codex', 'chain', ['codex'], null, false],
+  ]);
+  assert.deepEqual(profiles.filter(p => p.hidden).map(p => [p.id, p.policy, p.chain, p.descendantsChain ?? null]), [
+    ['auto', 'chain', ['opus', 'neon', 'codex'], null],
+    ['auto-no-codex', 'chain', ['opus', 'neon'], null],
+    ['auto-codex-children', 'chain', ['opus', 'neon', 'codex'], ['codex']],
+    ['fable-then-auto', 'chain', ['fable', 'opus', 'neon', 'codex'], null],
+    ['fable-no-codex', 'chain', ['fable', 'opus', 'neon'], null],
+    ['fable-codex-children', 'chain', ['fable', 'opus', 'neon', 'codex'], ['codex']],
+    ['only-opus-5.5', 'chain', ['opus'], null],
+    ['only-fable-5.2', 'chain', ['fable'], null],
+    ['only-codex', 'chain', ['codex'], null],
   ]);
 });
 
 test('only: «Только Opus» — Claude Opus на Tru → vclaude Opus на Mac → Claude Opus на UA', () => {
   const plan = buildPlan({ config: config(), requestedModel: 'only-opus-5.5', accounts: ACCOUNTS, thread: thread() }) as Attempt[];
   assert.deepEqual(live(plan), [[TRU_MAX, 'claude-opus-5-5'], [MAC_GW, 'opus55'], [UA_PRO, 'claude-opus-5-5']]);
-  assert.deepEqual(plan.filter(a => a.skip === 'no-model').map(a => a.stepId), [MAC_CODEX, UA_CODEX], 'у Codex нет Opus');
+  assert.ok(!plan.some(a => a.providerId === 'codex'), 'цепочка «Только Opus» не содержит Codex');
   const d = selectStep(input({ [TRU_MAX]: exhausted(NOW + 3_600_000), [MAC_GW]: exhausted(null) }, { requestedModel: 'only-opus-5.5' }));
   assert.deepEqual(pick(d), ['run', UA_PRO, 'claude-opus-5-5']);
 });
 
-test('any (0.4.0): модель важнее машины — Opus исчерпан на Tru → Opus на следующей ступени, а не Fable на Tru', () => {
+test('цепочка (0.5.0): модель важнее машины — Opus исчерпан на Tru → Opus на следующей ступени; Opus нигде нет → вниз (Codex), не Fable', () => {
   assert.deepEqual(pick(selectStep(input({}))), ['run', TRU_MAX, 'claude-opus-5-5']);
   const d = selectStep(input({ [`${TRU_MAX}|claude-opus-5-5`]: exhausted(NOW + 60_000) }));
   assert.ok(d.kind === 'run' && d.stepId !== TRU_MAX && /opus/u.test(d.modelId ?? ''), JSON.stringify(d));
-  // Opus нигде нет — следующая модель по приоритету, ступени по порядку.
   const opusOut = (id: string, m: string | null) => (/opus/u.test(m ?? '') ? exhausted(NOW + 60_000) : ok);
-  assert.deepEqual(pick(selectStep({ ...input({}), health: opusOut })), ['run', TRU_MAX, 'claude-fable-5-2']);
+  assert.deepEqual(pick(selectStep({ ...input({}), health: opusOut })), ['confirm', MAC_CODEX, null], 'Neon в каскаде нет — сразу Codex; Fable не выше старта');
   const c = config();
   c.policies.modelPriority = ['fable-5.2', 'opus-5.5'];
-  // 0.4.1: «Авто Opus» начинает с Opus при любом приоритете; приоритет решает фазу «потом лучшая».
   assert.deepEqual(pick(selectStep(input({}, { config: c }))), ['run', TRU_MAX, 'claude-opus-5-5']);
-  assert.deepEqual(pick(selectStep({ ...input({}, { config: c }), health: opusOut })), ['run', TRU_MAX, 'claude-fable-5-2'], 'приоритет моделей задаётся в настройках');
+  assert.notEqual(pick(selectStep({ ...input({}, { config: c }), health: opusOut }))[2], 'claude-fable-5-2', 'приоритет моделей не поднимает цепочку');
 });
 
 test('prefer-then-any: сначала X на всех ступенях, потом любые', () => {
   const p = { requestedModel: 'fable-then-auto' };
   const plan = buildPlan({ config: config(), accounts: ACCOUNTS, thread: thread(), ...p }) as Attempt[];
-  assert.deepEqual(plan.filter(a => a.phase === 'preferred' && !a.skip).map(a => a.stepId), [TRU_MAX, MAC_GW]);
+  assert.deepEqual(plan.filter(a => a.rowKey === 'fable-5.2' && !a.skip).map(a => a.stepId), [TRU_MAX, MAC_GW]);
   // Fable исчерпан на Tru, но есть на Mac — идём на Mac за Fable, а не на Opus на Tru.
   const mac = selectStep(input({ [`${TRU_MAX}|claude-fable-5-2`]: exhausted(NOW + 60_000) }, p));
   assert.deepEqual(pick(mac), ['run', MAC_GW, 'fable52']);
@@ -82,7 +95,7 @@ test('исключённые ступени и свой порядок проф�
   const noCodex = selectStep(input(allClaudeOut(NOW + 3_600_000), { config: c, requestedModel: 'auto-no-codex' }));
   assert.equal(noCodex.kind, 'wait');
   const plan = buildPlan({ config: c, requestedModel: 'auto-no-codex', accounts: ACCOUNTS, thread: thread() }) as Attempt[];
-  assert.deepEqual(plan.filter(a => a.skip === 'excluded').map(a => a.stepId), [MAC_CODEX, UA_CODEX]);
+  assert.ok(!plan.some(a => a.providerId === 'codex'), 'цепочка «Opus → Neon» Codex не содержит');
   const auto = c.profiles.find(p => p.id === 'auto')!;
   auto.stepOrder = [UA_PRO, TRU_MAX];
   auto.excludedSteps = [MAC_GW];
@@ -103,7 +116,7 @@ test('несопоставленные модели: ступень без ас�
   c.models = c.models.map(r => r.key === 'fable-5.2' ? { ...r, cells: { [MAC]: { modelId: null, source: 'none' } } } : r);
   const plan = buildPlan({ config: c, requestedModel: 'only-fable-5.2', accounts: ACCOUNTS, thread: thread() }) as Attempt[];
   assert.deepEqual(live(plan), [[TRU_MAX, 'claude-fable-5-2']]);
-  assert.deepEqual(plan.filter(a => a.skip === 'no-model').map(a => a.stepId), [MAC_GW, UA_PRO, MAC_CODEX, UA_CODEX], 'Mac сброшен вручную, на UA (Pro) Fable нет');
+  assert.deepEqual(plan.filter(a => a.skip === 'no-model').map(a => a.stepId), [MAC_GW, UA_PRO], 'Mac сброшен вручную, на UA (Pro) Fable нет');
   const d = selectStep(input({ [TRU_MAX]: exhausted(NOW + 3_600_000) }, { config: c, requestedModel: 'only-fable-5.2' }));
   assert.equal(d.kind, 'wait');
   // Устаревший ID `m:<ключ>` читается как «только X».

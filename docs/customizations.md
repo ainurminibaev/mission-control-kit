@@ -700,6 +700,54 @@ ACP-агенты и чувствительные состояния сетевы
 ID провайдера в BB — `acp-antigravity-acp`. Проверь каталог моделей командой
 `bb provider models acp-antigravity-acp --machine <машина>`.
 
+## Каскад подписок 0.5.0 и Thread Account Usage 0.4.0 — ступень Neon (5 декабря 2026)
+
+Ранг моделей каскада: Fable 5.2 > Opus 5.5 > Gemini 4 Neon > Codex. Профиль —
+цепочка треда и цепочка подтредов: обе непрерывны и идут только вниз, подтред не
+стартует выше треда. Конец цепочки исчерпан — ход ждёт сброса. Профили №1–12
+добавляются один раз (№1 — по умолчанию, №1–8 — «Топ»), старые ID скрыты и
+продолжают работать, «+ Профиль» предлагает только допустимые пары. Подтред на
+ступени Codex по умолчанию получает GPT-6.2 Sol с effort high; явная модель или
+effort в просьбе главнее. Задание с первой строкой `/goal …` на ступени Codex
+становится настоящей целью Codex: реле каскада ставит её само (`thread/goal/set`)
+перед ходом — раньше цель создавала модель, и не всегда.
+
+Ступень Neon (`<машина>:acp-antigravity-acp:*`) каскад заводит сам на каждой
+машине, где агент `antigravity-acp` из настроек ACP Providers (раздел выше)
+отдаёт модели Neon («любой Neon»; сейчас Tru и UA). Команда и аргументы берутся
+из customAgents как есть, env не копируется. Ступени Neon стоят перед Codex и
+перебираются по порядку. Ход идёт через штатный мост provider-acp и только у
+тредов, чей мост на машине ступени (тред на Tru — Neon на Tru, на UA — на UA).
+Модель — `gemini-4-neon`, effort треда — уровнем рассуждения агента (`max` →
+`xhigh`, по умолчанию `high`). Режим: тред в auto или full — мост Neon в `full`,
+в accept-edits — `accept-edits`.
+
+Настройка provider-acp customAgents (владелец, 05.12.2026): у `antigravity-acp` и
+`gemini-antig` аргументы `["acp", "--dangerously-skip-permissions"]`. Зачем: Neon
+работает без запросов разрешений; `--sandbox` убран — песочница agy закрывала
+localhost (bb CLI внутри Neon не работал, ECONNREFUSED), а файлы вне рабочей папки
+всё равно не защищала. Настройки общие для всех машин; значение — в приватном
+снимке. Откат: вернуть прежние аргументы командой
+`bb plugin config provider-acp set customAgents '<JSON списка агентов>'`.
+
+Лимиты Antigravity — свои на каждой машине (там может быть свой аккаунт) — даёт
+Thread Account Usage 0.4.0 на машине ступени: по решению владельца от
+05.12.2026 плагин запускает `~/.local/bin/agy usage --json` не чаще раза в
+10 минут, один запуск за раз, таймаут 30 с, окружение не меняет, stderr не
+читает. Из stdout берутся только окна групп (неделя и 5 ч для Gemini и для
+Claude/GPT). Запуск не прошёл — прежний путь через API, неделя Gemini
+«неизвестно»; последний удачный снимок показывается со своим временем. Каскад
+берёт те же проценты через RPC `antigravity` (контракт —
+`fixtures/limits-samples.json` в обоих плагинах и `limits-contract.test.ts`).
+
+Опирается на: provider-acp (поля `customAgents[].command/args`, параметры
+`thread/start` с `providerOptions.acpLaunchSpec`, дельта `provider.error` с
+`settlesTurn`) — тест `bridge/acp.test.ts` гоняет настоящий `host.js`
+(`CASCADE_TEST_ACP_HOST`) с тестовым агентом; формат `agy usage --json`
+(`command.data.groups[].buckets[]`) — тест `antigravity.test.ts`. Установка —
+шаги `docs/releases/next/thread-account-usage-0-4-0` и `cascade-0-5-neon`;
+откат — версии 0.3.6 и 0.4.25.
+
 ## Доверие к проекту Codex
 
 [Codex Project Trust](https://github.com/ainurminibaev/bb-codex-project-trust)

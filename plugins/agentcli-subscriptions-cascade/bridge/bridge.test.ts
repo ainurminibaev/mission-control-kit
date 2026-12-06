@@ -2,6 +2,7 @@
 // (initialize, model/list, маршрут по треду, providerId в лимитах, сокет ленты),
 // решение хода с синхронизацией, паспорт треда, перевод тредов в каскад.
 import assert from 'node:assert/strict';
+import { BUILTIN_CHAIN_IDS } from '../chain.ts';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -469,7 +470,7 @@ test('обёртка: model/list без каталога от сервера —
   bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'model/list', params: { providerOptions: { catalog: [{ id: 'mine', displayName: 'Мой' }], selectedOnlyModels: [{ model: 'gpt-6.2-sol' }] } } }));
   await bridge.close();
   const models = (id: number) => ((out.find(m => m.id === id)!.result as { models: { id: string; isDefault?: boolean }[] }).models);
-  assert.deepEqual(models(7).map(m => m.id), ['auto', 'auto-no-codex', 'auto-codex-children', 'fable-then-auto', 'fable-no-codex', 'fable-codex-children', 'only-opus-5.5', 'only-fable-5.2', 'only-codex']);
+  assert.deepEqual(models(7).map(m => m.id), [...BUILTIN_CHAIN_IDS], '0.5.0: №1–12, старые ID скрыты');
   assert.equal(models(7)[0]!.isDefault, true);
   assert.deepEqual(models(8), [], 'явно пустой каталог не подменяется профилями по умолчанию');
   assert.deepEqual(models(9).map(m => m.id), ['mine'], 'каталог сервера главнее');

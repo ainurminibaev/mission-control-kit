@@ -12,6 +12,8 @@
 // предка. Профиль без descendants ничего не меняет: потомки идут по своему профилю.
 import { AUTO_CODEX_CHILDREN_ID, AUTO_MODEL_ID, SUBTHREAD_CODEX_ID, type CascadeConfig, type Profile } from './contract.ts';
 import type { Decision } from './engine.ts';
+import { chainLabel, chainSubprofileId, descendantsChainOf, parseChainSubprofileId, tierOfProvider, tierOfRow, type Tier } from './chain.ts';
+import { parsePin } from './pins.ts';
 
 export const CODEX_PROVIDER_ID = 'codex';
 export const SUBTHREAD_CODEX_NAME = 'Подтред · Codex';
@@ -44,6 +46,21 @@ export function subthreadCodexProfile(config: Pick<CascadeConfig, 'steps'>): Pro
   };
 }
 
+/**
+ * 0.5.0: синтетический профиль подтредов `chain:<звенья>` — цепочка «только вниз»
+ * по ступеням каскада в общем порядке. Правило выбрал владелец профилем — подтверждение
+ * входа на ступени звеньев не спрашивается; цепочка с Codex в начале — неизвестная
+ * квота Codex повод попробовать ступень (как «Подтред · Codex»).
+ */
+export function chainSubprofile(config: Pick<CascadeConfig, 'steps'>, chain: readonly Tier[]): Profile {
+  const confirm = Object.fromEntries(config.steps.filter(s => { const t = tierOfProvider(s.providerId); return t !== null && chain.includes(t); }).map(s => [s.id, false] as const));
+  return {
+    id: chainSubprofileId(chain), name: `Подтред · ${chainLabel(chain, 'sub')}`, enabled: true, policy: 'chain', modelKey: null,
+    stepOrder: null, excludedSteps: [], excludedProviders: [], confirm, chain: [...chain],
+    ...(chain[0] === 'codex' ? { onUnknown: 'try' as const } : {}),
+  };
+}
+
 /** Правило потомков профиля: какой профиль и что делать, когда он исчерпан. */
 export interface DescendantsRule {
   /** Профиль потомков (ID из настроек, `pin:…` или `subthread-codex`). */
@@ -52,7 +69,14 @@ export interface DescendantsRule {
 }
 
 /** descendants профиля с учётом поля 0.3.4 (`subthreads: 'codex'`). */
-export function descendantsOf(profile: Pick<Profile, 'descendants' | 'subthreads'>): string | null {
+export function descendantsOf(profile: Pick<Profile, 'descendants' | 'subthreads'> & Partial<Pick<Profile, 'policy' | 'descendantsChain'>>): string | null {
+  // 0.5.0: цепочка подтредов профиля-цепочки — синтетический профиль `chain:<звенья>`.
+  // Цепочка подтредов «Codex» — прежнее правило `subthread-codex` (тот же смысл: Codex любой
+  // машины, без подтверждения, неизвестная квота — пробовать; задание из 4 частей).
+  if (profile.policy === 'chain' && profile.descendantsChain?.length) {
+    const sub = profile.descendantsChain as Tier[];
+    return sub.length === 1 && sub[0] === 'codex' ? SUBTHREAD_CODEX_ID : chainSubprofileId(sub);
+  }
   if (profile.descendants) return profile.descendants;
   return profile.subthreads === 'codex' ? SUBTHREAD_CODEX_ID : null;
 }
@@ -78,12 +102,15 @@ export function descendantsRule(config: Pick<CascadeConfig, 'profiles'>, profile
  */
 export function inheritsRule(requested: string | null, candidates: { defaultProfileId: string | null; parentProfileId: string | null; ownerProfileId: string; ruleProfileId: string }): boolean {
   if (!requested) return true;
-  return [candidates.defaultProfileId, candidates.parentProfileId, candidates.ownerProfileId, candidates.ruleProfileId].includes(requested);
+  // 0.5.0: `auto` — прежний профиль по умолчанию: старые агенты передают его без выбора.
+  return [AUTO_MODEL_ID, candidates.defaultProfileId, candidates.parentProfileId, candidates.ownerProfileId, candidates.ruleProfileId].includes(requested);
 }
 
 /** Совместимость 0.3.4: подтреды родителя на правиле Codex. */
 export function parentSendsChildrenToCodex(config: Pick<CascadeConfig, 'profiles'>, parentProfileId: string | null | undefined): boolean {
-  return isSubthreadCodexId(descendantsRule(config, parentProfileId)?.profileId);
+  const target = descendantsRule(config, parentProfileId)?.profileId;
+  // 0.5.0: цепочка подтредов, которая начинается с Codex (`chain:codex`), — тоже правило Codex.
+  return isSubthreadCodexId(target) || (target ? parseChainSubprofileId(target)?.[0] === 'codex' : false);
 }
 
 /**
@@ -115,4 +142,33 @@ export const SUBTHREAD_FALLBACK_PROFILE_ID = AUTO_MODEL_ID;
 
 function utcTime(at: number): string {
   return `${new Date(at).toISOString().slice(11, 16)} UTC`;
+}
+
+/**
+ * 0.5.0: с какого звена ранга начинают потомки треда на профиле `profileId` (потолок
+ * подтреда). Профиль-цепочка — начало цепочки подтредов (нет — цепочки треда); правило
+ * Codex — Codex; синтетический `chain:` — его начало; закреплённая ступень — её модель.
+ * Профиль без цепочки (свой, до 0.5.0) — без потолка (null).
+ */
+export function descendantsStart(config: Pick<CascadeConfig, 'profiles' | 'models' | 'steps' | 'machines'>, profileId: string | null | undefined, depth = 0): Tier | null {
+  if (!profileId || depth > 3) return null;
+  if (isSubthreadCodexId(profileId)) return 'codex';
+  const sub = parseChainSubprofileId(profileId);
+  if (sub) return sub[0]!;
+  const p = config.profiles.find(x => x.id === profileId);
+  if (p) {
+    if (p.policy === 'chain') {
+      const target = descendantsOf(p);
+      if (target && target !== p.id) return descendantsStart(config, target, depth + 1);
+      return (descendantsChainOf(p)?.[0] ?? null) as Tier | null;
+    }
+    const target = descendantsOf(p);
+    return target && target !== p.id ? descendantsStart(config, target, depth + 1) : null;
+  }
+  const pin = parsePin(config as never, profileId);
+  if (pin) {
+    const row = pin.modelKey ? config.models.find(r => r.key === pin.modelKey) : null;
+    return (row ? tierOfRow(row) : null) ?? tierOfProvider(pin.step.providerId);
+  }
+  return null;
 }

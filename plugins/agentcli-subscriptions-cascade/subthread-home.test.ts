@@ -34,7 +34,7 @@ test('отказ «нет ступеней» называет причину п�
   const text = explainNoSteps({ config: cfg, requestedModel: 'auto-no-codex', accounts: ACCOUNTS, thread: sub });
   assert.match(text, /Tru · Claude \(Max 20\) — S11: подтред только на машине родителя Mac/u);
   assert.match(text, /Mac · Claude \(vclaude\) — ступень выключена/u);
-  assert.match(text, /Mac · Codex — исключена профилем/u);
+  assert.match(text, /Mac · Codex — не в цепочке профиля/u, '0.5.0: «Opus → Neon» без Codex — Codex не в цепочке');
   const fable = explainNoSteps({ config: { ...c, steps: c.steps.filter(s => s.hostId === 'host_ua') }, requestedModel: 'only-fable-5.2', accounts: ACCOUNTS, thread: thread() });
   assert.match(fable, /UA · Claude \(Pro\) — нет модели Fable 5\.2 на этой машине/u);
   assert.ok(MAC_CODEX);

@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { effortFromText, lastReasoningLevel, resolveRequest } from './resolve.ts';
 import type { CascadeConfig } from './contract.ts';
-import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, config, ok, thread } from './fixtures.ts';
+import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, config, exhausted, ok, thread } from './fixtures.ts';
+import { selectStep } from './engine.ts';
 import { pinId } from './pins.ts';
 import { bypassLine, createRouteService, type RouteDeps, type StoredThreadState } from './bridge/route-service.ts';
 
@@ -17,16 +18,18 @@ function withCodexRows(): CascadeConfig {
 
 const HOSTS = [{ hostId: TRU, name: 'Tru' }, { hostId: MAC, name: 'MacBook' }, { hostId: 'host_ua', name: 'UA' }];
 
-test('«передай Codex» — профиль «Codex · любая машина», модель Codex по приоритету, effort родителя, аргументы запуска', () => {
+test('«передай Codex» — профиль «Codex · любая машина», GPT-6.2 Sol и effort high по умолчанию (0.5.0), аргументы запуска', () => {
   for (const text of ['Codex', 'передай кодексу', 'отдай это Codex']) {
     const r = resolveRequest({ config: withCodexRows(), accounts: ACCOUNTS, hosts: HOSTS, text, parentEffort: 'medium' });
     assert.ok('match' in r, `${text}: ${JSON.stringify(r)}`);
     if (!('match' in r)) continue;
     assert.equal(r.match.profileId, 'subthread-codex');
     assert.equal(r.match.model, 'gpt-6.2-sol');
-    assert.equal(r.match.effort, 'medium');
-    assert.deepEqual(r.match.spawn, ['--provider', 'subscriptions-cascade', '--model', 'subthread-codex', '--reasoning-level', 'medium']);
+    assert.equal(r.match.effort, 'high', 'effort родителя на Codex не переносится');
+    assert.deepEqual(r.match.spawn, ['--provider', 'subscriptions-cascade', '--model', 'subthread-codex', '--reasoning-level', 'high']);
   }
+  const low = resolveRequest({ config: withCodexRows(), accounts: ACCOUNTS, hosts: HOSTS, text: 'Codex low', parentEffort: 'medium' });
+  assert.ok('match' in low && low.match.effort === 'low', 'явный effort в просьбе главнее');
 });
 
 test('effort: явный в просьбе главнее родительского; без родителя и без явного — не передаётся', () => {
@@ -55,11 +58,32 @@ test('закреплённая ступень запускает подтред 
   }
 });
 
-test('запасной путь тоже отдаёт аргументы штатного запуска с effort', () => {
+test('запасной путь тоже отдаёт аргументы штатного запуска с effort (Codex — high по умолчанию, 0.5.0)', () => {
   const r = resolveRequest({ config: config(), accounts: ACCOUNTS, hosts: HOSTS, text: 'Codex на Tru', parentEffort: 'low' });
   assert.ok('fallback' in r, JSON.stringify(r));
   if (!('fallback' in r)) return;
-  assert.deepEqual(r.fallback.spawn, ['--provider', 'codex', '--machine', TRU, '--reasoning-level', 'low']);
+  assert.deepEqual(r.fallback.spawn, ['--provider', 'codex', '--machine', TRU, '--reasoning-level', 'high']);
+  const asked = resolveRequest({ config: config(), accounts: ACCOUNTS, hosts: HOSTS, text: 'Codex на Tru, подумай поменьше', parentEffort: 'xhigh' });
+  assert.ok('fallback' in asked && asked.fallback.effort === 'low', JSON.stringify(asked));
+  const claude = resolveRequest({ config: config(), accounts: ACCOUNTS, hosts: [...HOSTS, { hostId: 'host_x', name: 'Xeon' }], text: 'Claude на Xeon', parentEffort: 'low' });
+  if ('fallback' in claude) assert.equal(claude.fallback.effort, 'low', 'не Codex — effort родителя, как раньше');
+});
+
+test('0.5.0: подтред на ступени Codex — GPT-6.2 Sol по умолчанию даже при другом общем приоритете; явная модель главнее', () => {
+  const c = withCodexRows();
+  // Общий приоритет: Astra выше Sol (как у владельца) — подтреду всё равно Sol.
+  c.models = [...c.models.filter(r => r.providerId !== 'codex'), { key: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra', providerId: 'codex', enabled: true, cells: {} }, ...c.models.filter(r => r.providerId === 'codex')];
+  c.policies = { ...c.policies, modelPriority: ['gpt-6.2-astra', ...c.policies.modelPriority.filter(k => k !== 'gpt-6.2-astra')] };
+  const both = ACCOUNTS.map(a => a.providerId === 'codex' ? { ...a, models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra' }, { id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }] } : a);
+  const pick = (requestedModel: string, isSubthread = true) => {
+    const d = selectStep({ config: c, requestedModel, accounts: both, now: NOW, thread: thread({ isSubthread }), health: (id: string) => id === MAC_CODEX || id.includes(':codex:') ? ok : exhausted(NOW + 3_600_000) });
+    return d.kind === 'run' || d.kind === 'confirm' ? d.modelId : d.kind;
+  };
+  assert.equal(pick('subthread-codex'), 'gpt-6.2-sol', '«Подтред · Codex» — Sol');
+  assert.equal(pick('chain:neon-codex'), 'gpt-6.2-sol', '«подтреды Neon → Codex», Neon исчерпан — Sol');
+  assert.equal(pick(pinId(MAC_CODEX, 'gpt-6.2-astra')), 'gpt-6.2-astra', 'явная модель (закреплённая) главнее');
+  const r = resolveRequest({ config: c, accounts: both, hosts: HOSTS, text: 'Codex', parentEffort: 'low' });
+  assert.ok('match' in r && r.match.model === 'gpt-6.2-sol' && r.match.effort === 'high', JSON.stringify(r));
 });
 
 test('effort родителя — из последнего запроса хода треда (execution.reasoningLevel)', () => {

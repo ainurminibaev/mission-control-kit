@@ -46,7 +46,7 @@ test('меню: сначала профили «Авто…», потом зак
   const c = withCodex();
   const models = providerModels(c, ACCOUNTS_CODEX);
   const firstPin = models.findIndex(m => m.id.startsWith('pin:'));
-  assert.equal(firstPin, c.profiles.length, 'профили — первыми');
+  assert.equal(firstPin, c.profiles.filter(p => !p.hidden).length, 'профили — первыми (скрытые старые ID — нет)');
   assert.equal(models.filter(m => m.isDefault).length, 1);
   assert.equal(models[0]!.isDefault, true);
   const pins = models.slice(firstPin).map(m => m.displayName);
@@ -202,7 +202,7 @@ test('resolve: «Codex 6.2 на Tru», «на аккаунте vclaude», «Opus
   assert.deepEqual(r('Codex на маке'), { match: { profileId: pinId(MAC_CODEX, null), label: 'Mac · Codex' } });
   const opus = r('Opus');
   assert.ok('candidates' in opus && opus.candidates?.length === 3, 'Opus есть на трёх машинах');
-  assert.deepEqual(r('Авто Opus · без Codex'), { match: { profileId: 'auto-no-codex', label: 'Авто Opus · без Codex' } });
+  assert.deepEqual(r('Opus → Neon · подтреды Neon'), { match: { profileId: 'ch-opus-neon.sub-neon', label: 'Opus → Neon · подтреды Neon' } });
 });
 
 test('resolve: такой ступени нет — запасной путь со штатным провайдером и причиной', () => {

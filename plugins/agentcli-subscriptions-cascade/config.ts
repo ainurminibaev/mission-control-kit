@@ -1,11 +1,12 @@
 import { SYNC_NOTE } from './sync/note-name.ts';
 // Умолчания и нормализация конфигурации. Чистые функции, без SDK.
 import type { Stage } from './adapter.ts';
-import { builtinProfile, defaultProfiles, migrateBuiltinProfile, ONLY_CODEX_ID } from './profiles.ts';
-import { AUTO_CODEX_CHILDREN_ID, SUBTHREAD_CODEX_ID, configSchema, stepSchema, type CascadeConfig, type Machine, type ModelRow, type Platform, type Step } from './contract.ts';
+import { defaultProfiles, migrateBuiltinProfile } from './profiles.ts';
+import { BUILTIN_CHAIN_IDS, builtinChainProfiles, NEON_PROVIDER_ID } from './chain.ts';
+import { SUBTHREAD_CODEX_ID, configSchema, stepSchema, type CascadeConfig, type Machine, type ModelRow, type Platform, type Step } from './contract.ts';
 
-/** Встроенные профили, которые добавляются в уже существующие настройки (один раз). */
-const OFFERED_BUILTINS = [AUTO_CODEX_CHILDREN_ID, 'fable-no-codex', 'fable-codex-children', ONLY_CODEX_ID] as const;
+/** 0.5.0: метка в `offeredProfiles` — профили №1–12 уже предложены этой установке. */
+export const CHAINS_OFFER = 'chains-0.5';
 
 export const DEFAULT_SHARED_PATH = '/opt/bbfs';
 export const DEFAULT_WINDOWS_SHARED_PATH = 'C:\\bbfs';
@@ -111,18 +112,26 @@ export function normalizeConfig(input: unknown): CascadeConfig {
     const { subthreads: _legacy, ...rest } = p;
     return { ...rest, descendants: p.descendants ?? SUBTHREAD_CODEX_ID, onDescendantsExhausted: p.onDescendantsExhausted ?? 'wait' };
   });
-  // Встроенные профили новых версий (0.3.4: «Авто · подтреды на Codex») — один раз
-  // в существующие настройки; удалённый владельцем профиль не возвращается.
+  // 0.5.0: профили №1–12 — один раз в существующие настройки, в начало списка и по порядку
+  // (№1 — по умолчанию). Старые ID скрыты миграцией и работают. Удалённый владельцем
+  // профиль не возвращается; пустой список владельца остаётся пустым.
   const offered = new Set(config.offeredProfiles);
-  for (const id of OFFERED_BUILTINS) {
-    if (offered.has(id)) continue;
-    const made = builtinProfile(id, { models });
-    // Модели профиля ещё нет в таблице — предложим, когда появится.
-    if (!made) continue;
-    offered.add(id);
-    // Пустой список владельца остаётся пустым; новые — в конец, порядок владельца не трогаем.
-    if (hasProfiles && profiles.length > 0 && !profiles.some(p => p.id === id)) profiles = [...profiles, made];
+  if (!offered.has(CHAINS_OFFER)) {
+    offered.add(CHAINS_OFFER);
+    if (hasProfiles && profiles.length > 0) {
+      const fresh = builtinChainProfiles().filter(p => !profiles.some(x => x.id === p.id));
+      profiles = [...fresh, ...profiles];
+    }
+    for (const id of BUILTIN_CHAIN_IDS) offered.add(id);
   }
+  // 0.5.0: свой порядок ступеней у профиля (владелец его собрал) — новая ступень Neon туда
+  // сама не попадает: исключена, пока владелец не поставит её в порядок.
+  const neonSteps = steps.filter(s => s.providerId === NEON_PROVIDER_ID).map(s => s.id);
+  profiles = profiles.map(p => {
+    if (!p.stepOrder) return p;
+    const missing = neonSteps.filter(id => !p.stepOrder!.includes(id) && !p.excludedSteps.includes(id));
+    return missing.length ? { ...p, excludedSteps: [...p.excludedSteps, ...missing] } : p;
+  });
   return { ...config, machines: anchored, steps, models, profiles, offeredProfiles: [...offered] };
 }
 

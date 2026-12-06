@@ -4,6 +4,7 @@
 // (route-service, engine, config), чтобы его можно было прогнать на старом коде.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { BUILTIN_CHAIN_IDS } from './chain.ts';
 import type { CascadeConfig, Profile } from './contract.ts';
 import { normalizeConfig } from './config.ts';
 import { selectStep, type HealthLookup } from './engine.ts';
@@ -130,33 +131,17 @@ test('исправленное задание тем же подтредом (bb
   assert.deepEqual(second.eventsRead, [CHILD, CHILD], 'второй ход задание не проверяет');
 });
 
-test('Codex исчерпан — подтред на Claude («Авто»), строка в ленте подтреда и в следующем ходе родителя', async () => {
+test('0.5.0: Codex исчерпан при режиме fallback — подтред не поднимается на Claude (не выше родителя), ждёт сброса', async () => {
   const h = harness({ parentProfile: PROFILE, config: cfg(fallbackMode), health: { [MAC_CODEX]: exhausted(NOW + 3_600_000), [UA_CODEX]: exhausted(NOW + 7_200_000) } });
   const r = await turn(h, CHILD, PROFILE);
-  assert.equal(r.action, 'run', JSON.stringify(r));
-  if (r.action !== 'run') return;
-  assert.equal(r.providerId, 'claude-code');
-  assert.equal(r.stepId, TRU_MAX, '«Авто» с правилом S11: машина родителя');
-  assert.equal(r.env.BB_CASCADE_PROFILE, 'auto');
-  const line = r.notes.find(n => n.kind === 'notice' && /^Codex недоступен: .+ — подтред на Claude$/u.test(n.message));
-  assert.ok(line, JSON.stringify(r.notes));
-  assert.match((line as { message: string }).message, /лимит Codex исчерпан до 13:00 UTC/u);
-  // Второй ход подтреда — строки уже нет (только при переходе).
-  const again = await turn(h, CHILD, PROFILE);
-  assert.ok(again.action === 'run' && !again.notes.some(n => n.kind === 'notice' && /Codex недоступен/u.test(n.message)));
-  // Родитель: строка приходит в его следующем ходе, один раз.
-  const parent = await turn(h, PARENT, PROFILE);
-  assert.ok(parent.action === 'run' && parent.notes.some(n => n.kind === 'notice' && /^Подтред «Починка сборки»: Codex недоступен: .+ — подтред на Claude$/u.test(n.message)), JSON.stringify(parent));
-  const parent2 = await turn(h, PARENT, PROFILE);
-  assert.ok(parent2.action === 'run' && !parent2.notes.some(n => n.kind === 'notice' && /Подтред/u.test(n.message)));
+  assert.ok(!(r.action === 'run' && r.providerId === 'claude-code'), JSON.stringify(r));
+  assert.ok(r.action === 'refuse' && /исчерпан|жду сброса/iu.test(r.message), JSON.stringify(r));
 });
 
-test('ступени Codex выключены — причина «выключены», подтред на Claude', async () => {
+test('0.5.0: ступени Codex выключены при режиме fallback — подтред не идёт на Claude, отказ с причиной', async () => {
   const off = cfg(c => fallbackMode({ ...c, steps: c.steps.map(s => (s.providerId === 'codex' ? { ...s, enabled: false } : s)) }));
   const r = await turn(harness({ parentProfile: PROFILE, config: off }), CHILD, PROFILE);
-  assert.ok(r.action === 'run' && r.providerId === 'claude-code', JSON.stringify(r));
-  assert.ok(r.action === 'run' && r.notes.some(n => n.kind === 'notice' && /Codex недоступен: ступени Codex выключены/u.test(n.message)));
-  // Неизвестная квота Codex с 0.3.5 — не откат: см. codex-fallback.test.ts.
+  assert.ok(!(r.action === 'run' && r.providerId === 'claude-code'), JSON.stringify(r));
   assert.ok(unknown);
 });
 
@@ -236,14 +221,14 @@ test('0.3.5: правило идёт вглубь — внук Codex-подтр�
 
 // ---- Настройки ----
 
-test('встроенный профиль добавляется в существующие настройки один раз; удалённый не возвращается; пустой список — пустой', () => {
+test('0.5.0: №1–12 добавляются в существующие настройки один раз; старые встроенные заново не добавляются; удалённый не возвращается; пустой список — пустой', () => {
   const old = { machines: [], steps: [], models: [], profiles: [{ id: 'auto', name: 'Авто' }] };
   const first = normalizeConfig(old);
-  assert.deepEqual(first.profiles.map(p => p.id), ['auto', PROFILE, 'only-codex']);
-  const removed = normalizeConfig({ ...first, profiles: first.profiles.filter(p => p.id !== PROFILE) });
-  assert.deepEqual(removed.profiles.map(p => p.id), ['auto', 'only-codex']);
+  assert.deepEqual(first.profiles.map(p => p.id), [...BUILTIN_CHAIN_IDS, 'auto']);
+  const removed = normalizeConfig({ ...first, profiles: first.profiles.filter(p => p.id !== 'ch-codex') });
+  assert.ok(!removed.profiles.some(p => p.id === 'ch-codex'));
   assert.deepEqual(normalizeConfig({ machines: [], steps: [], models: [], profiles: [] }).profiles, []);
-  assert.equal(normalizeConfig(normalizeConfig(old)).profiles.filter(p => p.id === PROFILE).length, 1);
+  assert.equal(normalizeConfig(normalizeConfig(old)).profiles.filter(p => p.id === 'ch-opus.sub-neon').length, 1);
 });
 
 test('подтред Codex идёт на UA, если Mac Codex исчерпан (любая машина, порядок из настроек)', async () => {

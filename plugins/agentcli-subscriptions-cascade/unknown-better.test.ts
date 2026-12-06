@@ -37,15 +37,15 @@ test('та же модель: известная квота по-прежнем�
   assert.ok(d.kind === 'run' && d.stepId === MAC_GW && d.modelId === 'opus55', JSON.stringify(d));
 });
 
-test('причина понижения модели: «Opus недоступен: Tru исчерпан, Mac 402 тариф, UA … → Sonnet»', () => {
+test('причина понижения модели (0.5.0): «Opus недоступен: Tru исчерпан, Mac 402 тариф, UA … → Codex»; Sonnet вне цепочки', () => {
   const offline: StepHealth = { available: false, exhausted: false, unknown: false, resetsAt: null, reason: 'машина не на связи' };
   const h: HealthLookup = (id, m) => (id === UA_PRO ? offline : live(id, m));
   const input = { config: cfg(), requestedModel: 'auto', accounts: ACC, thread: thread(), health: h, now: NOW };
   const d = selectStep(input);
-  assert.ok(d.kind === 'run' && d.modelId === 'sonnet55', JSON.stringify(d));
+  assert.ok((d.kind === 'run' || d.kind === 'confirm') && d.providerId === 'codex', JSON.stringify(d));
   const label = (stepId: string) => ({ [TRU_MAX]: 'Tru', [MAC_GW]: 'iTAB', [UA_PRO]: 'UA' } as Record<string, string>)[stepId] ?? stepId;
   const name = (rowKey: string | null) => (rowKey ?? 'CLI').split('-')[0]!.replace(/^./u, c => c.toUpperCase());
-  assert.equal(downgradeReason(input, d as never, label, name), 'Opus недоступен: Tru исчерпан, iTAB 402 тариф, UA недоступна → Sonnet');
+  assert.equal(downgradeReason(input, d as never, label, name), 'Opus недоступен: Tru исчерпан, iTAB 402 тариф, UA недоступна → CLI');
   assert.equal(downgradeReason({ ...input, health: () => ok }, { stepId: TRU_MAX, hostId: TRU, providerId: 'claude-code', modelId: 'claude-opus-5-5' }, label, name), null);
 });
 

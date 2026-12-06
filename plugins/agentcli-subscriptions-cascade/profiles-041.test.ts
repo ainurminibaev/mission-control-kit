@@ -6,25 +6,28 @@ import type { StepHealth } from './limits.ts';
 import { ACCOUNTS, MAC, MAC_CODEX, MAC_GW, NOW, TRU, TRU_MAX, UA_CODEX, config, exhausted, ok, thread } from './fixtures.ts';
 import { normalizeConfig } from './config.ts';
 import { providerModels } from './profiles.ts';
+import { BUILTIN_CHAIN_IDS } from './chain.ts';
 import { selectStep } from './engine.ts';
 import { appendToUserLine, createRouteService, machinesEnv, whereLine, type RouteDeps, type StoredThreadState } from './bridge/route-service.ts';
 import { startCodexRelay } from './launcher/codex-relay.ts';
 
-test('существующие настройки: прежние имена → новые, «Opus → Авто» скрыт и помечен, новые встроенные — в конец один раз', () => {
+test('0.5.0: существующие настройки — №1–12 в начало один раз; старые ID скрыты и исполняются цепочкой; свои имена сохраняются', () => {
   const old = normalizeConfig({ machines: [], steps: [], offeredProfiles: ['auto-codex-children'], models: [
     { key: 'opus-5.5', displayName: 'Opus 5.5', providerId: 'claude-code' }, { key: 'fable-5.2', displayName: 'Fable 5.2', providerId: 'claude-code' }], profiles: [
     { id: 'my-first', name: 'Мой первый' }, { id: 'auto', name: 'Лучшая модель · любая машина' }, { id: 'opus-then-auto', name: 'Opus, потом лучшая', policy: 'prefer-then-any', modelKey: 'opus-5.5' },
     { id: 'fable-then-auto', name: 'Мой Fable', policy: 'prefer-then-any', modelKey: 'fable-5.2' }] });
-  assert.deepEqual(old.profiles.map(p => [p.id, p.name]), [
-    ['my-first', 'Мой первый'], ['auto', 'Авто Opus · с Codex'], ['opus-then-auto', 'Opus, потом лучшая (прежний)'], ['fable-then-auto', 'Мой Fable'],
-    ['fable-no-codex', 'Авто Fable · без Codex'], ['fable-codex-children', 'Авто Fable · подтреды только Codex'], ['only-codex', 'Только Codex'],
+  assert.deepEqual(old.profiles.slice(0, 12).map(p => p.id), BUILTIN_CHAIN_IDS, '№1–12 первыми, по порядку');
+  assert.deepEqual(old.profiles.slice(12).map(p => [p.id, p.name, p.policy, p.chain, p.hidden ?? false]), [
+    ['my-first', 'Мой первый', 'chain', ['opus', 'neon', 'codex'], false],
+    ['auto', 'Opus → Neon → Codex (прежний)', 'chain', ['opus', 'neon', 'codex'], true],
+    ['opus-then-auto', 'Opus → Neon → Codex (прежний)', 'chain', ['opus', 'neon', 'codex'], true],
+    ['fable-then-auto', 'Мой Fable', 'chain', ['fable', 'opus', 'neon', 'codex'], true],
   ]);
-  const auto = old.profiles.find(p => p.id === 'auto')!;
-  assert.deepEqual([auto.policy, auto.modelKey], ['prefer-then-any', 'opus-5.5']);
-  assert.equal(old.profiles.find(p => p.id === 'opus-then-auto')!.hidden, true);
-  // Повторная нормализация ничего не добавляет и не возвращает удалённое.
-  const again = normalizeConfig({ ...old, profiles: old.profiles.filter(p => p.id !== 'only-codex') });
-  assert.ok(!again.profiles.some(p => p.id === 'only-codex'));
+  assert.equal(providerModels(old, [])[0]?.id ?? 'ch-opus.sub-neon', 'ch-opus.sub-neon');
+  // Повторная нормализация ничего не меняет и не возвращает удалённое владельцем.
+  assert.deepEqual(normalizeConfig(old).profiles, old.profiles);
+  const again = normalizeConfig({ ...old, profiles: old.profiles.filter(p => p.id !== 'ch-codex') });
+  assert.ok(!again.profiles.some(p => p.id === 'ch-codex'));
 });
 
 test('скрытый «прежний» профиль не в списке моделей, но тред на нём ходит', () => {
