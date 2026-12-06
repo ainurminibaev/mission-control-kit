@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.67.0",
+  "title": "Каскад 0.6.1: названия профилей, перевод тредов, без «Model not found»; личность треда в Codex",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "cascade-0-6-0",
+      "title": "Каскад подписок 0.6.0 — названия «[тред] — (подтреды)», старые ID профилей — синонимы новых, защита от «Model not found»",
+      "component": "agentcli-subscriptions-cascade",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "applicable",
+        "agentcli-subscriptions-cascade",
+        "0.6.1"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "apply",
+        "agentcli-subscriptions-cascade",
+        "0.6.1"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/plugin_git_update.py",
+        "check",
+        "agentcli-subscriptions-cascade",
+        "0.6.1"
+      ],
+      "rerun": "Актуальная работающая версия проходит проверку без установки. Переименование профилей выполняется один раз (метка names-0.6 в настройках каскада).",
+      "rollback": "Установите предыдущий тег agentcli-subscriptions-cascade/v0.5.3. Старые ID профилей 0.5.3 принимает как раньше; имена профилей останутся в виде 0.6 — их можно поменять в настройках каскада.",
+      "requiresPlugins": []
+    },
+    {
+      "id": "cascade-0-6-thread-models",
+      "title": "Каскад подписок 0.6.0: модель тредов и автоматизаций каскада со старых ID профилей — на новые",
+      "component": "agentcli-subscriptions-cascade",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/updates.py",
+        "require-plugin",
+        "agentcli-subscriptions-cascade",
+        "--min",
+        "0.6.0"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/migrations/cascade_060_thread_models.py",
+        "--apply"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/migrations/cascade_060_thread_models.py",
+        "--check"
+      ],
+      "rerun": "Безопасно: переведённые треды проверка не находит; треды с идущим ходом пропускаются — повторите шаг после конца хода.",
+      "rollback": "python3 scripts/migrations/cascade_060_thread_models.py --restore возвращает прежние ID по журналу .local/updates/cascade-060-thread-models.json; каскад 0.6 их по-прежнему принимает.",
+      "after": [
+        "cascade-0-6-0"
+      ],
+      "requiresPlugins": [
+        {
+          "id": "agentcli-subscriptions-cascade",
+          "min": "0.6.1"
+        }
+      ]
+    }
+  ]
+}
