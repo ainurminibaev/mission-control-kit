@@ -207,7 +207,8 @@ test("the button hands the task to the new-thread screen and spawns nothing", as
 
 test("the thread named by the journal is archived once, only after a complete update", async () => {
   const s = setup({ installed: "v1.0.0" }); await plugin(s.bb);
-  const idle = (id: string) => s.harness.behavior.emitThreadEvent("thread.idle", { thread: { id } } as never);
+  const made = Date.parse("2026-11-15T23:30:00Z");
+  const idle = (id: string) => s.harness.behavior.emitThreadEvent("thread.idle", { thread: { id, createdAt: made } } as never);
   const finished = (complete: boolean) => ({ lastRun: { owner: "thr_user", release: "v1.1.0", complete, at: "2026-11-16T00:00:00Z" } });
   s.state.local = { run: { release: "v1.1.0", owner: "thr_user", startedAt: "x" } };
   await s.rpc("check"); await idle("thr_user"); // run still open
@@ -223,6 +224,16 @@ test("the thread named by the journal is archived once, only after a complete up
   assert.equal(s.state.archivedIds.length, 1);
   const status: UpdateStatus = await s.rpc("status");
   assert.equal(status.installed, "v1.1.0"); assert.deepEqual(status.pending, []);
+  await s.harness.lifecycle.dispose();
+});
+
+test("a long-lived working thread that finished someone else's update is not archived", async () => {
+  const s = setup({ installed: "v1.0.0" }); await plugin(s.bb);
+  s.state.installed = "v1.1.0";
+  s.state.local = { lastRun: { owner: "thr_work", release: "v1.1.0", complete: true, at: "2026-11-16T00:00:00Z" } };
+  await s.rpc("check");
+  await s.harness.behavior.emitThreadEvent("thread.idle", { thread: { id: "thr_work", createdAt: Date.parse("2026-11-14T10:00:00Z") } } as never);
+  assert.deepEqual(s.state.archivedIds, []);
   await s.harness.lifecycle.dispose();
 });
 

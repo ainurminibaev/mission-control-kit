@@ -87,6 +87,8 @@ export const rpcContract = defineRpcContract({
 const EMPTY: UpdateStatus = { checkedAt: 0, okAt: 0, error: null, repository: "", installed: null, installedAt: null, installedAuto: false, remaining: 0, dependencyIssues: [],
   runOwner: null, runRelease: null, pending: [], commit: null, threadId: null, threadAt: 0, lastRunOwner: null, job: null, untested: [] };
 const STALE_MS = 6 * 3_600_000;
+/** How long before an update finishes its thread may have been created and still count as the update thread. */
+const RUN_THREAD_WINDOW_MS = 6 * 60 * 60 * 1000;
 /** Journal owner of runs started with the button; the same owner resumes them. */
 export const BUTTON_OWNER = "plugin-config-updates";
 const SHA = /^[0-9a-f]{40}$/;
@@ -485,6 +487,11 @@ export default async function configUpdates(bb: BbPluginApi) {
    * journal, not this plugin, knows the thread: it may have been started from
    * the new-thread screen.
    */
+  /** The thread was created within the update window that ended at `finishedAt`. */
+  const madeForRun = (createdAt: unknown, finishedAt: string) => {
+    const end = Date.parse(finishedAt);
+    return typeof createdAt === "number" && Number.isFinite(end) && createdAt >= end - RUN_THREAD_WINDOW_MS;
+  };
   bb.events.on("thread.idle", async ({ thread }) => {
     if (thread.id !== status.lastRunOwner && thread.id !== status.runOwner && thread.id !== status.threadId) return;
     try {
@@ -492,6 +499,11 @@ export default async function configUpdates(bb: BbPluginApi) {
       const journal = await io.local(root || resolveRoot());
       const last = journal.lastRun;
       if (journal.run || journal.partial || !last?.complete || last.owner !== thread.id) return;
+      // Only a thread made for this update is archived: the one this plugin
+      // started, or one created shortly before the run finished (the
+      // new-thread screen). A long-lived working thread that merely finished
+      // someone else's run stays where it is.
+      if (thread.id !== status.threadId && !madeForRun(thread.createdAt, last.at)) return;
       const mark = `${last.owner}:${last.at}`;
       if ((await bb.storage.kv.get<string>("archived-run")) === mark) return;
       await bb.storage.kv.set("archived-run", mark);
