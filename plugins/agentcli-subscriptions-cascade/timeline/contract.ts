@@ -172,6 +172,12 @@ export const routeStateSchema = z.object({
   profileId: text(120).optional(),
   /** Последняя синхронизация после хода: тихо, только для подсказки метки. */
   lastSync: z.object({ from: text(80), to: text(80), ms: z.number().nonnegative(), verify: z.enum(['ok', 'mismatch', 'skipped']), at }).optional(),
+  /**
+   * 0.6.9: последнее предупреждение (сбой, «Файлы на … не обновлены», «Отложено файлов…») — в метке
+   * ступени сразу, даже вне хода: строка ленты вне хода ждёт следующего хода. Снимается, когда
+   * начался ход на ступени (строка уже в ленте).
+   */
+  problem: z.object({ message: text(300), at }).optional(),
   at,
 });
 export type RouteState = z.infer<typeof routeStateSchema>;

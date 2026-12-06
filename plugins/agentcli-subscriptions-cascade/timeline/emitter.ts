@@ -33,7 +33,7 @@ import { ownerSwitchNotice, routePresentation, stageShort, type RoutePresentatio
 type ItemKey = { providerItemId: string };
 type ExtensionItem = { type: 'extension'; kind: typeof ROUTE_KIND; payload: RoutePayload };
 export type RouteDelta =
-  | { kind: 'item.open'; key: ItemKey; item: ExtensionItem; presentation: RoutePresentation; providerTurnId?: string; attach?: 'currentOrLast' }
+  | { kind: 'item.open'; key: ItemKey; item: ExtensionItem; presentation: RoutePresentation; providerTurnId?: string }
   | { kind: 'item.progress'; key: ItemKey; message: string; providerTurnId?: string }
   | { kind: 'item.close'; key: ItemKey; item: ExtensionItem; presentation: RoutePresentation; status: 'completed'; providerTurnId?: string }
   | { kind: 'extension.state'; extensionKind: typeof ROUTE_KIND; payload: RouteState };
@@ -123,6 +123,13 @@ export interface RouteTimeline {
   requestDecision(input: Omit<DecisionRequestInput, 'proposalId' | 'revision'> & { proposalId?: string; revision?: number }, options?: { signal?: AbortSignal }): Promise<DecisionResult>;
   /** Снять ожидающую карточку (кандидат сменился, ход отменён). */
   supersedeConfirmation(): void;
+  /**
+   * 0.6.9: закрыть все открытые строки (перед концом хода). Демон BB закрывает строку только
+   * в идущем ходе — после конца хода закрытие теряется и строка навсегда остаётся с таймером.
+   */
+  closeOpen(reason: string): number;
+  /** 0.6.9: последнее предупреждение в метке ступени (state.problem); null — снять. */
+  setProblem(message: string | null): void;
 }
 
 const NONE: RowHandle = { id: null };
@@ -137,6 +144,8 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
   let revision = 0;
   let state: RouteState = { phase: 'idle', stage: null, at: now() };
   let openSwitch: ReturnType<typeof open> = null;
+  /** 0.6.9: открытые строки — closeOpen закрывает их до конца хода. */
+  const openRows = new Set<NonNullable<ReturnType<typeof open>>>();
   /** 0.4.24: последний переход, о котором сказано владельцу: повтор того же перехода второй строки не даёт. */
   let lastNotice: string | null = null;
 
@@ -166,11 +175,11 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
     let closed = false;
     // 0.4.15: обновления и закрытие строки — с тем же ходом, что открытие (одна область BB).
     const opened = turn();
-    // 0.6.6: ход без своего ID (ACP открывает ход `{kind:'turn.open'}` без providerTurnId) —
-    // строка привязывается к текущему или последнему ходу треда. Без этого демон BB молча
-    // отбрасывал строку, если не видел текущего хода (в ленте ACP-треда оставалось только состояние).
-    send({ kind: 'item.open', key, item: item(current), presentation: routePresentation(current, ctx()), ...opened, ...(opened.providerTurnId ? {} : { attach: 'currentOrLast' as const }) });
-    return {
+    // 0.6.9: без `attach: currentOrLast` (0.6.6). Строка, привязанная к прошлому ходу, не закрывается:
+    // у item.close такой привязки нет, и демон BB отбрасывает закрытие вне хода — строка навсегда
+    // с таймером. Строки вне хода теперь держит обёртка (bridge/wrapper.ts) до следующего хода.
+    send({ kind: 'item.open', key, item: item(current), presentation: routePresentation(current, ctx()), ...opened });
+    const row = {
       id: key.providerItemId,
       get closed() { return closed; },
       get payload() { return current; },
@@ -181,9 +190,12 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
         if (closed) return;
         closed = true;
         if (update) current = parse(update(current)) ?? current;
+        openRows.delete(row);
         send({ kind: 'item.close', key, item: item(current), presentation: routePresentation(current, ctx()), status: 'completed', ...opened });
       },
     };
+    openRows.add(row);
+    return row;
   }
 
   function setState(next: Partial<RouteState>): void {
@@ -317,6 +329,21 @@ export function createRouteTimeline(ports: TimelinePorts): RouteTimeline {
     },
 
     supersedeConfirmation: () => pendingCard?.supersede(),
+
+    setProblem(message) {
+      if (message === null) { if (state.problem) setState({ problem: undefined }); return; }
+      setState({ problem: { message: message.slice(0, 300), at: now() } });
+    },
+
+    closeOpen(reason) {
+      const rows = [...openRows];
+      for (const row of rows) {
+        row.close(p => p.type === 'switch' && p.state === 'running' ? { ...p, reconnect: undefined, state: 'failed', error: reason.slice(0, 300) }
+          : p.type === 'wait' && !p.outcome ? { ...p, outcome: reason.slice(0, 120) } : p);
+      }
+      if (openSwitch?.closed) openSwitch = null;
+      return rows.length;
+    },
 
     async requestConfirmation(input, options = {}) {
       const request = plain(confirmRequestSchema.parse({ ...input, proposalId: input.proposalId ?? `prop_${newId()}`, revision: input.revision ?? ++revision }));

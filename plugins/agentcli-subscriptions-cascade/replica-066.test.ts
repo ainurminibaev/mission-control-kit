@@ -97,21 +97,25 @@ test('журнал refreshReplica: успех, пропуск с причино�
 });
 
 // ---- лента: строка без ID хода ----
+// 0.6.9: привязка `attach: currentOrLast` (0.6.6) снята — строку, привязанную к прошлому ходу, демон BB
+// не закрывает, и она навсегда оставалась с таймером. Строки вне хода держит обёртка (feed-069.test.ts).
 
-test('строка ленты без ID хода (ACP) привязывается к текущему или последнему ходу; с ID — как раньше', () => {
+test('строка ленты без ID хода — без привязки к прошлому ходу; с ID — по нему; открытие и закрытие парой', () => {
   const deltas: RouteDelta[] = [];
   let turnId: string | undefined;
   const tl = createRouteTimeline({ sink: d => { deltas.push(d); }, ask: async () => ({ action: 'dismissed' }) as never, turnId: () => turnId });
   tl.emitFailure({ message: 'Файлы на iTAB не обновлены после хода: host plugin call exceeded its deadline' });
   const open = deltas.find(d => d.kind === 'item.open');
   assert.ok(open && open.kind === 'item.open');
-  assert.equal(open.attach, 'currentOrLast');
+  assert.ok(!('attach' in open), 'без attach');
   assert.equal(open.providerTurnId, undefined);
+  assert.ok(deltas.some(d => d.kind === 'item.close'));
   deltas.length = 0;
   turnId = 'turn_codex_1';
   tl.emitFailure({ message: 'другой ход' });
   const withTurn = deltas.find(d => d.kind === 'item.open');
   assert.ok(withTurn && withTurn.kind === 'item.open');
   assert.equal(withTurn.providerTurnId, 'turn_codex_1');
-  assert.equal(withTurn.attach, undefined, 'ID хода есть — привязка по нему');
+  const close = deltas.find(d => d.kind === 'item.close');
+  assert.ok(close && close.kind === 'item.close' && close.providerTurnId === 'turn_codex_1');
 });

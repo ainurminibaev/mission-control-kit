@@ -1962,3 +1962,26 @@ W хвоста остановили, и Neon на Tru записал файл. r
    `bb project source add`. В реле единицы синхронизации для worktree нет — отдельная задача.
 - Тесты: `bridge/switch-068.test.ts`, `pin-068.test.ts`, `worktree-068.test.ts`;
   `sync/route-047.test.ts` и `bridge/bridge.test.ts` приведены к пункту 3.
+
+## 0.6.9 — строки ленты только в идущем ходе
+
+Строка «Синхронизация: Отложено файлов iTAB BI…» висела часами с бегущим таймером. Ход ACP
+закончился (turn/completed), через 6 с пришёл итог finishTurn. `item.open` с `attach: currentOrLast`
+(0.6.6) прицепил строку к прошлому ходу. У `item.close` такой привязки нет: демон BB 0.51 без
+текущего хода отбрасывает закрытие (`noTurnFallback`), и строка остаётся pending навсегда. Так же
+вели себя строки маршрута ACP: `routeAcpTurn` идёт до `turn.open` штатного моста.
+
+- `bridge/wrapper.ts`: `liveTurns` — ход идёт от `turn.open` до `turn.boundary` / `session.ended` /
+  `provider.error` с `settlesTurn`. `emitNotes` без идущего хода и без ID хода (`threadTurn`) копит
+  строки в `afterTurn` (не больше 50; прогресс подготовки — только последний по ступени) и отпускает
+  их сразу после следующего `turn.open`. Состояние (`state`) уходит сразу; предупреждения из
+  отложенных строк — `feed.warn` → `state.problem`.
+- `timeline/emitter.ts`: без `attach`; `openRows` и `closeOpen(reason)` — `feed.endTurn` закрывает
+  все открытые строки до `turn.boundary`; `setProblem`.
+- `timeline/contract.ts` `routeStateSchema.problem`, `views.tsx` — «⚠ …» в метке ступени. Снимается
+  заметкой `run`. В метку идут `problem` и `notice` «Синхронизация: …» (`feed.ts` `labelWarning`).
+- Уже висящие строки плагин закрыть не может. Соответствие `providerItemId` → id строки BB живёт в
+  памяти сессии моста демона, в событиях его нет, а серверный SDK только читает события. Нужна правка в
+  BB: `item.close` с `attach` или закрытие pending-элементов законченного хода при `turn/completed`.
+- Тест: `bridge/feed-069.test.ts` (на старой обёртке два сценария падают); `replica-066.test.ts`
+  и `bridge/bridge.test.ts` приведены к 0.6.9.

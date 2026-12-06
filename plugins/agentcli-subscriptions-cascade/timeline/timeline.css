@@ -46,6 +46,8 @@
 .asc-tl-stage-live .asc-tl-stage-icon { animation: asc-tl-pulse 1.6s ease-in-out infinite; }
 @keyframes asc-tl-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .asc-tl-stage-live .asc-tl-stage-icon { animation: none; } }
+/* 0.6.9: последнее предупреждение в метке ступени. */
+.asc-tl-stage-problem { color: var(--warning-text, var(--warning, #b7791f)); max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .asc-tl-stage-details { padding: 6px 0 2px; font-size: 12px; color: var(--muted-foreground); }
 
 /* ---- Тела карточек (внутри рамки хоста) ---- */

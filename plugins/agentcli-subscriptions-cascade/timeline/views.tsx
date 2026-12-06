@@ -148,11 +148,14 @@ export function StageSummary({ state, expanded, onToggle, now = Date.now() }: { 
     );
   }
   const hint = state.lastSync ? `Последняя синхронизация ${state.lastSync.from} → ${state.lastSync.to}: ${step(state.lastSync.ms)}${state.lastSync.verify === 'ok' ? ', сверка ✓' : ''}` : 'Ступень каскада';
+  // 0.6.9: последнее предупреждение видно сразу, даже вне хода (строка ленты — в следующем ходе).
+  const problem = state.problem?.message;
   return (
     <StagePlanHover plan={expanded ? undefined : state.plan}>
-    <button type="button" className={`asc-tl-stage${live ? ' asc-tl-stage-live' : ''}`} aria-expanded={expanded} onClick={onToggle} title={state.plan ? undefined : hint}>
+    <button type="button" className={`asc-tl-stage${live ? ' asc-tl-stage-live' : ''}${problem ? ' asc-tl-stage-warn' : ''}`} aria-expanded={expanded} onClick={onToggle} title={problem ? `⚠ ${problem}` : state.plan ? undefined : hint}>
       <svg viewBox="0 0 16 16" aria-hidden className="asc-tl-stage-icon"><path d="M2.5 5h10M10 2.5 12.5 5 10 7.5M13.5 11h-10M6 8.5 3.5 11 6 13.5" /></svg>
       <span>{stageShort(state.stage)}</span>
+      {problem && <span className="asc-tl-stage-problem" role="status">⚠ {problem.length > 60 ? `${problem.slice(0, 59)}…` : problem}</span>}
     </button>
     </StagePlanHover>
   );

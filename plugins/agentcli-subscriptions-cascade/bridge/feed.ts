@@ -65,10 +65,21 @@ export function createTimelineFeed(options: { warn?(message: string): void; now?
       for (const note of notes) apply(feed, note);
       return feed.buffer;
     },
+    warn(threadId, notes) {
+      // 0.6.9: строки вне хода ждут следующего хода — предупреждение видно в метке ступени сразу.
+      const feed = feedOf(threadId);
+      feed.buffer = [];
+      for (const note of notes) {
+        const message = labelWarning(note);
+        if (message) feed.timeline.setProblem(message);
+      }
+      return feed.buffer;
+    },
     endTurn(threadId, providerTurnId) {
       // 0.4.15: строка, открытая в ходе, закрывается в нём же — следующий ход откроет новую.
+      // 0.6.9: закрываются все открытые строки — после конца хода демон BB закрытие теряет.
       const feed = threads.get(threadId);
-      if (!feed || (!feed.wait && !feed.openSwitch)) return [];
+      if (!feed) return [];
       if (providerTurnId !== undefined) feed.turnId = providerTurnId;
       feed.buffer = [];
       feed.wait?.resolve('ход завершён');
@@ -78,6 +89,7 @@ export function createTimelineFeed(options: { warn?(message: string): void; now?
         feed.openSwitch = null;
         feed.prepStepId = null;
       }
+      feed.timeline.closeOpen('ход завершён');
       return feed.buffer;
     },
     async confirm(threadId, prompt: ConfirmPrompt, send, providerTurnId, signal) {
@@ -114,6 +126,16 @@ export function createTimelineFeed(options: { warn?(message: string): void; now?
       return { action: 'unavailable', reason: 'ответ карточки не разобран' };
     },
   };
+}
+
+/**
+ * 0.6.9: предупреждение для метки ступени — сбой (problem) и уведомления синхронизации
+ * («Синхронизация: Отложено файлов…»). Прочие notice (переход, профиль) — только строкой ленты.
+ */
+export function labelWarning(note: RouteNote): string | null {
+  if (note.kind === 'problem') return note.message;
+  if (note.kind === 'notice' && note.message.startsWith('Синхронизация:')) return note.message;
+  return null;
 }
 
 /** 0.6.0: решение карточки выбора профиля → ответ исполнителю. */
@@ -167,6 +189,7 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
       return;
     }
     case 'run':
+      tl.setProblem(null);
       feed.wait?.resolve('ход начался');
       feed.wait = null;
       feed.openSwitch?.done(note.plan ? { plan: note.plan } : undefined);
@@ -182,9 +205,11 @@ function apply(feed: ThreadFeed, note: RouteNote): void {
       return;
     case 'notice':
       // Строку перехода не закрываем: ход идёт, это только предупреждение.
+      if (labelWarning(note)) tl.setProblem(note.message);
       tl.emitFailure({ message: note.message, ...(note.stepId ? { stepId: note.stepId } : {}) });
       return;
     case 'problem':
+      tl.setProblem(note.message);
       if (feed.openSwitch) {
         // Строка перехода закрывается сбоем; причина с действиями — одной строкой ниже.
         feed.openSwitch.fail(note.note ? 'подготовка прервана — причина ниже' : note.message);

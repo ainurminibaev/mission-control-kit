@@ -196,6 +196,8 @@ test('обёртка: события запускателя через соке�
   await new Promise(r => setTimeout(r, 50));  // сокет слушает асинхронно
   const socket = process.env.BB_CLAUDE_CODE_EXECUTABLE ? readFileSync(process.env.BB_CLAUDE_CODE_EXECUTABLE, 'utf8').match(/CASCADE_FEED_SOCKET=\$\{CASCADE_FEED_SOCKET:-'([^']+)'\}/u)?.[1] : undefined;
   assert.ok(socket);
+  // 0.6.9: строки ленты уходят только в идущем ходе — штатный мост открыл ход.
+  fx.bridge.ingestInnerOutput(`${JSON.stringify({ jsonrpc: '2.0', method: 'thread/delta', params: { threadId: 'thr_1', deltas: [{ kind: 'turn.open' }] } })}\n`);
   await new Promise<void>((resolve, reject) => {
     const c = connect(socket!);
     c.on('error', reject);
@@ -212,6 +214,7 @@ test('обёртка: события запускателя через соке�
   const deltas = fx.out.filter(m => m.method === 'thread/delta').flatMap(m => (m.params as { threadId: string; deltas: { kind: string }[] }).deltas);
   assert.ok(deltas.length > 0);
   assert.ok(deltas.some(d => d.kind === 'item.open'));
+  assert.ok(deltas.some(d => d.kind === 'item.close'), 'строка перехода закрыта в том же ходе');
   assert.equal((fx.out.find(m => m.method === 'thread/delta')!.params as { threadId: string }).threadId, 'thr_1');
 });
 

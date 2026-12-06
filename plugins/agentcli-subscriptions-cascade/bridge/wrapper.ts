@@ -76,6 +76,8 @@ export interface FeedRenderer {
    * 0.50.1 не соберёт ленту: «Cannot merge extension messages with different scopes».
    */
   endTurn?(threadId: string, providerTurnId: string | undefined): unknown[];
+  /** 0.6.9: строки вне хода отложены — предупреждения из них сразу в метку ступени (только состояние). */
+  warn?(threadId: string, notes: readonly RouteNote[]): unknown[];
   confirm?(threadId: string, prompt: ConfirmPrompt, send: InteractionSend, providerTurnId: string | undefined, signal: AbortSignal): Promise<BridgeAnswer>;
   /** 0.6.0: карточка выбора профиля (неизвестный ID модели треда). */
   choose?(threadId: string, prompt: ChoosePrompt, send: InteractionSend, providerTurnId: string | undefined, signal: AbortSignal): Promise<ChoiceAnswer>;
@@ -111,6 +113,8 @@ const shellQuote = (value: string) => `'${value.replace(/'/gu, `'\\''`)}'`;
 const PROVIDER_LABEL: Record<NativeProviderId, string> = { 'claude-code': 'Claude', codex: 'Codex', acp: 'Neon' };
 
 /** 0.5.0: отказ каскада в ходе ACP (ступень Neon) — ход не идёт; retryAs как у запускателя. */
+/** 0.6.9: сколько строк вне хода держать до следующего хода (старые отбрасываются). */
+const AFTER_TURN_LIMIT = 50;
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 /** 0.6.8: сессия ступени не открылась, потому что её app-server на паузе (маршрут выбрал другую ступень). */
 const isParked = (error: unknown): boolean => !(error instanceof NativeLoadError) && errorText(error).includes(PARKED_APP_SERVER);
@@ -372,13 +376,17 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
         if ((d.kind === 'turn.open' || d.kind === 'input.accepted') && threadId) {
           if (typeof d.providerTurnId === 'string') threadTurn.set(threadId, d.providerTurnId);
           else if (d.kind === 'turn.open') threadTurn.delete(threadId);
+          // 0.6.9: ход идёт с turn.open (демон BB заводит текущий ход) — строки вне хода отпускаются.
+          if (d.kind === 'turn.open') liveTurns.add(threadId);
           const held = awaitingTurn.get(threadId);
-          if (held) {
-            awaitingTurn.delete(threadId);
-            // После строки открытия хода — отложенные строки перехода с его providerTurnId.
-            if (held.length) setImmediate(() => emitNotes(threadId, held));
-          }
+          if (held) awaitingTurn.delete(threadId);
+          const later = d.kind === 'turn.open' ? afterTurn.get(threadId) : undefined;
+          if (later) afterTurn.delete(threadId);
+          // После строки открытия хода — отложенные строки (сначала те, что ждали вне хода).
+          const release = [...(later ?? []), ...(held ?? [])];
+          if (release.length) setImmediate(() => emitNotes(threadId, release));
         }
+        if (threadId && (d.kind === 'turn.boundary' || d.kind === 'session.ended' || (d.kind === 'provider.error' && d.settlesTurn === true))) liveTurns.delete(threadId);
         changed = rewriteModelCatalog(d) || changed;
         changed = rewriteErrorText(d) || changed;
         changed = rewriteProviderId(d) || changed;
@@ -559,12 +567,41 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
    * Состояние маршрута (state) идёт сразу.
    */
   const awaitingTurn = new Map<string, RouteNote[]>();
+  /**
+   * 0.6.9: строки ленты вне хода. Демон BB закрывает строку только в идущем ходе (у item.close нет
+   * привязки к прошлому ходу) — строка, открытая после конца хода, навсегда оставалась с таймером
+   * («Отложено файлов…» после хода ACP). Без идущего хода и без ID хода (ACP, Claude) строки ждут
+   * следующего turn.open и уходят в нём уже закрытыми; предупреждение — сразу в метку ступени.
+   * У Codex ID хода есть: строка привязывается к его ходу и закрывается — отправляется сразу.
+   */
+  const liveTurns = new Set<string>();
+  const afterTurn = new Map<string, RouteNote[]>();
+  function holdAfterTurn(threadId: string, rows: readonly RouteNote[]): void {
+    let queue = afterTurn.get(threadId) ?? [];
+    for (const row of rows) {
+      // Прогресс подготовки — только последний по ступени.
+      if (row.kind === 'prep') queue = queue.filter(n => !(n.kind === 'prep' && n.stepId === row.stepId));
+      queue.push(row);
+    }
+    afterTurn.set(threadId, queue.slice(-AFTER_TURN_LIMIT));
+  }
   function emitNotes(threadId: string, notes: readonly RouteNote[]): void {
     if (!options.feed) return;
     const held = awaitingTurn.get(threadId);
     if (held) {
       const rows = notes.filter(n => n.kind !== 'state');
       held.push(...rows);
+      notes = notes.filter(n => n.kind === 'state');
+      if (notes.length === 0) return;
+    }
+    if (!liveTurns.has(threadId) && threadTurn.get(threadId) === undefined) {
+      const rows = notes.filter(n => n.kind !== 'state');
+      if (rows.length) {
+        holdAfterTurn(threadId, rows);
+        let flagged: unknown[] = [];
+        try { flagged = options.feed.warn?.(threadId, rows) ?? []; } catch (error) { log(`feed warn: ${String(error)}`); }
+        if (flagged.length > 0) send({ jsonrpc: '2.0', method: 'thread/delta', params: { threadId, deltas: flagged } });
+      }
       notes = notes.filter(n => n.kind === 'state');
       if (notes.length === 0) return;
     }
