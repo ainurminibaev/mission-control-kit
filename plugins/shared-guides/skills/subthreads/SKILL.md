@@ -51,9 +51,12 @@ bb subscriptions-cascade status --json      # step.providerId и step.model эт
 
 Модель и effort сам не выбираешь — их отдаёт каскад.
 
-1. Без указаний от владельца:
-   `bb thread spawn --parent-self --provider subscriptions-cascade --model "$BB_CASCADE_PROFILE" --prompt-file <файл>`
-   (кавычки обязательны: в ID `pin:…` есть `*`).
+1. Без указаний от владельца — `bb subscriptions-cascade resolve --json` (без просьбы) и
+   `bb thread spawn --parent-self <match.spawn дословно> --prompt-file <файл>`. В `spawn` — профиль
+   родителя, а если первая ступень подтреда на другой машине — ещё `--machine` и `--environment`
+   (без них папка подтреда только на твоей машине, и ступень той машины пропускается).
+   Команда ответила «укажите просьбу» (каскад до 0.6.19) —
+   `--provider subscriptions-cascade --model "$BB_CASCADE_PROFILE"` (кавычки обязательны: в ID `pin:…` есть `*`).
 2. Владелец назвал CLI, машину, аккаунт, модель или effort («передай Codex», «на Opus», «на Tru») —
    `bb subscriptions-cascade resolve "<просьба дословно>" --json`:
    `match` → запусти с его `spawn` дословно; `candidates` → спроси владельца; `fallback` → запусти штатно с его `spawn` и скажи владельцу одну строку «мимо каскада: <reason>».
