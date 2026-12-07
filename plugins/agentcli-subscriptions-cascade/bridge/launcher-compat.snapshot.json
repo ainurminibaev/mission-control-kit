@@ -1,0 +1,6562 @@
+{
+ "routeTurnAsyncOutputSchema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+   {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "const": "pending"
+     },
+     "ticket": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "required": [
+     "action",
+     "ticket"
+    ]
+   },
+   {
+    "oneOf": [
+     {
+      "type": "object",
+      "properties": {
+       "action": {
+        "type": "string",
+        "const": "run"
+       },
+       "stepId": {
+        "type": "string"
+       },
+       "hostId": {
+        "type": "string"
+       },
+       "providerId": {
+        "type": "string"
+       },
+       "modelId": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "local": {
+        "type": "boolean"
+       },
+       "cwd": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "env": {
+        "default": {},
+        "type": "object",
+        "propertyNames": {
+         "type": "string"
+        },
+        "additionalProperties": {
+         "type": "string"
+        }
+       },
+       "whereNote": {
+        "anyOf": [
+         {
+          "type": "string",
+          "maxLength": 600
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "stage": {
+        "type": "object",
+        "properties": {
+         "machine": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+         },
+         "provider": {
+          "type": "string",
+          "maxLength": 80
+         },
+         "account": {
+          "type": "string",
+          "maxLength": 80
+         },
+         "model": {
+          "type": "string",
+          "maxLength": 80
+         }
+        },
+        "required": [
+         "machine"
+        ]
+       },
+       "notes": {
+        "default": [],
+        "type": "array",
+        "items": {
+         "oneOf": [
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "switch"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "reason": {
+             "type": "string",
+             "enum": [
+              "limit",
+              "return",
+              "unavailable",
+              "auth",
+              "error",
+              "manual",
+              "start",
+              "removed"
+             ]
+            },
+            "from": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "to": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "resetAt": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "window": {
+             "type": "string",
+             "maxLength": 60
+            },
+            "timeZone": {
+             "type": "string",
+             "maxLength": 64
+            }
+           },
+           "required": [
+            "kind",
+            "reason",
+            "from",
+            "to",
+            "stepId"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "sync"
+            },
+            "from": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "to": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "ms": {
+             "type": "number",
+             "minimum": 0
+            },
+            "ok": {
+             "type": "boolean"
+            },
+            "detail": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "kind",
+            "from",
+            "to",
+            "ms",
+            "ok"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "attachments"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "label": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "ms": {
+             "type": "number",
+             "minimum": 0
+            }
+           },
+           "required": [
+            "kind",
+            "stage",
+            "stepId",
+            "label",
+            "ms"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "run"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "stage",
+            "stepId"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "wait"
+            },
+            "cause": {
+             "type": "string",
+             "enum": [
+              "reset",
+              "offline",
+              "recheck"
+             ]
+            },
+            "until": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "cause"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "problem"
+            },
+            "message": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "kind",
+            "message"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "notice"
+            },
+            "message": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "message"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "prep"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "resetAt": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "window": {
+             "type": "string",
+             "maxLength": 60
+            },
+            "reason": {
+             "type": "string",
+             "enum": [
+              "limit",
+              "return",
+              "unavailable",
+              "auth",
+              "error",
+              "manual",
+              "start",
+              "removed"
+             ]
+            },
+            "from": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "to": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "phase": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "elapsedMs": {
+             "type": "number",
+             "minimum": 0
+            },
+            "steps": {
+             "maxItems": 20,
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "label": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "ms": {
+                "type": "number",
+                "minimum": 0
+               },
+               "state": {
+                "type": "string",
+                "enum": [
+                 "running",
+                 "done",
+                 "failed"
+                ]
+               }
+              },
+              "required": [
+               "label",
+               "ms",
+               "state"
+              ]
+             }
+            },
+            "sync": {
+             "type": "object",
+             "properties": {
+              "files": {
+               "type": "number",
+               "minimum": 0
+              },
+              "done": {
+               "type": "number",
+               "minimum": 0
+              },
+              "bytes": {
+               "type": "number",
+               "minimum": 0
+              }
+             }
+            },
+            "attempt": {
+             "type": "string",
+             "maxLength": 160
+            },
+            "reconnect": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "attempt": {
+               "type": "integer",
+               "minimum": 1,
+               "maximum": 20
+              },
+              "of": {
+               "type": "integer",
+               "minimum": 1,
+               "maximum": 20
+              },
+              "startedAt": {
+               "type": "integer",
+               "minimum": 0,
+               "maximum": 9007199254740991
+              },
+              "nextAt": {
+               "anyOf": [
+                {
+                 "type": "integer",
+                 "minimum": 0,
+                 "maximum": 9007199254740991
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "machine",
+              "attempt",
+              "of",
+              "startedAt",
+              "nextAt"
+             ]
+            }
+           },
+           "required": [
+            "kind",
+            "reason",
+            "from",
+            "to",
+            "stepId",
+            "phase",
+            "elapsedMs",
+            "steps"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "state"
+            },
+            "phase": {
+             "type": "string",
+             "enum": [
+              "idle",
+              "preparing",
+              "running",
+              "waiting"
+             ]
+            },
+            "stage": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "profileId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "phase",
+            "stage"
+           ]
+          }
+         ]
+        }
+       },
+       "seedSession": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "sessionId": {
+            "type": "string",
+            "pattern": "^[0-9a-zA-Z-]{8,80}$"
+           }
+          },
+          "required": [
+           "sessionId"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "pullSession": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "hostId": {
+            "type": "string"
+           },
+           "cwd": {
+            "type": "string"
+           },
+           "machine": {
+            "type": "string"
+           },
+           "fallbackNote": {
+            "type": "string",
+            "maxLength": 600
+           }
+          },
+          "required": [
+           "hostId",
+           "cwd",
+           "machine",
+           "fallbackNote"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "attachmentPaths": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "from": {
+            "type": "string",
+            "minLength": 1
+           },
+           "to": {
+            "type": "string",
+            "minLength": 1
+           }
+          },
+          "required": [
+           "from",
+           "to"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "storagePaths": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "from": {
+            "type": "string",
+            "minLength": 1
+           },
+           "to": {
+            "type": "string",
+            "minLength": 1
+           }
+          },
+          "required": [
+           "from",
+           "to"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "homePaths": {
+        "anyOf": [
+         {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "from": {
+             "type": "string",
+             "minLength": 1
+            },
+            "to": {
+             "type": "string",
+             "minLength": 1
+            }
+           },
+           "required": [
+            "from",
+            "to"
+           ]
+          }
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "action",
+       "stepId",
+       "hostId",
+       "providerId",
+       "modelId",
+       "local",
+       "cwd",
+       "stage"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "action": {
+        "type": "string",
+        "const": "refuse"
+       },
+       "message": {
+        "type": "string"
+       },
+       "retryable": {
+        "default": false,
+        "type": "boolean"
+       },
+       "retryAs": {
+        "type": "string",
+        "enum": [
+         "limit",
+         "overload",
+         "answer"
+        ]
+       },
+       "notes": {
+        "default": [],
+        "type": "array",
+        "items": {
+         "oneOf": [
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "switch"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "reason": {
+             "type": "string",
+             "enum": [
+              "limit",
+              "return",
+              "unavailable",
+              "auth",
+              "error",
+              "manual",
+              "start",
+              "removed"
+             ]
+            },
+            "from": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "to": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "resetAt": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "window": {
+             "type": "string",
+             "maxLength": 60
+            },
+            "timeZone": {
+             "type": "string",
+             "maxLength": 64
+            }
+           },
+           "required": [
+            "kind",
+            "reason",
+            "from",
+            "to",
+            "stepId"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "sync"
+            },
+            "from": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "to": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "ms": {
+             "type": "number",
+             "minimum": 0
+            },
+            "ok": {
+             "type": "boolean"
+            },
+            "detail": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "kind",
+            "from",
+            "to",
+            "ms",
+            "ok"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "attachments"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "label": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "ms": {
+             "type": "number",
+             "minimum": 0
+            }
+           },
+           "required": [
+            "kind",
+            "stage",
+            "stepId",
+            "label",
+            "ms"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "run"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "stage",
+            "stepId"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "wait"
+            },
+            "cause": {
+             "type": "string",
+             "enum": [
+              "reset",
+              "offline",
+              "recheck"
+             ]
+            },
+            "until": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "cause"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "problem"
+            },
+            "message": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "kind",
+            "message"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "notice"
+            },
+            "message": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "message"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "prep"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "resetAt": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "window": {
+             "type": "string",
+             "maxLength": 60
+            },
+            "reason": {
+             "type": "string",
+             "enum": [
+              "limit",
+              "return",
+              "unavailable",
+              "auth",
+              "error",
+              "manual",
+              "start",
+              "removed"
+             ]
+            },
+            "from": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "to": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "phase": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "elapsedMs": {
+             "type": "number",
+             "minimum": 0
+            },
+            "steps": {
+             "maxItems": 20,
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "label": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "ms": {
+                "type": "number",
+                "minimum": 0
+               },
+               "state": {
+                "type": "string",
+                "enum": [
+                 "running",
+                 "done",
+                 "failed"
+                ]
+               }
+              },
+              "required": [
+               "label",
+               "ms",
+               "state"
+              ]
+             }
+            },
+            "sync": {
+             "type": "object",
+             "properties": {
+              "files": {
+               "type": "number",
+               "minimum": 0
+              },
+              "done": {
+               "type": "number",
+               "minimum": 0
+              },
+              "bytes": {
+               "type": "number",
+               "minimum": 0
+              }
+             }
+            },
+            "attempt": {
+             "type": "string",
+             "maxLength": 160
+            },
+            "reconnect": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "attempt": {
+               "type": "integer",
+               "minimum": 1,
+               "maximum": 20
+              },
+              "of": {
+               "type": "integer",
+               "minimum": 1,
+               "maximum": 20
+              },
+              "startedAt": {
+               "type": "integer",
+               "minimum": 0,
+               "maximum": 9007199254740991
+              },
+              "nextAt": {
+               "anyOf": [
+                {
+                 "type": "integer",
+                 "minimum": 0,
+                 "maximum": 9007199254740991
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "machine",
+              "attempt",
+              "of",
+              "startedAt",
+              "nextAt"
+             ]
+            }
+           },
+           "required": [
+            "kind",
+            "reason",
+            "from",
+            "to",
+            "stepId",
+            "phase",
+            "elapsedMs",
+            "steps"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "state"
+            },
+            "phase": {
+             "type": "string",
+             "enum": [
+              "idle",
+              "preparing",
+              "running",
+              "waiting"
+             ]
+            },
+            "stage": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "profileId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "phase",
+            "stage"
+           ]
+          }
+         ]
+        }
+       }
+      },
+      "required": [
+       "action",
+       "message"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "action": {
+        "type": "string",
+        "const": "confirm"
+       },
+       "prompt": {
+        "type": "object",
+        "properties": {
+         "stepId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+         },
+         "continuing": {
+          "type": "boolean"
+         },
+         "returning": {
+          "default": false,
+          "type": "boolean"
+         },
+         "from": {
+          "anyOf": [
+           {
+            "type": "object",
+            "properties": {
+             "machine": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+             },
+             "provider": {
+              "type": "string",
+              "maxLength": 80
+             },
+             "account": {
+              "type": "string",
+              "maxLength": 80
+             },
+             "model": {
+              "type": "string",
+              "maxLength": 80
+             }
+            },
+            "required": [
+             "machine"
+            ]
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "to": {
+          "type": "object",
+          "properties": {
+           "machine": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+           },
+           "provider": {
+            "type": "string",
+            "maxLength": 80
+           },
+           "account": {
+            "type": "string",
+            "maxLength": 80
+           },
+           "model": {
+            "type": "string",
+            "maxLength": 80
+           }
+          },
+          "required": [
+           "machine"
+          ]
+         },
+         "reason": {
+          "type": "string",
+          "maxLength": 300
+         },
+         "handoff": {
+          "default": null,
+          "anyOf": [
+           {
+            "type": "string",
+            "maxLength": 200
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "threadUntil": {
+          "type": [
+           "number",
+           "null"
+          ]
+         },
+         "allowForever": {
+          "default": true,
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "stepId",
+         "continuing",
+         "from",
+         "to",
+         "reason",
+         "threadUntil"
+        ]
+       },
+       "providerId": {
+        "type": "string"
+       },
+       "notes": {
+        "default": [],
+        "type": "array",
+        "items": {
+         "oneOf": [
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "switch"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "reason": {
+             "type": "string",
+             "enum": [
+              "limit",
+              "return",
+              "unavailable",
+              "auth",
+              "error",
+              "manual",
+              "start",
+              "removed"
+             ]
+            },
+            "from": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "to": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "resetAt": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "window": {
+             "type": "string",
+             "maxLength": 60
+            },
+            "timeZone": {
+             "type": "string",
+             "maxLength": 64
+            }
+           },
+           "required": [
+            "kind",
+            "reason",
+            "from",
+            "to",
+            "stepId"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "sync"
+            },
+            "from": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "to": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "ms": {
+             "type": "number",
+             "minimum": 0
+            },
+            "ok": {
+             "type": "boolean"
+            },
+            "detail": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "kind",
+            "from",
+            "to",
+            "ms",
+            "ok"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "attachments"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "label": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "ms": {
+             "type": "number",
+             "minimum": 0
+            }
+           },
+           "required": [
+            "kind",
+            "stage",
+            "stepId",
+            "label",
+            "ms"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "run"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "stage",
+            "stepId"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "wait"
+            },
+            "cause": {
+             "type": "string",
+             "enum": [
+              "reset",
+              "offline",
+              "recheck"
+             ]
+            },
+            "until": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "cause"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "problem"
+            },
+            "message": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "kind",
+            "message"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "notice"
+            },
+            "message": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "message"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "prep"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "resetAt": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "window": {
+             "type": "string",
+             "maxLength": 60
+            },
+            "reason": {
+             "type": "string",
+             "enum": [
+              "limit",
+              "return",
+              "unavailable",
+              "auth",
+              "error",
+              "manual",
+              "start",
+              "removed"
+             ]
+            },
+            "from": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "to": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "phase": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "elapsedMs": {
+             "type": "number",
+             "minimum": 0
+            },
+            "steps": {
+             "maxItems": 20,
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "label": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "ms": {
+                "type": "number",
+                "minimum": 0
+               },
+               "state": {
+                "type": "string",
+                "enum": [
+                 "running",
+                 "done",
+                 "failed"
+                ]
+               }
+              },
+              "required": [
+               "label",
+               "ms",
+               "state"
+              ]
+             }
+            },
+            "sync": {
+             "type": "object",
+             "properties": {
+              "files": {
+               "type": "number",
+               "minimum": 0
+              },
+              "done": {
+               "type": "number",
+               "minimum": 0
+              },
+              "bytes": {
+               "type": "number",
+               "minimum": 0
+              }
+             }
+            },
+            "attempt": {
+             "type": "string",
+             "maxLength": 160
+            },
+            "reconnect": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "attempt": {
+               "type": "integer",
+               "minimum": 1,
+               "maximum": 20
+              },
+              "of": {
+               "type": "integer",
+               "minimum": 1,
+               "maximum": 20
+              },
+              "startedAt": {
+               "type": "integer",
+               "minimum": 0,
+               "maximum": 9007199254740991
+              },
+              "nextAt": {
+               "anyOf": [
+                {
+                 "type": "integer",
+                 "minimum": 0,
+                 "maximum": 9007199254740991
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "machine",
+              "attempt",
+              "of",
+              "startedAt",
+              "nextAt"
+             ]
+            }
+           },
+           "required": [
+            "kind",
+            "reason",
+            "from",
+            "to",
+            "stepId",
+            "phase",
+            "elapsedMs",
+            "steps"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "state"
+            },
+            "phase": {
+             "type": "string",
+             "enum": [
+              "idle",
+              "preparing",
+              "running",
+              "waiting"
+             ]
+            },
+            "stage": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "profileId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "phase",
+            "stage"
+           ]
+          }
+         ]
+        }
+       }
+      },
+      "required": [
+       "action",
+       "prompt",
+       "providerId"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "action": {
+        "type": "string",
+        "const": "choose"
+       },
+       "prompt": {
+        "type": "object",
+        "properties": {
+         "requested": {
+          "type": "string",
+          "maxLength": 200
+         },
+         "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+         },
+         "message": {
+          "type": "string",
+          "maxLength": 400
+         },
+         "candidates": {
+          "minItems": 1,
+          "maxItems": 3,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "id": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 160
+            },
+            "name": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 160
+            }
+           },
+           "required": [
+            "id",
+            "name"
+           ]
+          }
+         }
+        },
+        "required": [
+         "requested",
+         "title",
+         "message",
+         "candidates"
+        ]
+       },
+       "notes": {
+        "default": [],
+        "type": "array",
+        "items": {
+         "oneOf": [
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "switch"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "reason": {
+             "type": "string",
+             "enum": [
+              "limit",
+              "return",
+              "unavailable",
+              "auth",
+              "error",
+              "manual",
+              "start",
+              "removed"
+             ]
+            },
+            "from": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "to": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "resetAt": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "window": {
+             "type": "string",
+             "maxLength": 60
+            },
+            "timeZone": {
+             "type": "string",
+             "maxLength": 64
+            }
+           },
+           "required": [
+            "kind",
+            "reason",
+            "from",
+            "to",
+            "stepId"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "sync"
+            },
+            "from": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "to": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "ms": {
+             "type": "number",
+             "minimum": 0
+            },
+            "ok": {
+             "type": "boolean"
+            },
+            "detail": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "kind",
+            "from",
+            "to",
+            "ms",
+            "ok"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "attachments"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "label": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "ms": {
+             "type": "number",
+             "minimum": 0
+            }
+           },
+           "required": [
+            "kind",
+            "stage",
+            "stepId",
+            "label",
+            "ms"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "run"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "stage",
+            "stepId"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "wait"
+            },
+            "cause": {
+             "type": "string",
+             "enum": [
+              "reset",
+              "offline",
+              "recheck"
+             ]
+            },
+            "until": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "cause"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "problem"
+            },
+            "message": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stage": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "kind",
+            "message"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "notice"
+            },
+            "message": {
+             "type": "string",
+             "maxLength": 300
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "message"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "prep"
+            },
+            "plan": {
+             "type": "object",
+             "properties": {
+              "profile": {
+               "type": "string",
+               "maxLength": 120
+              },
+              "attempts": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "stage": {
+                  "type": "object",
+                  "properties": {
+                   "machine": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                   },
+                   "provider": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "account": {
+                    "type": "string",
+                    "maxLength": 80
+                   },
+                   "model": {
+                    "type": "string",
+                    "maxLength": 80
+                   }
+                  },
+                  "required": [
+                   "machine"
+                  ]
+                 },
+                 "differentModel": {
+                  "type": "boolean"
+                 },
+                 "status": {
+                  "type": "string",
+                  "enum": [
+                   "selected",
+                   "exhausted",
+                   "unknown",
+                   "offline",
+                   "busy",
+                   "owner-skipped",
+                   "reserve",
+                   "excluded",
+                   "no-model",
+                   "subthread",
+                   "unavailable",
+                   "deferred",
+                   "preparation-failed",
+                   "above-ceiling",
+                   "acp-local-only"
+                  ]
+                 },
+                 "reason": {
+                  "type": "string",
+                  "maxLength": 120
+                 },
+                 "window": {
+                  "type": "string",
+                  "maxLength": 60
+                 },
+                 "resetsAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                 }
+                },
+                "required": [
+                 "position",
+                 "stage",
+                 "differentModel",
+                 "status"
+                ]
+               }
+              }
+             },
+             "required": [
+              "profile",
+              "attempts"
+             ]
+            },
+            "resetAt": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "window": {
+             "type": "string",
+             "maxLength": 60
+            },
+            "reason": {
+             "type": "string",
+             "enum": [
+              "limit",
+              "return",
+              "unavailable",
+              "auth",
+              "error",
+              "manual",
+              "start",
+              "removed"
+             ]
+            },
+            "from": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "to": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "phase": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "elapsedMs": {
+             "type": "number",
+             "minimum": 0
+            },
+            "steps": {
+             "maxItems": 20,
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "label": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "ms": {
+                "type": "number",
+                "minimum": 0
+               },
+               "state": {
+                "type": "string",
+                "enum": [
+                 "running",
+                 "done",
+                 "failed"
+                ]
+               }
+              },
+              "required": [
+               "label",
+               "ms",
+               "state"
+              ]
+             }
+            },
+            "sync": {
+             "type": "object",
+             "properties": {
+              "files": {
+               "type": "number",
+               "minimum": 0
+              },
+              "done": {
+               "type": "number",
+               "minimum": 0
+              },
+              "bytes": {
+               "type": "number",
+               "minimum": 0
+              }
+             }
+            },
+            "attempt": {
+             "type": "string",
+             "maxLength": 160
+            },
+            "reconnect": {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "attempt": {
+               "type": "integer",
+               "minimum": 1,
+               "maximum": 20
+              },
+              "of": {
+               "type": "integer",
+               "minimum": 1,
+               "maximum": 20
+              },
+              "startedAt": {
+               "type": "integer",
+               "minimum": 0,
+               "maximum": 9007199254740991
+              },
+              "nextAt": {
+               "anyOf": [
+                {
+                 "type": "integer",
+                 "minimum": 0,
+                 "maximum": 9007199254740991
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "machine",
+              "attempt",
+              "of",
+              "startedAt",
+              "nextAt"
+             ]
+            }
+           },
+           "required": [
+            "kind",
+            "reason",
+            "from",
+            "to",
+            "stepId",
+            "phase",
+            "elapsedMs",
+            "steps"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "state"
+            },
+            "phase": {
+             "type": "string",
+             "enum": [
+              "idle",
+              "preparing",
+              "running",
+              "waiting"
+             ]
+            },
+            "stage": {
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "machine": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 80
+                },
+                "provider": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "account": {
+                 "type": "string",
+                 "maxLength": 80
+                },
+                "model": {
+                 "type": "string",
+                 "maxLength": 80
+                }
+               },
+               "required": [
+                "machine"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "stepId": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "profileId": {
+             "type": "string",
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "phase",
+            "stage"
+           ]
+          }
+         ]
+        }
+       }
+      },
+      "required": [
+       "action",
+       "prompt"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "syncTurnAsyncOutputSchema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+   {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "const": "pending"
+     },
+     "ticket": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "required": [
+     "action",
+     "ticket"
+    ]
+   },
+   {
+    "type": "object",
+    "properties": {
+     "ok": {
+      "type": "boolean"
+     },
+     "message": {
+      "type": "string"
+     },
+     "cwd": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "notes": {
+      "type": "array",
+      "items": {
+       "oneOf": [
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "switch"
+          },
+          "plan": {
+           "type": "object",
+           "properties": {
+            "profile": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "attempts": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "position": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+               },
+               "stage": {
+                "type": "object",
+                "properties": {
+                 "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                 },
+                 "provider": {
+                  "type": "string",
+                  "maxLength": 80
+                 },
+                 "account": {
+                  "type": "string",
+                  "maxLength": 80
+                 },
+                 "model": {
+                  "type": "string",
+                  "maxLength": 80
+                 }
+                },
+                "required": [
+                 "machine"
+                ]
+               },
+               "differentModel": {
+                "type": "boolean"
+               },
+               "status": {
+                "type": "string",
+                "enum": [
+                 "selected",
+                 "exhausted",
+                 "unknown",
+                 "offline",
+                 "busy",
+                 "owner-skipped",
+                 "reserve",
+                 "excluded",
+                 "no-model",
+                 "subthread",
+                 "unavailable",
+                 "deferred",
+                 "preparation-failed",
+                 "above-ceiling",
+                 "acp-local-only"
+                ]
+               },
+               "reason": {
+                "type": "string",
+                "maxLength": 120
+               },
+               "window": {
+                "type": "string",
+                "maxLength": 60
+               },
+               "resetsAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+               }
+              },
+              "required": [
+               "position",
+               "stage",
+               "differentModel",
+               "status"
+              ]
+             }
+            }
+           },
+           "required": [
+            "profile",
+            "attempts"
+           ]
+          },
+          "reason": {
+           "type": "string",
+           "enum": [
+            "limit",
+            "return",
+            "unavailable",
+            "auth",
+            "error",
+            "manual",
+            "start",
+            "removed"
+           ]
+          },
+          "from": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "to": {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "provider": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "account": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "model": {
+             "type": "string",
+             "maxLength": 80
+            }
+           },
+           "required": [
+            "machine"
+           ]
+          },
+          "resetAt": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "stepId": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "window": {
+           "type": "string",
+           "maxLength": 60
+          },
+          "timeZone": {
+           "type": "string",
+           "maxLength": 64
+          }
+         },
+         "required": [
+          "kind",
+          "reason",
+          "from",
+          "to",
+          "stepId"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "sync"
+          },
+          "from": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "to": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "ms": {
+           "type": "number",
+           "minimum": 0
+          },
+          "ok": {
+           "type": "boolean"
+          },
+          "detail": {
+           "type": "string",
+           "maxLength": 300
+          }
+         },
+         "required": [
+          "kind",
+          "from",
+          "to",
+          "ms",
+          "ok"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "attachments"
+          },
+          "plan": {
+           "type": "object",
+           "properties": {
+            "profile": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "attempts": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "position": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+               },
+               "stage": {
+                "type": "object",
+                "properties": {
+                 "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                 },
+                 "provider": {
+                  "type": "string",
+                  "maxLength": 80
+                 },
+                 "account": {
+                  "type": "string",
+                  "maxLength": 80
+                 },
+                 "model": {
+                  "type": "string",
+                  "maxLength": 80
+                 }
+                },
+                "required": [
+                 "machine"
+                ]
+               },
+               "differentModel": {
+                "type": "boolean"
+               },
+               "status": {
+                "type": "string",
+                "enum": [
+                 "selected",
+                 "exhausted",
+                 "unknown",
+                 "offline",
+                 "busy",
+                 "owner-skipped",
+                 "reserve",
+                 "excluded",
+                 "no-model",
+                 "subthread",
+                 "unavailable",
+                 "deferred",
+                 "preparation-failed",
+                 "above-ceiling",
+                 "acp-local-only"
+                ]
+               },
+               "reason": {
+                "type": "string",
+                "maxLength": 120
+               },
+               "window": {
+                "type": "string",
+                "maxLength": 60
+               },
+               "resetsAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+               }
+              },
+              "required": [
+               "position",
+               "stage",
+               "differentModel",
+               "status"
+              ]
+             }
+            }
+           },
+           "required": [
+            "profile",
+            "attempts"
+           ]
+          },
+          "stage": {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "provider": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "account": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "model": {
+             "type": "string",
+             "maxLength": 80
+            }
+           },
+           "required": [
+            "machine"
+           ]
+          },
+          "stepId": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "label": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "ms": {
+           "type": "number",
+           "minimum": 0
+          }
+         },
+         "required": [
+          "kind",
+          "stage",
+          "stepId",
+          "label",
+          "ms"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "run"
+          },
+          "plan": {
+           "type": "object",
+           "properties": {
+            "profile": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "attempts": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "position": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+               },
+               "stage": {
+                "type": "object",
+                "properties": {
+                 "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                 },
+                 "provider": {
+                  "type": "string",
+                  "maxLength": 80
+                 },
+                 "account": {
+                  "type": "string",
+                  "maxLength": 80
+                 },
+                 "model": {
+                  "type": "string",
+                  "maxLength": 80
+                 }
+                },
+                "required": [
+                 "machine"
+                ]
+               },
+               "differentModel": {
+                "type": "boolean"
+               },
+               "status": {
+                "type": "string",
+                "enum": [
+                 "selected",
+                 "exhausted",
+                 "unknown",
+                 "offline",
+                 "busy",
+                 "owner-skipped",
+                 "reserve",
+                 "excluded",
+                 "no-model",
+                 "subthread",
+                 "unavailable",
+                 "deferred",
+                 "preparation-failed",
+                 "above-ceiling",
+                 "acp-local-only"
+                ]
+               },
+               "reason": {
+                "type": "string",
+                "maxLength": 120
+               },
+               "window": {
+                "type": "string",
+                "maxLength": 60
+               },
+               "resetsAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+               }
+              },
+              "required": [
+               "position",
+               "stage",
+               "differentModel",
+               "status"
+              ]
+             }
+            }
+           },
+           "required": [
+            "profile",
+            "attempts"
+           ]
+          },
+          "stage": {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "provider": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "account": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "model": {
+             "type": "string",
+             "maxLength": 80
+            }
+           },
+           "required": [
+            "machine"
+           ]
+          },
+          "stepId": {
+           "type": "string",
+           "maxLength": 120
+          }
+         },
+         "required": [
+          "kind",
+          "stage",
+          "stepId"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "wait"
+          },
+          "cause": {
+           "type": "string",
+           "enum": [
+            "reset",
+            "offline",
+            "recheck"
+           ]
+          },
+          "until": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "note": {
+           "type": "string",
+           "maxLength": 300
+          },
+          "stepId": {
+           "type": "string",
+           "maxLength": 120
+          }
+         },
+         "required": [
+          "kind",
+          "cause"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "problem"
+          },
+          "message": {
+           "type": "string",
+           "maxLength": 300
+          },
+          "stage": {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "provider": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "account": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "model": {
+             "type": "string",
+             "maxLength": 80
+            }
+           },
+           "required": [
+            "machine"
+           ]
+          },
+          "stepId": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "note": {
+           "type": "string",
+           "maxLength": 300
+          }
+         },
+         "required": [
+          "kind",
+          "message"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "notice"
+          },
+          "message": {
+           "type": "string",
+           "maxLength": 300
+          },
+          "stepId": {
+           "type": "string",
+           "maxLength": 120
+          }
+         },
+         "required": [
+          "kind",
+          "message"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "prep"
+          },
+          "plan": {
+           "type": "object",
+           "properties": {
+            "profile": {
+             "type": "string",
+             "maxLength": 120
+            },
+            "attempts": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "position": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+               },
+               "stage": {
+                "type": "object",
+                "properties": {
+                 "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                 },
+                 "provider": {
+                  "type": "string",
+                  "maxLength": 80
+                 },
+                 "account": {
+                  "type": "string",
+                  "maxLength": 80
+                 },
+                 "model": {
+                  "type": "string",
+                  "maxLength": 80
+                 }
+                },
+                "required": [
+                 "machine"
+                ]
+               },
+               "differentModel": {
+                "type": "boolean"
+               },
+               "status": {
+                "type": "string",
+                "enum": [
+                 "selected",
+                 "exhausted",
+                 "unknown",
+                 "offline",
+                 "busy",
+                 "owner-skipped",
+                 "reserve",
+                 "excluded",
+                 "no-model",
+                 "subthread",
+                 "unavailable",
+                 "deferred",
+                 "preparation-failed",
+                 "above-ceiling",
+                 "acp-local-only"
+                ]
+               },
+               "reason": {
+                "type": "string",
+                "maxLength": 120
+               },
+               "window": {
+                "type": "string",
+                "maxLength": 60
+               },
+               "resetsAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+               }
+              },
+              "required": [
+               "position",
+               "stage",
+               "differentModel",
+               "status"
+              ]
+             }
+            }
+           },
+           "required": [
+            "profile",
+            "attempts"
+           ]
+          },
+          "resetAt": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "window": {
+           "type": "string",
+           "maxLength": 60
+          },
+          "reason": {
+           "type": "string",
+           "enum": [
+            "limit",
+            "return",
+            "unavailable",
+            "auth",
+            "error",
+            "manual",
+            "start",
+            "removed"
+           ]
+          },
+          "from": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "to": {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "provider": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "account": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "model": {
+             "type": "string",
+             "maxLength": 80
+            }
+           },
+           "required": [
+            "machine"
+           ]
+          },
+          "stepId": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "phase": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "elapsedMs": {
+           "type": "number",
+           "minimum": 0
+          },
+          "steps": {
+           "maxItems": 20,
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "label": {
+              "type": "string",
+              "maxLength": 80
+             },
+             "ms": {
+              "type": "number",
+              "minimum": 0
+             },
+             "state": {
+              "type": "string",
+              "enum": [
+               "running",
+               "done",
+               "failed"
+              ]
+             }
+            },
+            "required": [
+             "label",
+             "ms",
+             "state"
+            ]
+           }
+          },
+          "sync": {
+           "type": "object",
+           "properties": {
+            "files": {
+             "type": "number",
+             "minimum": 0
+            },
+            "done": {
+             "type": "number",
+             "minimum": 0
+            },
+            "bytes": {
+             "type": "number",
+             "minimum": 0
+            }
+           }
+          },
+          "attempt": {
+           "type": "string",
+           "maxLength": 160
+          },
+          "reconnect": {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "attempt": {
+             "type": "integer",
+             "minimum": 1,
+             "maximum": 20
+            },
+            "of": {
+             "type": "integer",
+             "minimum": 1,
+             "maximum": 20
+            },
+            "startedAt": {
+             "type": "integer",
+             "minimum": 0,
+             "maximum": 9007199254740991
+            },
+            "nextAt": {
+             "anyOf": [
+              {
+               "type": "integer",
+               "minimum": 0,
+               "maximum": 9007199254740991
+              },
+              {
+               "type": "null"
+              }
+             ]
+            }
+           },
+           "required": [
+            "machine",
+            "attempt",
+            "of",
+            "startedAt",
+            "nextAt"
+           ]
+          }
+         },
+         "required": [
+          "kind",
+          "reason",
+          "from",
+          "to",
+          "stepId",
+          "phase",
+          "elapsedMs",
+          "steps"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "state"
+          },
+          "phase": {
+           "type": "string",
+           "enum": [
+            "idle",
+            "preparing",
+            "running",
+            "waiting"
+           ]
+          },
+          "stage": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "machine": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 80
+              },
+              "provider": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "account": {
+               "type": "string",
+               "maxLength": 80
+              },
+              "model": {
+               "type": "string",
+               "maxLength": 80
+              }
+             },
+             "required": [
+              "machine"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "stepId": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "profileId": {
+           "type": "string",
+           "maxLength": 120
+          }
+         },
+         "required": [
+          "kind",
+          "phase",
+          "stage"
+         ]
+        }
+       ]
+      }
+     },
+     "retryAs": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "limit"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "attachmentPaths": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "from": {
+          "type": "string",
+          "minLength": 1
+         },
+         "to": {
+          "type": "string",
+          "minLength": 1
+         }
+        },
+        "required": [
+         "from",
+         "to"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "storagePaths": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "from": {
+          "type": "string",
+          "minLength": 1
+         },
+         "to": {
+          "type": "string",
+          "minLength": 1
+         }
+        },
+        "required": [
+         "from",
+         "to"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "homePaths": {
+      "anyOf": [
+       {
+        "maxItems": 8,
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "from": {
+           "type": "string",
+           "minLength": 1
+          },
+          "to": {
+           "type": "string",
+           "minLength": 1
+          }
+         },
+         "required": [
+          "from",
+          "to"
+         ]
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "ok",
+     "message",
+     "cwd",
+     "notes"
+    ]
+   }
+  ]
+ },
+ "answerConfirmationOutputSchema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "next": {
+    "type": "string",
+    "enum": [
+     "continue",
+     "refresh",
+     "refuse"
+    ]
+   },
+   "message": {
+    "default": "",
+    "type": "string"
+   },
+   "retryable": {
+    "default": false,
+    "type": "boolean"
+   },
+   "retryAs": {
+    "type": "string",
+    "enum": [
+     "limit",
+     "overload"
+    ]
+   },
+   "notes": {
+    "default": [],
+    "type": "array",
+    "items": {
+     "oneOf": [
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "switch"
+        },
+        "plan": {
+         "type": "object",
+         "properties": {
+          "profile": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "attempts": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "position": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             },
+             "stage": {
+              "type": "object",
+              "properties": {
+               "machine": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+               },
+               "provider": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "account": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "model": {
+                "type": "string",
+                "maxLength": 80
+               }
+              },
+              "required": [
+               "machine"
+              ]
+             },
+             "differentModel": {
+              "type": "boolean"
+             },
+             "status": {
+              "type": "string",
+              "enum": [
+               "selected",
+               "exhausted",
+               "unknown",
+               "offline",
+               "busy",
+               "owner-skipped",
+               "reserve",
+               "excluded",
+               "no-model",
+               "subthread",
+               "unavailable",
+               "deferred",
+               "preparation-failed",
+               "above-ceiling",
+               "acp-local-only"
+              ]
+             },
+             "reason": {
+              "type": "string",
+              "maxLength": 120
+             },
+             "window": {
+              "type": "string",
+              "maxLength": 60
+             },
+             "resetsAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             }
+            },
+            "required": [
+             "position",
+             "stage",
+             "differentModel",
+             "status"
+            ]
+           }
+          }
+         },
+         "required": [
+          "profile",
+          "attempts"
+         ]
+        },
+        "reason": {
+         "type": "string",
+         "enum": [
+          "limit",
+          "return",
+          "unavailable",
+          "auth",
+          "error",
+          "manual",
+          "start",
+          "removed"
+         ]
+        },
+        "from": {
+         "anyOf": [
+          {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "provider": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "account": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "model": {
+             "type": "string",
+             "maxLength": 80
+            }
+           },
+           "required": [
+            "machine"
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "to": {
+         "type": "object",
+         "properties": {
+          "machine": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 80
+          },
+          "provider": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "account": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "model": {
+           "type": "string",
+           "maxLength": 80
+          }
+         },
+         "required": [
+          "machine"
+         ]
+        },
+        "resetAt": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "stepId": {
+         "type": "string",
+         "maxLength": 120
+        },
+        "window": {
+         "type": "string",
+         "maxLength": 60
+        },
+        "timeZone": {
+         "type": "string",
+         "maxLength": 64
+        }
+       },
+       "required": [
+        "kind",
+        "reason",
+        "from",
+        "to",
+        "stepId"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "sync"
+        },
+        "from": {
+         "type": "string",
+         "maxLength": 80
+        },
+        "to": {
+         "type": "string",
+         "maxLength": 80
+        },
+        "ms": {
+         "type": "number",
+         "minimum": 0
+        },
+        "ok": {
+         "type": "boolean"
+        },
+        "detail": {
+         "type": "string",
+         "maxLength": 300
+        }
+       },
+       "required": [
+        "kind",
+        "from",
+        "to",
+        "ms",
+        "ok"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "attachments"
+        },
+        "plan": {
+         "type": "object",
+         "properties": {
+          "profile": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "attempts": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "position": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             },
+             "stage": {
+              "type": "object",
+              "properties": {
+               "machine": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+               },
+               "provider": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "account": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "model": {
+                "type": "string",
+                "maxLength": 80
+               }
+              },
+              "required": [
+               "machine"
+              ]
+             },
+             "differentModel": {
+              "type": "boolean"
+             },
+             "status": {
+              "type": "string",
+              "enum": [
+               "selected",
+               "exhausted",
+               "unknown",
+               "offline",
+               "busy",
+               "owner-skipped",
+               "reserve",
+               "excluded",
+               "no-model",
+               "subthread",
+               "unavailable",
+               "deferred",
+               "preparation-failed",
+               "above-ceiling",
+               "acp-local-only"
+              ]
+             },
+             "reason": {
+              "type": "string",
+              "maxLength": 120
+             },
+             "window": {
+              "type": "string",
+              "maxLength": 60
+             },
+             "resetsAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             }
+            },
+            "required": [
+             "position",
+             "stage",
+             "differentModel",
+             "status"
+            ]
+           }
+          }
+         },
+         "required": [
+          "profile",
+          "attempts"
+         ]
+        },
+        "stage": {
+         "type": "object",
+         "properties": {
+          "machine": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 80
+          },
+          "provider": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "account": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "model": {
+           "type": "string",
+           "maxLength": 80
+          }
+         },
+         "required": [
+          "machine"
+         ]
+        },
+        "stepId": {
+         "type": "string",
+         "maxLength": 120
+        },
+        "label": {
+         "type": "string",
+         "maxLength": 80
+        },
+        "ms": {
+         "type": "number",
+         "minimum": 0
+        }
+       },
+       "required": [
+        "kind",
+        "stage",
+        "stepId",
+        "label",
+        "ms"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "run"
+        },
+        "plan": {
+         "type": "object",
+         "properties": {
+          "profile": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "attempts": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "position": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             },
+             "stage": {
+              "type": "object",
+              "properties": {
+               "machine": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+               },
+               "provider": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "account": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "model": {
+                "type": "string",
+                "maxLength": 80
+               }
+              },
+              "required": [
+               "machine"
+              ]
+             },
+             "differentModel": {
+              "type": "boolean"
+             },
+             "status": {
+              "type": "string",
+              "enum": [
+               "selected",
+               "exhausted",
+               "unknown",
+               "offline",
+               "busy",
+               "owner-skipped",
+               "reserve",
+               "excluded",
+               "no-model",
+               "subthread",
+               "unavailable",
+               "deferred",
+               "preparation-failed",
+               "above-ceiling",
+               "acp-local-only"
+              ]
+             },
+             "reason": {
+              "type": "string",
+              "maxLength": 120
+             },
+             "window": {
+              "type": "string",
+              "maxLength": 60
+             },
+             "resetsAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             }
+            },
+            "required": [
+             "position",
+             "stage",
+             "differentModel",
+             "status"
+            ]
+           }
+          }
+         },
+         "required": [
+          "profile",
+          "attempts"
+         ]
+        },
+        "stage": {
+         "type": "object",
+         "properties": {
+          "machine": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 80
+          },
+          "provider": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "account": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "model": {
+           "type": "string",
+           "maxLength": 80
+          }
+         },
+         "required": [
+          "machine"
+         ]
+        },
+        "stepId": {
+         "type": "string",
+         "maxLength": 120
+        }
+       },
+       "required": [
+        "kind",
+        "stage",
+        "stepId"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "wait"
+        },
+        "cause": {
+         "type": "string",
+         "enum": [
+          "reset",
+          "offline",
+          "recheck"
+         ]
+        },
+        "until": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "note": {
+         "type": "string",
+         "maxLength": 300
+        },
+        "stepId": {
+         "type": "string",
+         "maxLength": 120
+        }
+       },
+       "required": [
+        "kind",
+        "cause"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "problem"
+        },
+        "message": {
+         "type": "string",
+         "maxLength": 300
+        },
+        "stage": {
+         "type": "object",
+         "properties": {
+          "machine": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 80
+          },
+          "provider": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "account": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "model": {
+           "type": "string",
+           "maxLength": 80
+          }
+         },
+         "required": [
+          "machine"
+         ]
+        },
+        "stepId": {
+         "type": "string",
+         "maxLength": 120
+        },
+        "note": {
+         "type": "string",
+         "maxLength": 300
+        }
+       },
+       "required": [
+        "kind",
+        "message"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "notice"
+        },
+        "message": {
+         "type": "string",
+         "maxLength": 300
+        },
+        "stepId": {
+         "type": "string",
+         "maxLength": 120
+        }
+       },
+       "required": [
+        "kind",
+        "message"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "prep"
+        },
+        "plan": {
+         "type": "object",
+         "properties": {
+          "profile": {
+           "type": "string",
+           "maxLength": 120
+          },
+          "attempts": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "position": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             },
+             "stage": {
+              "type": "object",
+              "properties": {
+               "machine": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+               },
+               "provider": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "account": {
+                "type": "string",
+                "maxLength": 80
+               },
+               "model": {
+                "type": "string",
+                "maxLength": 80
+               }
+              },
+              "required": [
+               "machine"
+              ]
+             },
+             "differentModel": {
+              "type": "boolean"
+             },
+             "status": {
+              "type": "string",
+              "enum": [
+               "selected",
+               "exhausted",
+               "unknown",
+               "offline",
+               "busy",
+               "owner-skipped",
+               "reserve",
+               "excluded",
+               "no-model",
+               "subthread",
+               "unavailable",
+               "deferred",
+               "preparation-failed",
+               "above-ceiling",
+               "acp-local-only"
+              ]
+             },
+             "reason": {
+              "type": "string",
+              "maxLength": 120
+             },
+             "window": {
+              "type": "string",
+              "maxLength": 60
+             },
+             "resetsAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             }
+            },
+            "required": [
+             "position",
+             "stage",
+             "differentModel",
+             "status"
+            ]
+           }
+          }
+         },
+         "required": [
+          "profile",
+          "attempts"
+         ]
+        },
+        "resetAt": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "window": {
+         "type": "string",
+         "maxLength": 60
+        },
+        "reason": {
+         "type": "string",
+         "enum": [
+          "limit",
+          "return",
+          "unavailable",
+          "auth",
+          "error",
+          "manual",
+          "start",
+          "removed"
+         ]
+        },
+        "from": {
+         "anyOf": [
+          {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "provider": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "account": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "model": {
+             "type": "string",
+             "maxLength": 80
+            }
+           },
+           "required": [
+            "machine"
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "to": {
+         "type": "object",
+         "properties": {
+          "machine": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 80
+          },
+          "provider": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "account": {
+           "type": "string",
+           "maxLength": 80
+          },
+          "model": {
+           "type": "string",
+           "maxLength": 80
+          }
+         },
+         "required": [
+          "machine"
+         ]
+        },
+        "stepId": {
+         "type": "string",
+         "maxLength": 120
+        },
+        "phase": {
+         "type": "string",
+         "maxLength": 120
+        },
+        "elapsedMs": {
+         "type": "number",
+         "minimum": 0
+        },
+        "steps": {
+         "maxItems": 20,
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "label": {
+            "type": "string",
+            "maxLength": 80
+           },
+           "ms": {
+            "type": "number",
+            "minimum": 0
+           },
+           "state": {
+            "type": "string",
+            "enum": [
+             "running",
+             "done",
+             "failed"
+            ]
+           }
+          },
+          "required": [
+           "label",
+           "ms",
+           "state"
+          ]
+         }
+        },
+        "sync": {
+         "type": "object",
+         "properties": {
+          "files": {
+           "type": "number",
+           "minimum": 0
+          },
+          "done": {
+           "type": "number",
+           "minimum": 0
+          },
+          "bytes": {
+           "type": "number",
+           "minimum": 0
+          }
+         }
+        },
+        "attempt": {
+         "type": "string",
+         "maxLength": 160
+        },
+        "reconnect": {
+         "type": "object",
+         "properties": {
+          "machine": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 80
+          },
+          "attempt": {
+           "type": "integer",
+           "minimum": 1,
+           "maximum": 20
+          },
+          "of": {
+           "type": "integer",
+           "minimum": 1,
+           "maximum": 20
+          },
+          "startedAt": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          "nextAt": {
+           "anyOf": [
+            {
+             "type": "integer",
+             "minimum": 0,
+             "maximum": 9007199254740991
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "machine",
+          "attempt",
+          "of",
+          "startedAt",
+          "nextAt"
+         ]
+        }
+       },
+       "required": [
+        "kind",
+        "reason",
+        "from",
+        "to",
+        "stepId",
+        "phase",
+        "elapsedMs",
+        "steps"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "const": "state"
+        },
+        "phase": {
+         "type": "string",
+         "enum": [
+          "idle",
+          "preparing",
+          "running",
+          "waiting"
+         ]
+        },
+        "stage": {
+         "anyOf": [
+          {
+           "type": "object",
+           "properties": {
+            "machine": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 80
+            },
+            "provider": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "account": {
+             "type": "string",
+             "maxLength": 80
+            },
+            "model": {
+             "type": "string",
+             "maxLength": 80
+            }
+           },
+           "required": [
+            "machine"
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "stepId": {
+         "type": "string",
+         "maxLength": 120
+        },
+        "profileId": {
+         "type": "string",
+         "maxLength": 120
+        }
+       },
+       "required": [
+        "kind",
+        "phase",
+        "stage"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "required": [
+   "next"
+  ]
+ }
+}
