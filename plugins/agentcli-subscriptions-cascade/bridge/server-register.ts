@@ -18,6 +18,7 @@ import { formatResolve, lastReasoningLevel, resolveRequest } from '../resolve.ts
 import { createRouteJobs } from './route-jobs.ts';
 import { DEFAULT_ADOPT_PROMPT, formatNativeAdopt, runNativeAdopt, seedFor, sessionFromEvents, type AdoptSeed, type NativeAdoptPorts, type SeedStore } from './adopt-native.ts';
 import { randomUUID } from 'node:crypto';
+import { FailureWatch, eventsFromOutput, setFailureLogSink, type FailureEvent } from '../failures.ts';
 import { digestMap, nativeBridgeStatus, type NativeBridgeStatus } from './digests.ts';
 import { executorRpcContract, PROVIDER_RETRY_AVAILABILITY, retryAvailabilityContract, type LimitObservation } from './route-contract.ts';
 import type { Consent } from '../consent.ts';
@@ -426,8 +427,53 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     warn: message => bb.log.warn(message),
     ...consentAndHandoffPorts(bb),
   });
-  const routeJobs = createRouteJobs((input: Parameters<RouteService['routeTurn']>[0]) => routes.routeTurn(input));
-  const syncJobs = createRouteJobs((input: Parameters<RouteService['syncTurn']>[0]) => routes.syncTurn(input));
+  // 0.6.17: «Фиксер сбоев» — повторяющиеся сбои каскада запускают тред-фиксер в проекте bb-config.
+  const FIXER_KEY = 'fixer:state';
+  const FIXER_PROJECT = 'bb-config';
+  const fixer = new FailureWatch({
+    enabled: async () => (await deps.loadConfig()).policies.failureFixer !== false,
+    load: () => bb.storage.kv.get<unknown>(FIXER_KEY),
+    save: async state => { await bb.storage.kv.set(FIXER_KEY, state); },
+    log: line => bb.log.warn(line),
+    version: async () => {
+      const result = rec(await bb.sdk.plugins.list());
+      const self = (Array.isArray(result.plugins) ? result.plugins as unknown[] : []).map(rec).find(p => p.id === 'agentcli-subscriptions-cascade');
+      return typeof self?.version === 'string' ? self.version : '?';
+    },
+    timeZone: async () => (await deps.loadConfig()).policies.ownerTimeZone,
+    spawn: async ({ title, prompt }) => {
+      const list = await bb.sdk.projects.list() as unknown;
+      const projects = (Array.isArray(list) ? list : Array.isArray(rec(list).projects) ? rec(list).projects as unknown[] : []).map(rec);
+      const project = projects.find(p => p.name === FIXER_PROJECT);
+      if (typeof project?.id !== 'string') throw new Error(`проект ${FIXER_PROJECT} не найден в BB`);
+      const r = rec(await bb.sdk.threads.spawn({ projectId: project.id, environment: { type: 'project-default' }, providerId: deps.providerId, title, prompt } as never));
+      const t = rec(r.thread ?? r);
+      if (typeof t.id !== 'string') throw new Error('BB не вернул ID треда-фиксера');
+      return t.id;
+    },
+  });
+  const reportFailure = (event: FailureEvent) => { void fixer.report(event); };
+  setFailureLogSink(reportFailure);
+  bb.onDispose(() => setFailureLogSink(null));
+  /** Вызов RPC хода с учётом сбоев: ответ и ошибка уходят наружу как были. */
+  function watched<I extends { threadId?: string }, O>(method: 'routeTurn' | 'syncTurn' | 'finishTurn', run: (input: I) => Promise<O>, errorKind: FailureEvent['kind']) {
+    return async (input: I): Promise<O> => {
+      const threadId = typeof input?.threadId === 'string' ? input.threadId : null;
+      try {
+        const out = await run(input);
+        try { for (const event of eventsFromOutput(method, out, threadId, Date.now())) reportFailure(event); } catch { /* сборщик не мешает ходу */ }
+        return out;
+      } catch (error) {
+        reportFailure({ kind: errorKind, text: `${method} failed: ${error instanceof Error ? error.message : String(error)}`, threadId, at: Date.now() });
+        throw error;
+      }
+    };
+  }
+  const routeTurnWatched = watched('routeTurn', (input: Parameters<RouteService['routeTurn']>[0]) => routes.routeTurn(input), 'route-error');
+  const syncTurnWatched = watched('syncTurn', (input: Parameters<RouteService['syncTurn']>[0]) => routes.syncTurn(input), 'sync-error');
+  const finishTurnWatched = watched('finishTurn', (input: Parameters<RouteService['finishTurn']>[0]) => routes.finishTurn(input), 'finish-error');
+  const routeJobs = createRouteJobs((input: Parameters<RouteService['routeTurn']>[0]) => routeTurnWatched(input));
+  const syncJobs = createRouteJobs((input: Parameters<RouteService['syncTurn']>[0]) => syncTurnWatched(input));
 
   /** Подмена квоты треда: `spec` пустой — только показать; clear — снять перед записью. */
   async function applyTestQuota(threadId: string, spec: string, clear: boolean): Promise<{ config: CascadeConfig } | { error: string }> {
@@ -453,14 +499,14 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       return { threadId, steps: result.config.testQuota.threads[threadId] ?? null };
     },
     // С `async` (запускатель 0.3.0+) — ответ не дольше ~20 с, дальше опрос по билету.
-    routeTurn: input => (input.async ? routeJobs.start(input) : routes.routeTurn(input)),
+    routeTurn: input => (input.async ? routeJobs.start(input) : routeTurnWatched(input)),
     routeTurnResult: ({ ticket }) => routeJobs.result(ticket),
-    finishTurn: input => routes.finishTurn(input),
+    finishTurn: input => finishTurnWatched(input),
     threadStatus: ({ threadId }) => routes.threadStatus(threadId),
     turnProgress: async ({ threadId }) => ({ note: routes.turnProgress(threadId) }),
     turnLimits: input => routes.turnLimits(input),
     turnModelUnavailable: input => routes.turnModelUnavailable(input),
-    syncTurn: input => input.async ? syncJobs.start(input) : routes.syncTurn(input),
+    syncTurn: input => input.async ? syncJobs.start(input) : syncTurnWatched(input),
     syncTurnResult: ({ ticket }) => syncJobs.result(ticket),
     answerConfirmation: input => routes.answerConfirmation(input),
     chooseProfile: input => routes.chooseProfile(input),
@@ -556,6 +602,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       { name: 'gc', summary: 'Убрать реплики и сессии Mutagen архивированных и удалённых тредов (опора не трогается)', usage: 'bb subscriptions-cascade gc [--dry-run] [--machine <hostId|имя>] [--json]' },
       { name: 'test-bridge', summary: 'Приёмка S13: считать штатный мост несовместимым (без правки BB)', usage: 'bb subscriptions-cascade test-bridge --incompatible|--compatible' },
       { name: 'resolve', summary: 'Просьба «Codex 6.2 на Tru», «на аккаунте vclaude» → закреплённая ступень каскада (pin:…), кандидаты или запасной путь', usage: 'bb subscriptions-cascade resolve "<просьба>" [--json]' },
+      { name: 'fixer', summary: 'Фиксер сбоев: замеченные сбои, запущенные фиксеры; simulate — подставной сбой для проверки', usage: 'bb subscriptions-cascade fixer [status] [--json] · simulate --text "<текст сбоя>" [--kind refusal|route-error|finish-error|sync-error|replica|sync-rpc] [--host <hostId>] [--thread <id>] [--blocking]' },
       { name: 'limits', summary: 'Лимиты по ступеням: состояние, процент или остаток, источник, причина «неизвестно» — то, что видит каскад', usage: 'bb subscriptions-cascade limits [--refresh] [--json]' },
       { name: 'check', summary: 'Готовность ступеней: машина, CLI и вход, лимиты и сверка с Thread Account Usage, модели, общий путь, Mutagen, SSH', usage: 'bb subscriptions-cascade check [--step <id>|--host <id|имя>] [--json]' },
       { name: 'adopt', summary: 'Перевести треды в каскад (Handoff) и снять автоповтор у исходных', usage: 'bb subscriptions-cascade adopt --stuck|--thread <id>|--project <id> [--dry-run] [--model <профиль>] [--json] · --native --thread <id> [--model <профиль>] [--prompt <текст>] [--wait <сек>] [--dry-run] — та же сессия Claude в треде каскада, то же окружение' },
@@ -632,6 +679,27 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
         const result = resolveRequest({ config, accounts: deps.accounts(), hosts: deps.hosts?.() ?? [], blocked: deps.blockedModel, text, parentEffort, parentWorkspace, briefRequired: childRule?.profileId === 'subthread-codex' });
         if (rest.includes('--json')) return { exitCode: 0, stdout: `${JSON.stringify(result)}\n` };
         return { exitCode: 0, stdout: formatResolve(result) };
+      }
+      if (command === 'fixer') {
+        const [sub = 'status', ...args] = rest;
+        const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 && typeof args[i + 1] === 'string' ? args[i + 1] : null; };
+        if (sub === 'simulate') {
+          const text = opt('--text');
+          if (!text) return { exitCode: 2, stderr: 'нужен --text "<текст сбоя>"\n' };
+          const kinds = ['refusal', 'route-error', 'finish-error', 'sync-error', 'replica', 'sync-rpc'] as const;
+          const kind = (kinds as readonly string[]).includes(opt('--kind') ?? '') ? opt('--kind') as FailureEvent['kind'] : 'refusal';
+          const result = await fixer.report({ kind, text, hostId: opt('--host'), threadId: opt('--thread'), blocking: args.includes('--blocking'), at: Date.now() });
+          const state = await fixer.status();
+          const entry = result?.signature ? state.signatures[result.signature] : undefined;
+          return { exitCode: 0, stdout: `${JSON.stringify({ result: result ? { action: result.action, reason: result.reason, signature: result.signature } : null, fixerThreadId: entry?.fixerThreadId ?? null, hits: entry?.hits.length ?? 0 })}\n` };
+        }
+        if (sub !== 'status') return { exitCode: 2, stderr: 'fixer status | simulate --text "…"\n' };
+        const state = await fixer.status();
+        const enabled = (await deps.loadConfig()).policies.failureFixer !== false;
+        if (args.includes('--json')) return { exitCode: 0, stdout: `${JSON.stringify({ enabled, ...state })}\n` };
+        const lines = [`Фиксер сбоев: ${enabled ? 'включён' : 'выключен'}; запусков за сутки: ${state.spawns.length}`];
+        for (const [sig, e] of Object.entries(state.signatures)) lines.push(`- ${e.hits.length}× ${sig.slice(0, 160)}${e.fixerThreadId ? ` → фиксер ${e.fixerThreadId}` : e.fixerAt ? ' → фиксер запускается' : ''}`);
+        return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
       }
       if (command === 'limits') {
         if (!deps.limits) return { exitCode: 2, stderr: 'отчёт о лимитах недоступен\n' };

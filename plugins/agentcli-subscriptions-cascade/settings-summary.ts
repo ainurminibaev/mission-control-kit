@@ -12,7 +12,7 @@ export const PROBLEM_STATUSES: readonly CellStatus[] = ['unmatched', 'ambiguous'
 const DEFAULT_POLICIES = policiesSchema.parse({});
 const DEFAULT_FILES = filesSchema.parse({});
 /** Правила, которые видны в «Дополнительно». Бюджет чтения и перепроверка — служебные, на экран не выводятся. */
-export const POLICY_KEYS = ['subthreadsUseOtherMachines', 'returnAfterMinutes', 'exhaustedWaitHours', 'minRemainingPercent', 'positiveFreshSeconds', 'executionMode', 'ownerTimeZone'] as const;
+export const POLICY_KEYS = ['subthreadsUseOtherMachines', 'returnAfterMinutes', 'exhaustedWaitHours', 'minRemainingPercent', 'positiveFreshSeconds', 'executionMode', 'ownerTimeZone', 'failureFixer'] as const;
 export type PolicyKey = typeof POLICY_KEYS[number];
 
 export function plural(n: number, one: string, few: string, many: string): string {

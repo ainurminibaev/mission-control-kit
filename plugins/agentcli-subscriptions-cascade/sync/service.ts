@@ -19,6 +19,7 @@ import { syncHostContract } from './contract.ts';
 import { runGc, threadFromWorkspace, type GcOptions, type GcPorts, type GcReport, type ThreadRecord, type UnitRecord } from './gc.ts';
 import { symlinkModeFor, type SyncModeExt } from './mutagen.ts';
 import { projectRoot, projectSlug, syncRpcStep, SyncOrchestrator, type ProjectSyncState, type SyncHostCall, type SyncMachine, type SyncProgress, type SyncProjectContext, type SyncResult, type SyncStepRef, type SyncThreadRef } from './orchestrator.ts';
+import { noteFailureLine } from '../failures.ts';
 
 /** Тред для синхронизации: проект и рабочая папка треда на опоре (worktree), если известна. */
 export interface SyncThreadInput { threadId: string; projectId: string; workspace?: string | null }
@@ -245,7 +246,7 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
     const timeoutMs = syncCallTimeoutMs(method, input);
     const signal = AbortSignal.timeout(timeoutMs);
     return diagnosedRpc({
-      hostId, method, signal, step: syncRpcStep.getStore()?.step ?? method, log: line => bb.log.warn(line),
+      hostId, method, signal, step: syncRpcStep.getStore()?.step ?? method, log: line => { bb.log.warn(line); noteFailureLine(line); },
       // 0.6.6: срок вызова BB — свой (по умолчанию 30 с, потом рабочий процесс хоста убивается
       // SIGKILL). AbortSignal его не продлевает: без timeoutMs flush R дольше 30 с обрывался.
       call: () => { signal.throwIfAborted(); return client.call(method, input, { hostId, signal, timeoutMs }) as never; },
@@ -324,7 +325,7 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
   const orchestrator = new SyncOrchestrator({
     call,
     context,
-    log: line => bb.log.info(line),
+    log: line => { bb.log.info(line); noteFailureLine(line); },
     store: {
       get: id => bb.storage.kv.get<ProjectSyncState>(STATE_KEY(id)),
       set: (id, state) => bb.storage.kv.set(STATE_KEY(id), state),

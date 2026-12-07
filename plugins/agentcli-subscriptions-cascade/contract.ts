@@ -201,6 +201,11 @@ export const policiesSchema = z.object({
    * (`ownerNotice`). Не задан — пояс процесса сервера BB, как раньше.
    */
   ownerTimeZone: z.string().max(64).refine(isTimeZone, 'неизвестный часовой пояс').optional(),
+  /**
+   * 0.6.17: «Фиксер сбоев» — повторяющийся сбой каскада запускает в проекте bb-config тред-фиксер,
+   * он присылает владельцу в Telegram разбор и предложение (failures.ts). Выключено — только журнал.
+   */
+  failureFixer: z.boolean().default(true),
 });
 export type Policies = z.infer<typeof policiesSchema>;
 

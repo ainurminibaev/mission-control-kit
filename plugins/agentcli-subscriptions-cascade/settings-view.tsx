@@ -490,6 +490,10 @@ function Advanced({ draft, set }: { draft: CascadeConfig; set(patch: Partial<Cas
           <Switch checked={p.subthreadsUseOtherMachines} label="Подтреды могут тратить лимит других машин" onChange={v => put({ subthreadsUseOtherMachines: v })} />
           <span>Подтреды могут тратить лимит других машин{changed.has('subthreadsUseOtherMachines') && <ChangedMark />}</span>
         </div>
+        <div className="asc-row asc-span">
+          <Switch checked={p.failureFixer} label="Фиксер сбоев" onChange={v => put({ failureFixer: v })} />
+          <span title="Повторяющийся сбой каскада (2 раза за 6 ч или блокирующий отказ хода) запускает в проекте bb-config тред-фиксер: он разбирается без правки кода и присылает в Telegram что случилось, почему и что предлагает. Одна сигнатура — не чаще раза в сутки, не больше 5 фиксеров в сутки.">Фиксер сбоев: разбор повторяющихся сбоев в Telegram{changed.has('failureFixer') && <ChangedMark />}</span>
+        </div>
       </div>
       <TestQuotaView draft={draft} set={set} />
     </div>
