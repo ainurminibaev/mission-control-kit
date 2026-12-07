@@ -486,7 +486,7 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
       armIdle();
       // 0.4.1: ход на чужой машине — строка «где я выполняюсь» в конец сообщения хода.
       // 0.6.16: вторая строка — отдельным полем (whereNoteMore), чтобы старые запускатели её не проверяли.
-      const where = [route.whereNote, route.whereNoteMore].filter(Boolean).join('\n');
+      const where = [route.whereNote, route.whereNoteMore, route.whereNoteFolder].filter(Boolean).join('\n');
       if (where && !childExit) {
         const input = claudeInputReceipt(message, line);
         const goal = claudeGoalLine(input.line);

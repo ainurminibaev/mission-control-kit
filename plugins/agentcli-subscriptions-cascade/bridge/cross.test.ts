@@ -20,7 +20,7 @@ import { CONFIRM_KIND } from '../timeline/contract.ts';
 import { createTimelineFeed } from './feed.ts';
 import { buildHandoff, type ThreadEventRow } from './handoff.ts';
 import type { ConfirmPrompt, NativeSessions, RouteTurnOutput } from './route-contract.ts';
-import { createRouteService, type RouteDeps, type StoredThreadState } from './route-service.ts';
+import { createRouteService, steerAttachmentNames, whereFolderLine, type RouteDeps, type StoredThreadState } from './route-service.ts';
 import { createCascadeBridge, type ServerPort } from './wrapper.ts';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
@@ -32,7 +32,7 @@ function cfg(): CascadeConfig {
   return { ...c, policies: { ...c.policies, executionMode: 'provider' } };
 }
 
-function fixture(options: { health?: Record<string, ReturnType<typeof exhausted> | typeof ok>; now?: () => number; events?: ThreadEventRow[]; deliver?: NonNullable<RouteDeps['sync']>['deliverServerAttachments'] } = {}) {
+function fixture(options: { health?: Record<string, ReturnType<typeof exhausted> | typeof ok>; now?: () => number; events?: ThreadEventRow[]; deliver?: NonNullable<RouteDeps['sync']>['deliverServerAttachments']; copy?: NonNullable<RouteDeps['sync']>['copyThreadAttachments'] } = {}) {
   const store = new Map<string, StoredThreadState>();
   const project = new Map<string, Consent[]>();
   let now = NOW;
@@ -50,6 +50,7 @@ function fixture(options: { health?: Record<string, ReturnType<typeof exhausted>
       prepareTurn: async () => ({ ok: true, cwd: '/opt/bbfs/proj', env: {}, timings: [], notices: [] }),
       finishTurn: async () => ({ ok: true, cwd: '/opt/bbfs/proj', env: {}, timings: [], notices: [] }),
       ...(options.deliver ? { deliverServerAttachments: options.deliver } : {}),
+      ...(options.copy ? { copyThreadAttachments: options.copy } : {}),
     },
     now: () => now,
     projectConsents: async id => project.get(id) ?? [],
@@ -1042,4 +1043,36 @@ test('0.6.15: картинки недоставленных сообщений �
   await send('retry', retryInput, { retryOf: 'refused' });
   assert.match(delivered[0]!, /Смотри/u);
   assert.deepEqual(calls, [['thr_1', 'proj_1', TRU, ['image-1796637402337-voksxv.png']]], 'только имя без папки, на машину треда');
+});
+
+test('0.6.17: картинка из сообщения во время хода — на машину ступени до передачи агенту', async () => {
+  const calls: unknown[][] = [];
+  const f = fixture({
+    deliver: async (...args) => { calls.push(['deliver', ...args]); return { delivered: [...args[3]], missing: [] }; },
+    copy: async (...args) => { calls.push(['copy', ...args]); return null as never; },
+  });
+  f.store.set('thr_1', {
+    engine: { threadId: 'thr_1', projectId: 'proj_1', turnId: '', isSubthread: false, homeHostId: TRU, currentStepId: UA_CODEX, switchedAt: null, waitingSince: null, consents: [], skippedStepIds: [] },
+    profileId: 'auto', lastRun: { stepId: UA_CODEX, hostId: 'host_ua', providerId: 'codex', modelId: null, at: NOW - 60_000 }, pendingFlushHostId: null,
+  });
+  const input = [{ type: 'text', text: 'Какого цвета?' }, { type: 'localImage', path: '/home/bb/x/thread-storage/thr_1/Attachments/image-1-a.png' }];
+  await f.routes.stageTurnInput({ threadId: 'thr_1', requestId: 'steer-1', input, steer: true });
+  assert.deepEqual(calls, [['deliver', 'thr_1', 'proj_1', TRU, ['image-1-a.png']], ['copy', 'thr_1', TRU, 'host_ua']]);
+  calls.length = 0;
+  // Сообщение без вложений и обычный ход (вложения переносит routeTurn) — без копирования.
+  await f.routes.stageTurnInput({ threadId: 'thr_1', requestId: 'steer-2', input: [{ type: 'text', text: 'ещё' }], steer: true });
+  await f.routes.stageTurnInput({ threadId: 'thr_1', requestId: 'start-3', input });
+  assert.deepEqual(calls, []);
+});
+
+test('0.6.17: имена вложений во вводе и строка о папке проекта на ступени', () => {
+  assert.deepEqual(steerAttachmentNames([
+    { type: 'localImage', path: '/t/Attachments/a.png' }, { type: 'localImage', path: 'b.png' }, { type: 'localImage', path: '/etc/passwd' },
+    { type: 'text', text: '[Attached file: /t/Attachments/c.pdf]' }, { type: 'localImage', path: '/t/Attachments/../x.png' },
+  ]), ['a.png', 'b.png', 'c.pdf']);
+  const line = whereFolderLine('UA', '/opt/bbfs/p', ['/srv/projects/p', '/opt/bbfs/p']);
+  assert.match(line, /`\/opt\/bbfs\/p`/u);
+  assert.match(line, /`\/srv\/projects\/p` — с машины треда/u);
+  assert.ok(`[${line}]`.length <= 600);
+  assert.doesNotMatch(whereFolderLine('UA', '/opt/bbfs/p', ['/opt/bbfs/p']), /машины треда/u);
 });

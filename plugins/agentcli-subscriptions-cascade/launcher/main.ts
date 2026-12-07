@@ -828,7 +828,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
       await sendFeed(io, threadId, r.notes);
     },
     log: line => logLine(io, line),
-    whereNote: [route.whereNote, route.whereNoteMore].filter(Boolean).join('\n') || null,
+    whereNote: [route.whereNote, route.whereNoteMore, route.whereNoteFolder].filter(Boolean).join('\n') || null,
     images: route.local ? null : remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
       (path, local) => fetchStageImage(io, threadId, runRoute.hostId, path, local), undefined, line => logLine(io, line)),
     // Лимит Codex из хода — сразу на сервер (ступень помечается исчерпанной, монитор узнаёт квоту).

@@ -156,6 +156,8 @@ export const routeTurnOutputSchema = z.discriminatedUnion('action', [
     whereNote: z.string().max(600).nullable().optional(),
     /** 0.6.16: вторая строка «где я выполняюсь» (поле новое — старые запускатели его не проверяют и не видят). */
     whereNoteMore: z.string().max(600).nullable().optional(),
+    /** 0.6.17: третья строка — папка проекта на машине ступени (поле новое, старые запускатели его не видят). */
+    whereNoteFolder: z.string().max(600).nullable().optional(),
     stage: stageLabelSchema,
     notes: z.array(routeNoteSchema).default([]),
     /**

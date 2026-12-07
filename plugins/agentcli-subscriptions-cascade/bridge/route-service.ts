@@ -449,6 +449,41 @@ export function whereMoreLine(execLabel: string, homeLabel: string): string {
   return `\`bb secret request --write-env\` и \`bb connect expose\` всегда действуют на ${homeLabel} (машине треда), не здесь: файл секрета пишется там, открывается порт там. Секрет или порт нужен на ${execLabel} — запусти подтред на ней (\`bb thread spawn --machine <id> --environment <папка проекта там>\`) и делай это в нём.`;
 }
 
+/** 0.6.17: имена файлов-вложений во вводе BB (картинки `localImage`, «[Attached file: …]») из папки Attachments или без папки. */
+export function steerAttachmentNames(input: readonly Record<string, unknown>[]): string[] {
+  const names = new Set<string>();
+  const take = (path: string) => {
+    const parts = path.split(/[\\/]/u);
+    const name = parts[parts.length - 1] ?? '';
+    if (parts.length === 1 || parts[parts.length - 2] === 'Attachments') {
+      const ok = attachmentFileName(name);
+      if (ok) names.add(ok);
+    }
+  };
+  for (const item of input) {
+    if (item.type === 'localImage' && typeof item.path === 'string') take(item.path);
+    if (item.type === 'text' && typeof item.text === 'string') {
+      for (const m of item.text.matchAll(/^\[Attached file(?: |: )([^\]\n]+)\]/gmu)) take(m[1]!.trim());
+    }
+  }
+  return [...names];
+}
+
+const attachmentFileName = (value: string): string | null =>
+  /^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,200}$/u.test(value) && !value.includes('..') ? value : null;
+
+/**
+ * 0.6.17: третья строка «где я выполняюсь» — папка проекта на машине ступени. Живой случай
+ * (проверка перед выпуском 0.6.17): Claude на UA записал новый файл по пути Tru
+ * `/srv/projects/<проект>/…` — каталог создался на диске UA мимо копии проекта, файл до треда не
+ * дошёл. Пути машины треда на ступени не существуют; файлы проекта — в её папку.
+ */
+export function whereFolderLine(execLabel: string, stageFolder: string, homeFolders: readonly string[]): string {
+  const other = [...new Set(homeFolders)].filter(folder => folder !== stageFolder).slice(0, 3);
+  const not = other.length ? ` Пути ${other.map(f => `\`${f}\``).join(', ')} — с машины треда, здесь их нет: не создавай их, а переводи в эту папку.` : '';
+  return `Папка проекта на ${execLabel}: \`${stageFolder}\` — новые и изменённые файлы проекта пиши в неё (относительные пути — от неё).${not}`;
+}
+
 /**
  * 0.4.1: окружение CLI о машинах: дом треда, машина ступени и список машин каскада
  * (`BB_CASCADE_MACHINES` — «Имя=hostId;…», для `bb terminal run --machine`).
@@ -860,10 +895,36 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
+  /**
+   * 0.6.17: картинка из сообщения, присланного во время хода (steer), — на машину ступени до того,
+   * как сообщение уйдёт агенту. Вложения переносились только в начале хода (routeTurn, syncTurn),
+   * и Codex на чужой машине получал путь к файлу, которого там нет (проверка перед выпуском 0.6.17).
+   */
+  async function carrySteerAttachments(turn: StageTurnInput, stored: StoredThreadState | undefined): Promise<void> {
+    const names = steerAttachmentNames(turn.input);
+    const stageHost = stored?.lastRun?.hostId;
+    if (!names.length || !stageHost || !deps.sync?.copyThreadAttachments) return;
+    const info = await deps.threadInfo(turn.threadId).catch(() => null);
+    const homeHost = info?.hostId ?? stored?.engine.homeHostId;
+    if (!homeHost || homeHost === stageHost) return;
+    const projectId = info?.projectId ?? stored?.engine.projectId;
+    try {
+      // Файла может не быть в папке треда (BB кладёт его туда не всегда) — сначала с сервера; есть — пропуск.
+      if (projectId && deps.sync.deliverServerAttachments) {
+        const out = await deps.sync.deliverServerAttachments(turn.threadId, projectId, homeHost, names);
+        if (out.missing.length) warn(`вложения сообщения во время хода ${turn.threadId}: не найдены на сервере — ${out.missing.join(', ')}`);
+      }
+      await deps.sync.copyThreadAttachments(turn.threadId, homeHost, stageHost);
+    } catch (error) {
+      warn(`вложения сообщения во время хода ${turn.threadId} → ${stageHost}: ${String(error)}`);
+    }
+  }
+
   async function stageTurnInput(turn: StageTurnInput): Promise<ReplayTurnInput | null> {
     return serial(turn.threadId, async () => {
       if (!turn.steer) takeStagedInput(turn.threadId);
       const stored = await deps.load(turn.threadId);
+      if (turn.steer) await carrySteerAttachments(turn, stored);
       const pending = stored?.refusedInput;
       const now = deps.now();
       const retryText = turn.input.length === 1 && turn.input[0]?.type === 'text' &&
@@ -1762,6 +1823,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const where = bridgeHost ? machinesEnv(config, bridgeHost, decision.hostId, label) : {};
       const whereNote = bridgeHost && bridgeHost !== decision.hostId ? whereLine(label(decision.hostId), label(bridgeHost)).slice(0, 600) : null;
       const whereNoteMore = whereNote && bridgeHost ? `[${whereMoreLine(label(decision.hostId), label(bridgeHost))}]`.slice(0, 600) : null;
+      const whereNoteFolder = whereNote && cwd && projectId ? `[${whereFolderLine(label(decision.hostId), cwd, [...(workspace ? [workspace.replace(/\/+$/u, '')] : []), ...(homePaths ?? []).map(pair => pair.to)])}]`.slice(0, 600) : null;
       // 0.4.4: правило для подтредов этого треда — в окружение CLI (агент знает о 4 частях до запуска).
       const childRule = descendantsRule(config, requestedProfileId) ?? rule;
       const stageEnv = { ...env, ...cascadeEnv(profileId, decision.stepId), ...where, ...(childRule ? descendantsEnv(childRule.profileId) : {}) };
@@ -1769,6 +1831,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         action: 'run', stepId: decision.stepId, hostId: decision.hostId, providerId: decision.providerId, modelId: decision.modelId, local, cwd, env: stageEnv, stage: to, notes,
         ...(whereNote ? { whereNote } : {}),
         ...(whereNoteMore ? { whereNoteMore } : {}),
+        ...(whereNoteFolder ? { whereNoteFolder } : {}),
         ...(seed && !seed.done ? { seedSession: { sessionId: seed.sessionId } } : {}),
         ...(pullSession && cut ? { pullSession: { ...pullSession, fallbackNote: cut.slice(0, 600) } } : {}),
         ...(attachmentPaths ? { attachmentPaths } : {}),
