@@ -32,7 +32,7 @@ function cfg(): CascadeConfig {
   return { ...c, policies: { ...c.policies, executionMode: 'provider' } };
 }
 
-function fixture(options: { health?: Record<string, ReturnType<typeof exhausted> | typeof ok>; now?: () => number; events?: ThreadEventRow[] } = {}) {
+function fixture(options: { health?: Record<string, ReturnType<typeof exhausted> | typeof ok>; now?: () => number; events?: ThreadEventRow[]; deliver?: NonNullable<RouteDeps['sync']>['deliverServerAttachments'] } = {}) {
   const store = new Map<string, StoredThreadState>();
   const project = new Map<string, Consent[]>();
   let now = NOW;
@@ -49,6 +49,7 @@ function fixture(options: { health?: Record<string, ReturnType<typeof exhausted>
     sync: {
       prepareTurn: async () => ({ ok: true, cwd: '/opt/bbfs/proj', env: {}, timings: [], notices: [] }),
       finishTurn: async () => ({ ok: true, cwd: '/opt/bbfs/proj', env: {}, timings: [], notices: [] }),
+      ...(options.deliver ? { deliverServerAttachments: options.deliver } : {}),
     },
     now: () => now,
     projectConsents: async id => project.get(id) ?? [],
@@ -648,10 +649,10 @@ test('0.4.17: ввод, уже отправленный CLI, и просроче
 const userText = (text: string) => [{ type: 'text', text }];
 const retryInput = [{ type: 'text', text: 'Please continue.', visibility: 'agent-only' }];
 
-async function deliveryFixture(t: import('node:test').TestContext) {
+async function deliveryFixture(t: import('node:test').TestContext, deliver?: NonNullable<RouteDeps['sync']>['deliverServerAttachments']) {
   const threadId = 'thr_1';
   const events: ThreadEventRow[] = [];
-  const { routes, store } = fixture({ events });
+  const { routes, store } = fixture({ events, deliver });
   const stdin = new PassThrough();
   const delivered: string[] = [];
   let refuse = false;
@@ -1032,4 +1033,13 @@ test('0.4.6 Д4: thread/resume и thread/start в мост Codex — без «au
   const opened = codex.lines.filter(l => l.method === 'thread/resume' || l.method === 'thread/start') as { method: string; params: { options: { model?: string } } }[];
   assert.equal(opened.length, 2);
   for (const l of opened) assert.equal(l.params.options.model, undefined, `${l.method}: модели профиля нет`);
+});
+
+test('0.6.15: картинки недоставленных сообщений копируются с сервера в папку треда до хода', async t => {
+  const calls: unknown[][] = [];
+  const { send, delivered } = await deliveryFixture(t, async (...args) => { calls.push(args); return { delivered: [...args[3]], missing: [] }; });
+  await send('refused', [...userText('Смотри'), { type: 'localImage', path: 'image-1796637402337-voksxv.png' }, { type: 'localImage', path: '/abs/Attachments/other.png' }], { refuse: true });
+  await send('retry', retryInput, { retryOf: 'refused' });
+  assert.match(delivered[0]!, /Смотри/u);
+  assert.deepEqual(calls, [['thr_1', 'proj_1', TRU, ['image-1796637402337-voksxv.png']]], 'только имя без папки, на машину треда');
 });

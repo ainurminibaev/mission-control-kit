@@ -51,6 +51,8 @@ export interface SyncPort {
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
   threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
+  /** 0.6.15: вложения недоставленных сообщений — с сервера BB в папку вложений треда на его машине. */
+  deliverServerAttachments?(threadId: string, projectId: string, hostId: string, names: readonly string[]): Promise<{ delivered: string[]; missing: string[] }>;
   /** 0.6.13: только обратно — папки проекта ступени → копия проекта на машине треда. */
   homePaths?(thread: { threadId: string; projectId: string; workspace?: string | null }, homeHostId: string, stageHostId: string): Promise<{ from: string; to: string }[] | null>;
   refreshProjectNote?(thread: { threadId: string; projectId: string; workspace?: string | null }): Promise<string | null>;
@@ -433,7 +435,9 @@ export function whereLine(execLabel: string, homeLabel: string): string {
   return [
     `[Каскад: этот ход выполняется на ${execLabel} — машине ступени каскада, а не машине треда (${homeLabel}). Опора, режим и исключения — в ${SYNC_NOTE}.`,
     `Задачи про саму машину — деплой, установка и настройка (nginx, https/certbot, docker compose, systemd, cron, пакеты), очистка диска, перезапуск сервисов, порты, firewall, логи — выполняй на машине, о которой речь: «эта машина» значит ${homeLabel}, другую владелец называет сам; например nginx и https для сайта ставь на машине, где сайт работает.`,
-    `Команды там: \`bb terminal run --machine <id или имя> -- …\` (имена — в BB_CASCADE_MACHINES).]`,
+    `Команды там: \`bb terminal run --machine <id или имя> -- …\` (имена — в BB_CASCADE_MACHINES). `
+    // 0.6.15: живой случай 07.12.2026 — пароль для nginx на Tru через --write-env /etc/… ушёл на iTAB BI (EACCES).
+    + `\`bb secret request --write-env\` и \`bb connect expose\` всегда действуют на ${homeLabel} (машине треда), не здесь: файл секрета пишется там, открывается порт там. Секрет или порт нужен на ${execLabel} — запусти подтред на ней (\`bb thread spawn --machine <id> --environment <папка проекта там>\`) и делай это в нём.]`,
   ].join('\n');
 }
 
@@ -886,6 +890,20 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         const baselineSeq = Math.max(0, Math.min(current.seq, previous?.seq ?? current.seq) - 1);
         const cursor = state.inputCursor ?? { baselineSeq, throughSeq: baselineSeq, steeredSeqs: [] };
         const recovered = turn.steer ? { input: [], requestIds: [] } : recoverInput(events!, cursor, current.seq);
+        // 0.6.15: картинки недоставленных сообщений BB в папку треда не кладёт (ход по ним не
+        // запускался) — копируем их с сервера сами, дальше они идут как обычные вложения.
+        const names = recovered.input.flatMap(item => item.type === 'localImage' && typeof item.path === 'string' && !/[\\/]/u.test(item.path) ? [item.path] : []);
+        if (names.length && deps.sync?.deliverServerAttachments) {
+          const info = await deps.threadInfo(turn.threadId).catch(() => null);
+          const projectId = info?.projectId ?? state.engine.projectId;
+          if (info?.hostId && projectId) {
+            const out = await deps.sync.deliverServerAttachments(turn.threadId, projectId, info.hostId, names).catch(error => {
+              warn(`вложения недоставленных сообщений ${turn.threadId}: ${String(error)}`);
+              return null;
+            });
+            if (out?.missing.length) warn(`вложения недоставленных сообщений ${turn.threadId}: не найдены на сервере — ${out.missing.join(', ')}`);
+          }
+        }
         const synthetic = !current.user && retryText && (continuation || current.retry || !!turn.retryOfRequestId);
         const input = recovered.input.length ? [...recovered.input, ...(synthetic ? [] : turn.input)] : turn.input;
         const receipt = randomUUID();

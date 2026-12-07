@@ -8,6 +8,8 @@
 import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { readFile, stat } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { ATTACHMENT_CHUNK_BYTES, copyAttachments, resolveAttachmentRoot, type AttachmentCopyReport } from './attachments.ts';
 import { diagnosedRpc } from './rpc-diagnostics.ts';
 import { z } from 'zod';
@@ -28,6 +30,11 @@ export interface SyncService {
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
   threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
+  /**
+   * 0.6.15: вложения недоставленных сообщений (каскад подхватил их сам) — с сервера BB в папку
+   * вложений треда на машине треда: BB кладёт их туда, только когда запускает ход по сообщению.
+   */
+  deliverServerAttachments?(threadId: string, projectId: string, hostId: string, names: readonly string[]): Promise<{ delivered: string[]; missing: string[] }>;
   /** 0.6.13: папки проекта ступени → копия проекта на машине треда (`homeProjectPaths`). */
   homePaths?(thread: SyncThreadInput, homeHostId: string, stageHostId: string): Promise<{ from: string; to: string }[] | null>;
   refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
@@ -157,6 +164,20 @@ export function folderIn(ctx: Pick<SyncProjectContext, 'anchor' | 'anchorRealPat
   if (!machine || machine.pathTranslation) return null;
   return posix.join(machine.sharedPath.replace(/\/+$/u, ''), ctx.slug);
 }
+
+/**
+ * 0.6.15: папка вложений проекта на сервере BB — `<.bb-machines/<сервер>>/attachments/<проект>`,
+ * по пути установки плагина (`…/.bb-machines/<сервер>/plugins/…`). API для неё в SDK нет; не
+ * узнали — null (вложение остаётся как есть, ход идёт).
+ */
+export function serverAttachmentsDir(moduleFile: string, projectId: string): string | null {
+  const match = /^(.*[\\/]\.bb-machines[\\/][^\\/]+)[\\/]plugins[\\/]/u.exec(moduleFile);
+  return match && /^proj_[a-z0-9]+$/u.test(projectId) ? posix.join(match[1]!.replace(/\\/gu, '/'), 'attachments', projectId) : null;
+}
+
+/** Имя вложения из ввода BB: только имя файла, без папок и служебных частей. */
+export const attachmentName = (value: unknown): string | null =>
+  typeof value === 'string' && /^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,200}$/u.test(value) && !value.includes('..') ? value : null;
 
 /**
  * 0.6.13: обратный перевод путей проекта ступень → машина треда. Агент на ступени пишет
@@ -424,6 +445,32 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
         bb.log.warn(`хранилище треда ${threadId} на ${target}: ${String(error)}`);
         return null;
       }
+    },
+    deliverServerAttachments: async (threadId, projectId, hostId, names) => {
+      const delivered: string[] = [];
+      const missing: string[] = [];
+      const dir = serverAttachmentsDir(fileURLToPath(import.meta.url), projectId);
+      const root = dir && /^thr_[a-z0-9]+$/u.test(threadId) ? await attachmentsRoot(hostId, threadId) : null;
+      if (!dir || !root) return { delivered, missing: [...names] };
+      for (const raw of names) {
+        const name = attachmentName(raw);
+        const local = name ? posix.join(dir, name) : null;
+        const info = local ? await stat(local).catch(() => null) : null;
+        if (!name || !local || !info?.isFile()) { missing.push(raw); continue; }
+        const file = { path: name, size: info.size, mtimeMs: Math.trunc(info.mtimeMs) };
+        const { offsets } = await call(hostId, 'syncAttachmentOffsets', { root, files: [file] });
+        let offset = offsets[0];
+        if (offset === null) { delivered.push(name); continue; }
+        if (offset === undefined) { missing.push(raw); continue; }
+        const data = await readFile(local);
+        do {
+          const chunk = data.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES);
+          await call(hostId, 'syncAttachmentWrite', { root, file, offset, data: chunk.toString('base64') });
+          offset += chunk.length;
+        } while (offset < file.size);
+        delivered.push(name);
+      }
+      return { delivered, missing };
     },
     homePaths: async (thread, home, stage) => {
       try { return homeProjectPaths(await context((await unitOf(thread)).projectId), home, stage); } catch (error) {

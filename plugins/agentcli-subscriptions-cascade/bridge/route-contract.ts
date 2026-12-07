@@ -153,7 +153,7 @@ export const routeTurnOutputSchema = z.discriminatedUnion('action', [
      * 0.4.1: строка «где я выполняюсь» — дописывается в КОНЕЦ сообщения пользователя хода,
      * когда машина ступени ≠ машине треда (начало запроса и кэш промптов не меняются).
      */
-    whereNote: z.string().max(600).nullable().optional(),
+    whereNote: z.string().max(1200).nullable().optional(),
     stage: stageLabelSchema,
     notes: z.array(routeNoteSchema).default([]),
     /**

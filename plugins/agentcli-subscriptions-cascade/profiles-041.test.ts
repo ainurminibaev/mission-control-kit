@@ -108,3 +108,10 @@ test('строка дописывается в конец сообщения х�
     assert.deepEqual(msg.params.input.map((i: { text: string }) => i.text), ['почисти диск', note]);
   });
 });
+
+test('0.6.15: подсказка хода — bb secret --write-env и bb connect expose действуют на машине треда', () => {
+  const text = whereLine('Tru', 'iTAB BI');
+  assert.match(text, /`bb secret request --write-env` и `bb connect expose` всегда действуют на iTAB BI \(машине треда\), не здесь/u);
+  assert.match(text, /нужен на Tru — запусти подтред на ней \(`bb thread spawn --machine <id>/u);
+  assert.ok(text.endsWith(']'), 'строка закрыта');
+});

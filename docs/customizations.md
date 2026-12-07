@@ -1021,6 +1021,14 @@ ACP придерживает хвост куска ответа, похожий 
 ней же, версия опоры остаётся (как в конце хода с 0.4.6). Тесты — `sync/rpc-retry.test.ts`,
 «0.6.14» в `sync/sync.test.ts`. Установка — дорожка A, откат — 0.6.13.
 
+В 0.6.15 картинки сообщений, отправленных во время хода (каскад доставляет их сам блоком
+`<undelivered-user-messages>`), копируются с сервера BB в папку вложений треда: BB делает это сам,
+только когда запускает ход по сообщению. Папка вложений сервера находится по пути установки
+плагина (`…/.bb-machines/<сервер>/attachments/<проект>`, API в SDK нет). Строка хода на чужой
+ступени говорит, что `bb secret request --write-env` и `bb connect expose` действуют на машине
+треда. Тесты — `sync/server-attachments.test.ts`, «0.6.15» в `bridge/cross.test.ts` и
+`profiles-041.test.ts`. Установка — дорожка A, откат — 0.6.14.
+
 ## Доверие к проекту Codex
 
 [Codex Project Trust](https://github.com/ainurminibaev/bb-codex-project-trust)
