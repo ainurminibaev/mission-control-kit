@@ -16,6 +16,7 @@ import { appendToUserLine } from '../bridge/route-service.ts';
 import { claudeInputReceipt } from './input-receipt.ts';
 import { claudeGoalLine } from './claude-goal.ts';
 import type { StageImages } from './stage-images.ts';
+import { pathMapper, relayPairs } from './path-map.ts';
 import { replaceModel, resumeOrStart } from './cli-args.ts';
 
 export interface StageChild {
@@ -157,6 +158,12 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
   backgroundHoldMs?: number;
 } = {}): Promise<number> {
   let route = first;
+  // 0.6.13: обратный перевод папок проекта (маршрут хода приносит homePaths, ступень своя — нет).
+  let backFor: { route: unknown; mapper: ReturnType<typeof pathMapper> } | null = null;
+  const backMap = (r: Extract<RoutedTurn, { action: 'run' }>) => {
+    if (backFor?.route !== r) backFor = { route: r, mapper: pathMapper(relayPairs([], r.local ? [] : r.homePaths ?? []).back) };
+    return backFor.mapper;
+  };
   let routeFirst = options.routeFirst ?? false;
   let pendingRefusal = options.pendingRefusal ?? null;
   const preamble: string[] = [];
@@ -245,7 +252,9 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
     }
     const limit = ports.limitFromLine(line);
     if (limit) limits.push(limit);
-    const shown = ports.images ? ports.images.line(line, message) : line;
+    const viewed = ports.images ? ports.images.line(line, message) : line;
+    // 0.6.13: пути проекта ступени в выводе — в копию проекта на машине треда (ссылки, правки).
+    const shown = backMap(route).map(viewed);
     // Модель недоступна на аккаунте ступени: попытка снимается, ход уходит мосту как лимит —
     // provider-retry повторит его на следующей попытке профиля.
     if (message?.type === 'result' && turnActive && message.is_error === true && ports.markModelUnavailable && MODEL_UNAVAILABLE.test(JSON.stringify(message.result ?? message.errors ?? ''))) {

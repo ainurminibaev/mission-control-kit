@@ -61,3 +61,22 @@ export function pathMapper(input: readonly (PathPair | null | undefined)[]): { m
     },
   };
 }
+
+/**
+ * 0.6.13: пары реле в обе стороны. `home` — только обратный перевод папок проекта ступени
+ * (точка подключения и настоящая папка опоры) в копию проекта на машине треда; там лежат
+ * файлы после хода, а папка моста может быть другой (тред в домашнем каталоге). Пары `home`
+ * стоят раньше обратной пары папки проекта и побеждают её; вперёд копия проекта машины треда
+ * переводится в папку ступени. Сама папка ступени (не путь внутри) переводится, как раньше, в
+ * папку моста: app-server и ACP возвращают её как cwd треда.
+ */
+export function relayPairs(pairs: readonly (PathPair | null | undefined)[], home: readonly PathPair[] = []): { forward: PathPair[]; back: PathPair[] } {
+  const slash = (s: string) => `${s.replace(/\/+$/u, '')}/`;
+  // Пути внутри папки (`<папка>/…`) — в копию на машине треда; сама папка (cwd в ответах
+  // app-server) — как раньше, в папку моста; настоящая папка опоры без пары — в копию.
+  const inside = home.map(p => ({ from: slash(p.from), to: slash(p.to) }));
+  return {
+    forward: pathPairs([...pairs, ...home.map(p => ({ from: p.to, to: p.from }))]),
+    back: pathPairs([...inside, ...reversePairs(pairs), ...home]),
+  };
+}

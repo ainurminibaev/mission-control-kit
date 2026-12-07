@@ -176,6 +176,11 @@ export const routeTurnOutputSchema = z.discriminatedUnion('action', [
     attachmentPaths: z.object({ from: z.string().min(1), to: z.string().min(1) }).nullable().optional(),
     /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени (раньше папки проекта). */
     storagePaths: z.object({ from: z.string().min(1), to: z.string().min(1) }).nullable().optional(),
+    /**
+     * 0.6.13: только обратно (ступень → машина треда): папки проекта на ступени (точка
+     * подключения и настоящая папка опоры) → копия проекта на машине треда, где лежат файлы.
+     */
+    homePaths: z.array(z.object({ from: z.string().min(1), to: z.string().min(1) })).max(8).nullable().optional(),
   }),
   z.object({
     action: z.literal('refuse'),
@@ -380,6 +385,8 @@ export const syncTurnOutputSchema = z.object({
   // 0.6.5: реле ACP переводит вложения и хранилище треда раньше папки проекта.
   attachmentPaths: pathPairSchema.nullable().optional(),
   storagePaths: pathPairSchema.nullable().optional(),
+  // 0.6.13: обратный перевод папок проекта ступени в копию на машине треда.
+  homePaths: z.array(pathPairSchema).max(8).nullable().optional(),
 });
 export const syncTurnAsyncOutputSchema = z.union([routeTurnPendingSchema, syncTurnOutputSchema]);
 

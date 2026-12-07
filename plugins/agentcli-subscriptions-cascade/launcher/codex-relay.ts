@@ -24,7 +24,7 @@ import { createInterface } from 'node:readline';
 import { codexInputReceipt } from './input-receipt.ts';
 import { codexGoalObjective } from './codex-goal.ts';
 import type { LimitObservation } from '../bridge/route-contract.ts';
-import { pathMapper, reversePairs } from './path-map.ts';
+import { pathMapper, relayPairs } from './path-map.ts';
 
 type Json = Record<string, unknown>;
 
@@ -59,6 +59,8 @@ export interface CodexRelayPorts {
   attachmentPaths?: { from: string; to: string } | null;
   /** 0.6.5: хранилище треда на машине моста → на машине ступени (переводится раньше папки проекта). */
   storagePaths?: { from: string; to: string } | null;
+  /** 0.6.13: папки проекта ступени → копия проекта на машине треда (только обратно, path-map relayPairs). */
+  homePaths?: readonly { from: string; to: string }[] | null;
   /** Подготовка файлов к ходу (не первому); retryAs: 'limit' — отказ как лимит Codex (0.4.6). */
   prepareFirstAttachments?: boolean;
   prepare(): Promise<{ ok: boolean; message: string; retryAs?: 'limit' | null }>;
@@ -87,8 +89,9 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
   // Песочница и сеть — ровно как прислал штатный мост BB (0.3.0); меняются только пути.
   // 0.6.5: вложения и хранилище треда переводятся раньше папки проекта (launcher/path-map.ts).
   const pairs = [ports.attachmentPaths ?? null, ports.storagePaths ?? null, ports.stageCwd ? { from: ports.bridgeCwd, to: ports.stageCwd } : null];
-  const stageMap = pathMapper(pairs);
-  const bridgeMap = pathMapper(reversePairs(pairs));
+  const both = relayPairs(pairs, ports.homePaths ?? []);
+  const stageMap = pathMapper(both.forward);
+  const bridgeMap = pathMapper(both.back);
   const toStage = (line: string) => stageMap.map(line);
   const toBridge = (line: string) => bridgeMap.map(line);
   // 0.5.0: свои запросы `thread/goal/set` — ответ ждёт реле, мосту он не нужен.

@@ -802,6 +802,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
   const stageCwd = route.cwd;
   const runRoute = route;
   if (!route.local && route.storagePaths) logLine(io, `thread storage: ${route.storagePaths.from} → ${route.storagePaths.to}`);
+  if (!route.local && route.homePaths?.length) logLine(io, `project paths back: ${route.homePaths.map(p => `${p.from} → ${p.to}`).join(', ')}`);
   const child = stopWith(io, startStageChild(io, 'codex', route, args, line => relay.onChildLine(line),
     receipt => confirmTurnInput(io, threadId, receipt)));
   const relay = startCodexRelay({
@@ -813,6 +814,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     stageCwd: stageCwd && stageCwd !== io.cwd ? stageCwd : null,
     attachmentPaths: route.local ? null : route.attachmentPaths ?? null,
     storagePaths: route.local ? null : route.storagePaths ?? null,
+    homePaths: route.local ? null : route.homePaths ?? null,
     prepareFirstAttachments: !route.local,
     rememberRefusedInput: () => rememberRefusedInput(io, threadId),
     prepare: async () => {
@@ -884,7 +886,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
   if (!threadId || !serverUrl) return refuse(`Ход не запущен: Каскад подписок → Neon: запускатель не узнал ${threadId ? 'адрес сервера BB' : 'тред'} — агент не запущен. Повторите ход.`);
   // Тред — и агенту на ступени (bb внутри знает свой тред), и вызовам сервера.
   io = { ...io, env: { ...io.env, BB_SERVER_URL: serverUrl, BB_THREAD_ID: threadId } };
-  let prepared: { ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; attachmentPaths?: PathPair | null; storagePaths?: PathPair | null };
+  let prepared: { ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; attachmentPaths?: PathPair | null; storagePaths?: PathPair | null; homePaths?: PathPair[] | null };
   try {
     prepared = await byTicket(io, 'syncTurn', { threadId, stepId, hostId, phase: 'prepare' }, syncTurnAsyncOutputSchema, 60_000);
   } catch (error) {
@@ -895,6 +897,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
   const stageCwd = prepared.cwd;
   logLine(io, `acp relay ${stepId} cwd=${io.cwd} → ${hostId}:${stageCwd} command=${command}`);
   if (prepared.storagePaths) logLine(io, `thread storage: ${prepared.storagePaths.from} → ${prepared.storagePaths.to}`);
+  if (prepared.homePaths?.length) logLine(io, `project paths back: ${prepared.homePaths.map(p => `${p.from} → ${p.to}`).join(', ')}`);
   const route: RunRoute = { action: 'run', stepId, hostId, providerId: 'acp', modelId: null, local: false, cwd: stageCwd, env: {}, stage: { machine }, notes: [] };
   const relay = startAcpRelay({
     toChild: line => child.write(line),
@@ -902,6 +905,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
     bridgeCwd: io.cwd,
     stageCwd,
     paths: [prepared.attachmentPaths ?? null, prepared.storagePaths ?? null],
+    homePaths: prepared.homePaths ?? null,
     images: remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
       (path, local) => fetchStageImage(io, threadId, hostId, path, local), undefined, line => logLine(io, line)),
     now: io.now,

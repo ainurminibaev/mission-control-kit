@@ -40,6 +40,7 @@ export interface SyncTurnResult {
   ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; retryAs?: 'limit' | null;
   attachmentPaths?: { from: string; to: string } | null;
   storagePaths?: { from: string; to: string } | null;
+  homePaths?: { from: string; to: string }[] | null;
 }
 
 export interface SyncPort {
@@ -50,6 +51,8 @@ export interface SyncPort {
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
   threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
+  /** 0.6.13: только обратно — папки проекта ступени → копия проекта на машине треда. */
+  homePaths?(thread: { threadId: string; projectId: string; workspace?: string | null }, homeHostId: string, stageHostId: string): Promise<{ from: string; to: string }[] | null>;
   refreshProjectNote?(thread: { threadId: string; projectId: string; workspace?: string | null }): Promise<string | null>;
   worktreeOnAnchor?(workspace: string, anchorHostId: string): Promise<boolean>;
   /** 0.6.8: папка проекта на машине из источника BB; null — источника на этой машине нет. */
@@ -1695,6 +1698,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       }
       // 0.6.5: хранилище треда моста → ступени; реле переводит его раньше папки проекта.
       const storagePaths = bridgeHost && !local ? await deps.sync?.threadStoragePaths?.(input.threadId, bridgeHost, decision.hostId).catch(() => null) ?? null : null;
+      // 0.6.13: пути проекта в выводе агента — в копию проекта на машине треда.
+      const homePaths = bridgeHost && !local && projectId ? await deps.sync?.homePaths?.({ threadId: input.threadId, projectId, workspace }, bridgeHost, decision.hostId).catch(() => null) ?? null : null;
       notes.unshift(...busyNotes);
       if (settingsNote) notes.unshift({ kind: 'notice', message: settingsNote.slice(0, 300) });
       // Строки, оставленные этому треду другими (0.3.4: «подтред на Claude» от подтреда).
@@ -1740,6 +1745,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         ...(pullSession && cut ? { pullSession: { ...pullSession, fallbackNote: cut.slice(0, 600) } } : {}),
         ...(attachmentPaths ? { attachmentPaths } : {}),
         ...(storagePaths ? { storagePaths } : {}),
+        ...(homePaths?.length ? { homePaths } : {}),
       };
     }
   }
@@ -1824,7 +1830,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const carried = await takeCarryNotes(input.threadId);
       // 0.6.5: пути вложений и хранилища треда — реле ACP (переводит их раньше папки проекта).
       const storagePaths = homeHost && homeHost !== input.hostId ? await deps.sync.threadStoragePaths?.(input.threadId, homeHost, input.hostId).catch(() => null) ?? null : null;
-      return { ok: true, message: '', cwd: outcome.cwd, notes: [...carried, ...notes], ...(attachmentPaths ? { attachmentPaths } : {}), ...(storagePaths ? { storagePaths } : {}) };
+      const homePaths = homeHost && homeHost !== input.hostId ? await deps.sync.homePaths?.({ threadId: input.threadId, projectId, workspace }, homeHost, input.hostId).catch(() => null) ?? null : null;
+      return { ok: true, message: '', cwd: outcome.cwd, notes: [...carried, ...notes], ...(attachmentPaths ? { attachmentPaths } : {}), ...(storagePaths ? { storagePaths } : {}), ...(homePaths?.length ? { homePaths } : {}) };
     });
   }
 

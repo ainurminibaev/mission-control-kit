@@ -16,7 +16,7 @@ import type { CascadeConfig, Machine } from '../contract.ts';
 import { syncHostContract } from './contract.ts';
 import { runGc, threadFromWorkspace, type GcOptions, type GcPorts, type GcReport, type ThreadRecord, type UnitRecord } from './gc.ts';
 import { symlinkModeFor, type SyncModeExt } from './mutagen.ts';
-import { projectSlug, syncRpcStep, SyncOrchestrator, type ProjectSyncState, type SyncHostCall, type SyncMachine, type SyncProgress, type SyncProjectContext, type SyncResult, type SyncStepRef, type SyncThreadRef } from './orchestrator.ts';
+import { projectRoot, projectSlug, syncRpcStep, SyncOrchestrator, type ProjectSyncState, type SyncHostCall, type SyncMachine, type SyncProgress, type SyncProjectContext, type SyncResult, type SyncStepRef, type SyncThreadRef } from './orchestrator.ts';
 
 /** Тред для синхронизации: проект и рабочая папка треда на опоре (worktree), если известна. */
 export interface SyncThreadInput { threadId: string; projectId: string; workspace?: string | null }
@@ -28,6 +28,8 @@ export interface SyncService {
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
   threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
+  /** 0.6.13: папки проекта ступени → копия проекта на машине треда (`homeProjectPaths`). */
+  homePaths?(thread: SyncThreadInput, homeHostId: string, stageHostId: string): Promise<{ from: string; to: string }[] | null>;
   refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
   /** 0.6.12: кусок картинки на машине ступени (`syncImageRead`). */
   readStageImage(hostId: string, path: string, offset: number): Promise<{ size: number | null; data: string | null }>;
@@ -154,6 +156,21 @@ export function folderIn(ctx: Pick<SyncProjectContext, 'anchor' | 'anchorRealPat
   const machine = [...ctx.executors, ...(ctx.retired ?? [])].find(m => m.hostId === hostId);
   if (!machine || machine.pathTranslation) return null;
   return posix.join(machine.sharedPath.replace(/\/+$/u, ''), ctx.slug);
+}
+
+/**
+ * 0.6.13: обратный перевод путей проекта ступень → машина треда. Агент на ступени пишет
+ * путь своей папки (точка подключения `<общий путь>/<slug>`) или настоящую папку опоры
+ * (`/srv/projects/<проект>`, её видно из инструкций и `git`); файлы на машине треда лежат в
+ * её копии проекта (`folderIn`), а не обязательно в папке моста. null — машина неизвестна.
+ */
+export function homeProjectPaths(ctx: Pick<SyncProjectContext, 'anchor' | 'anchorRealPath' | 'executors' | 'retired' | 'slug'>, homeHostId: string, stageHostId: string): { from: string; to: string }[] | null {
+  if (homeHostId === stageHostId) return null;
+  const home = folderIn(ctx, homeHostId);
+  const stage = folderIn(ctx, stageHostId);
+  if (!home || !stage) return null;
+  const roots = stageHostId === ctx.anchor.hostId ? [stage, projectRoot(ctx.anchor, ctx.slug)] : [stage];
+  return [...new Set(roots.map(r => r.replace(/\/+$/u, '')))].filter(r => r && r !== home).map(from => ({ from, to: home }));
 }
 
 /**
@@ -405,6 +422,12 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
         return from && to && from !== to ? { from, to } : null;
       } catch (error) {
         bb.log.warn(`хранилище треда ${threadId} на ${target}: ${String(error)}`);
+        return null;
+      }
+    },
+    homePaths: async (thread, home, stage) => {
+      try { return homeProjectPaths(await context((await unitOf(thread)).projectId), home, stage); } catch (error) {
+        bb.log.warn(`папки проекта треда ${thread.threadId} для перевода путей: ${String(error)}`);
         return null;
       }
     },

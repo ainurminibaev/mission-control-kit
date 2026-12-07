@@ -14,7 +14,7 @@ import type { RemoteImages } from './remote-images.ts';
 //   итог хода (квота, связь) не записан на сервере (`finish`); сообщения после него идут
 //   следом в прежнем порядке.
 
-import { pathMapper, reversePairs, type PathPair } from './path-map.ts';
+import { pathMapper, relayPairs, type PathPair } from './path-map.ts';
 
 type Json = Record<string, unknown>;
 
@@ -41,6 +41,8 @@ export interface AcpRelayPorts {
   stageCwd: string;
   /** 0.6.5: вложения и хранилище треда машины моста → машины ступени. */
   paths?: readonly (PathPair | null)[];
+  /** 0.6.13: папки проекта ступени → копия проекта на машине треда (только обратно). */
+  homePaths?: readonly PathPair[] | null;
   /** 0.6.12: картинки ступени для «Viewed image» моста (`remote-images.ts`). */
   images?: RemoteImages | null;
   /** Ход закончился: вернуть файлы на машину треда и записать итог. Ответ мосту — после. */
@@ -63,8 +65,8 @@ export interface AcpRelay {
  * Мост → агент: initialize без клиентских fs/terminal, пути — на ступень. 0.6.5: `paths` —
  * вложения и хранилище треда; они переводятся раньше папки проекта (launcher/path-map.ts).
  */
-export function acpToStage(line: string, bridgeCwd: string, stageCwd: string, paths: readonly (PathPair | null)[] = []): string {
-  const mapper = pathMapper([...paths, { from: bridgeCwd, to: stageCwd }]);
+export function acpToStage(line: string, bridgeCwd: string, stageCwd: string, paths: readonly (PathPair | null)[] = [], home: readonly PathPair[] = []): string {
+  const mapper = pathMapper(relayPairs([...paths, { from: bridgeCwd, to: stageCwd }], home).forward);
   if (!line.includes('"initialize"') && !mapper.hit(line)) return line;
   let message: unknown;
   try { message = JSON.parse(line); } catch { return mapper.map(line); }
@@ -77,8 +79,21 @@ export function acpToStage(line: string, bridgeCwd: string, stageCwd: string, pa
 }
 
 /** Агент → мост: пути ступени — на пути машины треда (строка без них идёт как есть). */
-export function acpToBridge(line: string, bridgeCwd: string, stageCwd: string, paths: readonly (PathPair | null)[] = []): string {
-  return pathMapper(reversePairs([...paths, { from: bridgeCwd, to: stageCwd }])).map(line);
+export function acpToBridge(line: string, bridgeCwd: string, stageCwd: string, paths: readonly (PathPair | null)[] = [], home: readonly PathPair[] = []): string {
+  return pathMapper(relayPairs([...paths, { from: bridgeCwd, to: stageCwd }], home).back).map(line);
+}
+
+/**
+ * 0.6.13: сколько символов конца куска ответа придержать: хвост, который может оказаться
+ * началом переводимого пути (путь, разрезанный между agent_message_chunk, не переводится).
+ */
+export function heldTail(text: string, froms: readonly string[]): number {
+  const longest = Math.max(0, ...froms.map(f => f.length));
+  for (let k = Math.min(longest, text.length); k > 0; k -= 1) {
+    const tail = text.slice(-k);
+    if (froms.some(f => f.length > k && f.startsWith(tail))) return k;
+  }
+  return 0;
 }
 
 export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
@@ -90,8 +105,30 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
   const later = (step: () => void | Promise<void>) => {
     chain = chain.then(step).catch(error => log(`acp relay: ${error instanceof Error ? error.message : String(error)}`));
   };
-  const back = pathMapper(reversePairs([...(ports.paths ?? []), { from: ports.bridgeCwd, to: ports.stageCwd }]));
-  const toBridge = (line: string) => ports.toBridge(acpToBridge(ports.images ? ports.images.acpLine(line, path => back.value(path) as string) : line, ports.bridgeCwd, ports.stageCwd, ports.paths));
+  const home = ports.homePaths ?? [];
+  const back = pathMapper(relayPairs([...(ports.paths ?? []), { from: ports.bridgeCwd, to: ports.stageCwd }], home).back);
+  const toBridge = (line: string) => ports.toBridge(acpToBridge(ports.images ? ports.images.acpLine(line, path => back.value(path) as string) : line, ports.bridgeCwd, ports.stageCwd, ports.paths, home));
+  // 0.6.13: куски ответа агента — с придержанным хвостом (heldTail), чтобы путь не разрезался.
+  const froms = relayPairs([...(ports.paths ?? []), { from: ports.bridgeCwd, to: ports.stageCwd }], home).back.map(p => p.from);
+  const held = new Map<string, { sessionId: unknown; text: string }>();
+  const chunkLine = (sessionId: unknown, text: string) => JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+  const flushHeld = () => {
+    for (const [key, h] of held) { held.delete(key); if (h.text) toBridge(chunkLine(h.sessionId, h.text)); }
+  };
+  /** Кусок текста ответа: отдать мосту без хвоста-начала пути; null — строка не такой кусок. */
+  const chunk = (m: Json, line: string): string | null => {
+    const params = rec(m.params);
+    const update = rec(params.update);
+    const content = rec(update.content);
+    if (m.method !== 'session/update' || update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text' || typeof content.text !== 'string') return null;
+    const key = JSON.stringify(params.sessionId ?? null);
+    const text = (held.get(key)?.text ?? '') + content.text;
+    const keep = heldTail(text, froms);
+    held.set(key, { sessionId: params.sessionId, text: text.slice(text.length - keep) });
+    if (keep === text.length) return '';
+    if (keep === 0 && text === content.text) return line;
+    return JSON.stringify({ ...m, params: { ...params, update: { ...update, content: { ...content, text: text.slice(0, text.length - keep) } } } });
+  };
   const finish = (outcome: AcpTurnOutcome) => ports.finish(outcome).catch(error => log(`acp finish: ${error instanceof Error ? error.message : String(error)}`));
 
   return {
@@ -101,7 +138,7 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
         const m = rec(JSON.parse(line));
         if (m.method === 'session/prompt' && m.id !== undefined && m.id !== null) prompts.set(JSON.stringify(m.id), { id: m.id, at: now() });
       } catch { /* не JSON — как есть */ }
-      ports.toChild(acpToStage(line, ports.bridgeCwd, ports.stageCwd, ports.paths));
+      ports.toChild(acpToStage(line, ports.bridgeCwd, ports.stageCwd, ports.paths, home));
     },
     onChildLine(line) {
       if (!line.trim()) return;
@@ -114,14 +151,19 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
         const error = m.error !== undefined ? String(rec(m.error).message ?? JSON.stringify(m.error)) : null;
         const stopReason = typeof rec(m.result).stopReason === 'string' ? String(rec(m.result).stopReason) : null;
         later(async () => {
+          flushHeld();
           await finish({ error, stopReason, durationMs: Math.max(0, now() - turn.at), transportError: null });
           toBridge(line);
         });
         return;
       }
-      later(() => toBridge(line));
+      later(() => {
+        const part = m ? chunk(m, line) : null;
+        if (part === null) { flushHeld(); toBridge(line); } else if (part) toBridge(part);
+      });
     },
     abort(reason) {
+      later(flushHeld);
       for (const [key, turn] of prompts) {
         prompts.delete(key);
         later(async () => {
