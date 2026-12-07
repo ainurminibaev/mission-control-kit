@@ -8,7 +8,7 @@ import { normalizeConfig } from './config.ts';
 import { providerModels } from './profiles.ts';
 import { BUILTIN_CHAIN_IDS } from './chain.ts';
 import { selectStep } from './engine.ts';
-import { appendToUserLine, createRouteService, machinesEnv, whereLine, type RouteDeps, type StoredThreadState } from './bridge/route-service.ts';
+import { appendToUserLine, createRouteService, machinesEnv, whereLine, whereMoreLine, type RouteDeps, type StoredThreadState } from './bridge/route-service.ts';
 import { startCodexRelay } from './launcher/codex-relay.ts';
 
 test('0.6.0: существующие настройки — №1–12 в начало один раз; старые ID убраны и исполняются профилем-заменой; свои имена сохраняются', () => {
@@ -109,9 +109,12 @@ test('строка дописывается в конец сообщения х�
   });
 });
 
-test('0.6.15: подсказка хода — bb secret --write-env и bb connect expose действуют на машине треда', () => {
-  const text = whereLine('Tru', 'iTAB BI');
+test('0.6.15/0.6.16: подсказка хода — bb secret --write-env и bb connect expose; отдельным полем, обе части ≤ 600', () => {
+  const text = whereMoreLine('Tru', 'iTAB BI');
+  assert.ok(whereLine('Tru', 'iTAB BI').length <= 600, 'старые запускатели проверяют whereNote ≤ 600');
+  assert.ok(text.length <= 598);
+  assert.doesNotMatch(whereLine('Tru', 'iTAB BI'), /bb secret/u);
   assert.match(text, /`bb secret request --write-env` и `bb connect expose` всегда действуют на iTAB BI \(машине треда\), не здесь/u);
   assert.match(text, /нужен на Tru — запусти подтред на ней \(`bb thread spawn --machine <id>/u);
-  assert.ok(text.endsWith(']'), 'строка закрыта');
+  assert.ok(text.endsWith('в нём.'));
 });

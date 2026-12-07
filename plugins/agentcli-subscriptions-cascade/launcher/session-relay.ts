@@ -485,12 +485,14 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
       turnStartedAt = ports.now();
       armIdle();
       // 0.4.1: ход на чужой машине — строка «где я выполняюсь» в конец сообщения хода.
-      if (route.whereNote && !childExit) {
+      // 0.6.16: вторая строка — отдельным полем (whereNoteMore), чтобы старые запускатели её не проверяли.
+      const where = [route.whereNote, route.whereNoteMore].filter(Boolean).join('\n');
+      if (where && !childExit) {
         const input = claudeInputReceipt(message, line);
         const goal = claudeGoalLine(input.line);
         if (goal.changed) ports.log('/goal с заданием длиннее одной строки или 4000 знаков — передан Claude текстом');
         // Слеш-команда (`/goal <цель>`) остаётся командой: строка о машине в неё не дописывается.
-        child.write(goal.command ? goal.line : appendToUserLine(goal.line, route.whereNote), input.receipt);
+        child.write(goal.command ? goal.line : appendToUserLine(goal.line, where), input.receipt);
         continue;
       }
     }

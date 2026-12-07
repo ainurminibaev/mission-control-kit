@@ -297,6 +297,9 @@ description: Configure, diagnose or use the «Каскад подписок» pl
 - `bb secret request --write-env` и `bb connect expose` из хода на чужой ступени действуют на
   машине треда. С 0.6.15 агент знает это из строки хода; секрет или порт на машине ступени —
   через подтред на ней.
+- «Claude Code process exited with code 75» сразу после установки 0.6.15, в журнале запускателя
+  `routeTurn failed, refuse: … too_big … whereNote` — запускатель старой версии отверг длинную
+  строку хода. Исправлено в 0.6.16.
 - «dynamic tool request failed» у Codex в каскаде до 0.6.8 — гонка `thread/identity`; исправлено.
   Подтред с закреплённым Codex под правилом «подтреды → Neon» с 0.6.8 идёт на Codex, первое
   задание не теряется.

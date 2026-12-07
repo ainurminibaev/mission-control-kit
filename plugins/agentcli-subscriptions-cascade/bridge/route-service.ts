@@ -435,10 +435,18 @@ export function whereLine(execLabel: string, homeLabel: string): string {
   return [
     `[Каскад: этот ход выполняется на ${execLabel} — машине ступени каскада, а не машине треда (${homeLabel}). Опора, режим и исключения — в ${SYNC_NOTE}.`,
     `Задачи про саму машину — деплой, установка и настройка (nginx, https/certbot, docker compose, systemd, cron, пакеты), очистка диска, перезапуск сервисов, порты, firewall, логи — выполняй на машине, о которой речь: «эта машина» значит ${homeLabel}, другую владелец называет сам; например nginx и https для сайта ставь на машине, где сайт работает.`,
-    `Команды там: \`bb terminal run --machine <id или имя> -- …\` (имена — в BB_CASCADE_MACHINES). `
-    // 0.6.15: живой случай 07.12.2026 — пароль для nginx на Tru через --write-env /etc/… ушёл на iTAB BI (EACCES).
-    + `\`bb secret request --write-env\` и \`bb connect expose\` всегда действуют на ${homeLabel} (машине треда), не здесь: файл секрета пишется там, открывается порт там. Секрет или порт нужен на ${execLabel} — запусти подтред на ней (\`bb thread spawn --machine <id> --environment <папка проекта там>\`) и делай это в нём.]`,
+    `Команды там: \`bb terminal run --machine <id или имя> -- …\` (имена — в BB_CASCADE_MACHINES).]`,
   ].join('\n');
+}
+
+/**
+ * 0.6.16: вторая строка «где я выполняюсь» — отдельным полем `whereNoteMore`. В 0.6.15 она была в
+ * `whereNote`, строка выросла до 871 символа, а запускатели, начатые до обновления, держат схему с
+ * пределом 600 — каждый их ход получал отказ (код 75). Старые запускатели новое поле не видят.
+ */
+export function whereMoreLine(execLabel: string, homeLabel: string): string {
+  // 0.6.15: живой случай 07.12.2026 — пароль для nginx на Tru через --write-env /etc/… ушёл на iTAB BI (EACCES).
+  return `\`bb secret request --write-env\` и \`bb connect expose\` всегда действуют на ${homeLabel} (машине треда), не здесь: файл секрета пишется там, открывается порт там. Секрет или порт нужен на ${execLabel} — запусти подтред на ней (\`bb thread spawn --machine <id> --environment <папка проекта там>\`) и делай это в нём.`;
 }
 
 /**
@@ -1752,13 +1760,15 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       // промпт: начало запроса не меняется, кэш промптов не теряется.
       const label = (hostId: string) => config.machines.find(m => m.hostId === hostId)?.label ?? deps.hostName?.(hostId) ?? hostId;
       const where = bridgeHost ? machinesEnv(config, bridgeHost, decision.hostId, label) : {};
-      const whereNote = bridgeHost && bridgeHost !== decision.hostId ? whereLine(label(decision.hostId), label(bridgeHost)) : null;
+      const whereNote = bridgeHost && bridgeHost !== decision.hostId ? whereLine(label(decision.hostId), label(bridgeHost)).slice(0, 600) : null;
+      const whereNoteMore = whereNote && bridgeHost ? `[${whereMoreLine(label(decision.hostId), label(bridgeHost))}]`.slice(0, 600) : null;
       // 0.4.4: правило для подтредов этого треда — в окружение CLI (агент знает о 4 частях до запуска).
       const childRule = descendantsRule(config, requestedProfileId) ?? rule;
       const stageEnv = { ...env, ...cascadeEnv(profileId, decision.stepId), ...where, ...(childRule ? descendantsEnv(childRule.profileId) : {}) };
       return {
         action: 'run', stepId: decision.stepId, hostId: decision.hostId, providerId: decision.providerId, modelId: decision.modelId, local, cwd, env: stageEnv, stage: to, notes,
         ...(whereNote ? { whereNote } : {}),
+        ...(whereNoteMore ? { whereNoteMore } : {}),
         ...(seed && !seed.done ? { seedSession: { sessionId: seed.sessionId } } : {}),
         ...(pullSession && cut ? { pullSession: { ...pullSession, fallbackNote: cut.slice(0, 600) } } : {}),
         ...(attachmentPaths ? { attachmentPaths } : {}),
