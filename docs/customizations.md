@@ -5182,3 +5182,71 @@ systemctl restart cliproxyapi
 необходимости удалить `/usr/local/lib/cliproxyapi`, `/etc/cliproxyapi`,
 `/var/lib/cliproxyapi` (состояние `agy` в `~/.gemini/antigravity-cli` не
 затрагивается). Шаг обновления: `docs/releases/next/cliproxyapi-gemini.{json,md}`.
+
+## Freehand ACP — провайдеры Freehand Codex и Freehand Gemini через `provider-acp` (7 декабря 2026)
+
+Microsoft Freehand (`github.com/microsoft/FreeHand`, MIT) подключён к BB как
+пользовательский ACP-агент (`provider-acp`) через stdlib-прослойку
+`plugins/freehand-acp/freehand_acp_shim.py` (устанавливается в
+`~/.local/bin/freehand-acp-shim`, в `customAgents` указывается имя команды
+`freehand-acp-shim` без абсолютного пути, чтобы один конфиг работал на разных
+машинах с разными домашними каталогами).
+
+**Закреплённая версия Freehand.** Релиз `freehand-ai 0.1.3` на PyPI не содержит
+подкоманду `freehand acp`. Скрипт установки `plugins/freehand-acp/install.py`
+ставит закреплённый upstream-коммит
+`c6dbc2f34c87cfe62bab71ac62a9408dffc6135e` через
+`uv tool install --force --python 3.12 git+https://github.com/microsoft/FreeHand@c6dbc2f34c87cfe62bab71ac62a9408dffc6135e`.
+Перейти на PyPI, когда выйдет релиз с ACP. Прослойка в `--check` и установщик в
+`--check` сверяют установленный SHA из `direct_url.json` с закреплённым.
+
+**Зачем нужна прослойка и как работает смена модели:**
+
+- Upstream `freehand acp` не отдаёт списки моделей/усилий по ACP и игнорирует
+  CLI-флаги `--model` / `--effort` при `session/load` (всегда читает
+  `~/.freehand/sessions/<id>/config.json`).
+- `freehand-acp-shim` обогащает ответы `session/new` и `session/load` полями
+  `models` (`availableModels`, `currentModelId`) и `configOptions` (`model`,
+  `thought_level`).
+- На `session/set_model` и `session/set_config_option`:
+  1. немедленно отклоняет переключение ошибкой `-32000`, если идёт активный ход;
+  2. до остановки дочернего процесса проверяет формат `~/.freehand/sessions/<id>/config.json`
+     (объект с полями `workdir`, `model`, `reasoning_effort`) — при неожиданном формате
+     отклоняет ошибкой `-32002` и файл не трогает;
+  3. останавливает дочерний `freehand acp` (освобождая lock сессии), атомарно
+     (через временный файл в том же каталоге и `os.replace`, с сохранением прав файла)
+     обновляет только `model` / `reasoning_effort`, запускает новый `freehand ... acp`
+     и вызывает внутренний `session/load` того же `sessionId`, подавляя повторный
+     replay `session/update`.
+- Поддерживает семейства:
+  - `codex` (`--provider openai-responses`, модели Codex по умолчанию `gpt-6.2-astra`,
+    вход через подписку ChatGPT командой `freehand login --no-browser` отдельно на
+    каждой машине);
+  - `gemini` (`--provider openai-chat --api-base http://127.0.0.1:8317/v1
+    --api-key-env CLIPROXYAPI_API_KEY --api-key-file /etc/cliproxyapi/client.key` —
+    ключ читается из файла и передаётся только в окружение дочернего процесса, в
+    `customAgents` и аргументы не попадает).
+
+**Совместимость и тесты.** Опирается на: `provider-acp` (`customAgents` в настройках
+плагина, провайдер `acp-<id>`), Freehand коммит
+`c6dbc2f34c87cfe62bab71ac62a9408dffc6135e` (ACP v1 stdio и поля `workdir`, `model`,
+`reasoning_effort` в `~/.freehand/sessions/<id>/config.json`). Юнит-тесты прослойки
+(с фейковым дочерним ACP-агентом):
+`python3 -m unittest discover -s plugins/freehand-acp/tests -v`.
+
+**Установка, проверка, регистрация и откат:**
+
+```sh
+python3 plugins/freehand-acp/install.py --apply
+python3 plugins/freehand-acp/install.py --check
+freehand-acp-shim --check
+# На сервере BB (сохраняет остальных customAgents):
+python3 plugins/freehand-acp/install.py --apply --register-codex
+bb provider models acp-freehand-codex --machine <Machine>
+```
+
+Шаг обновления: `docs/releases/next/freehand-acp.{json,md}`.
+Навык использования: `plugins/freehand-acp/SKILL.md`.
+Откат: удалить `~/.local/bin/freehand-acp-shim`, при необходимости
+`uv tool uninstall freehand-ai` и убрать запись `freehand-codex` / `freehand-gemini`
+из `provider-acp` `customAgents`.

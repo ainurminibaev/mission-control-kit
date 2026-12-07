@@ -1,0 +1,19 @@
+{
+  "id": "freehand-acp",
+  "title": "Freehand ACP (freehand-acp-shim + закреплённый Freehand с ACP)",
+  "component": "freehand-acp",
+  "where": "executors",
+  "kind": "command",
+  "apply": [
+    "python3",
+    "plugins/freehand-acp/install.py",
+    "--apply"
+  ],
+  "verify": [
+    "python3",
+    "plugins/freehand-acp/install.py",
+    "--check"
+  ],
+  "rerun": "Безопасно: если закреплённый коммит Freehand и freehand-acp-shim уже стоят и совпадают по SHA, --apply ничего не перезаписывает.",
+  "rollback": "Удалите ~/.local/bin/freehand-acp-shim, при необходимости выполните `uv tool uninstall freehand-ai`, а на сервере BB уберите запись `freehand-codex` / `freehand-gemini` из `bb plugin config provider-acp set customAgents`."
+}
