@@ -334,6 +334,12 @@ Claude (Linux, macOS, Windows), затем Codex с подтверждением
   (tell), пришедшим в идущий ход Neon у треда в режиме auto. С 0.6.10 сообщение уходит с режимом хода
   (full). Если ошибка повторилась, смотрите `bridge-data/launcher/bridge.log` (строка «acp:
   permissionMode auto → full» значит, что рубеж сработал) и сообщите путь.
+- «Skipped MCP server "<имя>" … the agent does not advertise http MCP support» на ходе Neon — не
+  сбой каскада. `agy acp` (проверено на 1.5.25, 07.12.2026) в ответе `initialize` не заявляет
+  `mcpCapabilities` (ни http, ни sse), и BB не передаёт ему MCP-серверы, заданные адресом (`"type":
+  "http"`, `"url"` в `.mcp.json`). Серверы с запуском командой (stdio) работают. На ступенях Claude
+  и Codex такой сервер виден. Обход: описать сервер через локальную прослойку
+  (`"command": "npx", "args": ["-y", "mcp-remote", "<адрес>"]`) или вести тред на Claude/Codex.
 - Журналы каскада на машине моста: `bridge-data/launcher/launcher.log` (запускатель; с 0.6.10 там
   и недоставленные строки ленты) и `bridge-data/launcher/bridge.log` (обёртка, с 0.6.10).
 - Единица синхронизации — рабочая папка треда (cwd на опоре): worktree треда

@@ -835,6 +835,11 @@ localhost (bb CLI внутри Neon не работал, ECONNREFUSED), а фа�
 снимке. Откат: вернуть прежние аргументы командой
 `bb plugin config provider-acp set customAgents '<JSON списка агентов>'`.
 
+Ограничение Neon (07.12.2026): `agy acp` 1.5.25 не заявляет `mcpCapabilities`, поэтому BB не
+передаёт ему MCP-серверы по адресу (`"type": "http"`) — в ленте «Skipped MCP server … does not
+advertise http MCP support». Серверы с запуском командой работают. Обход — прослойка
+`npx -y mcp-remote <адрес>` в `.mcp.json` проекта; подробности — навык каскада, «Почему…».
+
 Лимиты Antigravity — свои на каждой машине (там может быть свой аккаунт) — даёт
 Thread Account Usage 0.4.0 на машине ступени: по решению владельца от
 05.12.2026 плагин запускает `~/.local/bin/agy usage --json` не чаще раза в
