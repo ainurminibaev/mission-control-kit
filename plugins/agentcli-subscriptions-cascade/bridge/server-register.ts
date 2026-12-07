@@ -446,7 +446,12 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       const projects = (Array.isArray(list) ? list : Array.isArray(rec(list).projects) ? rec(list).projects as unknown[] : []).map(rec);
       const project = projects.find(p => p.name === FIXER_PROJECT);
       if (typeof project?.id !== 'string') throw new Error(`проект ${FIXER_PROJECT} не найден в BB`);
-      const r = rec(await bb.sdk.threads.spawn({ projectId: project.id, environment: { type: 'project-default' }, providerId: deps.providerId, title, prompt } as never));
+      // Фиксер код не правит: работает в папке проекта на опоре, без своей рабочей копии и ветки
+      // (окружение проекта по умолчанию даёт каждому треду worktree и ветку bb/…). Папки не узнали — по умолчанию.
+      const anchor = (await deps.loadConfig()).machines.find(m => m.anchor)?.hostId;
+      const folder = anchor ? await deps.sync?.projectFolderOn?.(project.id, anchor).catch(() => null) ?? null : null;
+      const environment = anchor && folder ? { type: 'host', hostId: anchor, workspace: { type: 'unmanaged', path: folder } } : { type: 'project-default' };
+      const r = rec(await bb.sdk.threads.spawn({ projectId: project.id, environment, providerId: deps.providerId, title, prompt } as never));
       const t = rec(r.thread ?? r);
       if (typeof t.id !== 'string') throw new Error('BB не вернул ID треда-фиксера');
       return t.id;
