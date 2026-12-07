@@ -5122,16 +5122,32 @@ python3 scripts/apply_core_queue_collapsed.py --check
   `gemini-4-carbon` → `gemini-4-carbon-medium`, при этом все исходные варианты
   `-low`/`-medium`/`-high`/`-xhigh` остаются доступными.
 
-**Повторное использование входа `agy`:**
+**Повторное использование и автосинхронизация входа `agy`:**
 - Официальный Antigravity CLI (`agy`) хранит OAuth-токен в
   `~/.gemini/antigravity-cli/antigravity-oauth-token`. Он выдан на тот же
   Google OAuth `ClientID` и с тем же набором scope (включая `auth/aicode`,
   `cloud-platform`, `cclog`, `experimentsandconfigs`), который использует
   CLIProxyAPI `v8.1.18`.
-- `scripts/cliproxyapi.py --apply` при отсутствии файла `antigravity-*.json` в
-  `/var/lib/cliproxyapi/auth/` читает токен `agy` только на чтение и записывает
-  его копию в формате CLIProxyAPI (`/var/lib/cliproxyapi/auth/antigravity-<email>.json`,
-  `0600`, `cliproxyapi:cliproxyapi`), не изменяя каталог `~/.gemini/antigravity-cli/`.
+- `scripts/cliproxyapi.py --apply` устанавливает копию скрипта в
+  `/usr/local/lib/cliproxyapi/cliproxyapi.py` (`0755`, `root:root`) и пару
+  юнитов `cliproxyapi-token-sync.path` + `cliproxyapi-token-sync.service`:
+  - `cliproxyapi-token-sync.path` следит за файлом токена `agy` через ядерный
+    `inotify` (`PathChanged=`, работает и при атомарной записи через `rename`).
+  - При изменении файла `cliproxyapi-token-sync.service` (`Type=oneshot`,
+    `ProtectHome=read-only`, `ProtectSystem=strict`, запись только в
+    `/var/lib/cliproxyapi/auth`) запускает `--sync-token`.
+  - `--sync-token` читает файл `agy` только на чтение и переписывает
+    `/var/lib/cliproxyapi/auth/antigravity-<email>.json` (`0600`,
+    `cliproxyapi:cliproxyapi`, атомарно через `os.replace`) **только** если
+    изменились `refresh_token` или аккаунт `email` (устаревшие
+    `antigravity-*.json` других аккаунтов удаляются). В журнал пишутся только
+    статус и 12-символьный SHA-256 отпечаток — без токенов и секретов.
+  - CLIProxyAPI `v8.1.18` сам отслеживает `/var/lib/cliproxyapi/auth` встроенным
+    file watcher'ом и инкрементально подхватывает обновлённый токен без
+    перезапуска `cliproxyapi.service`.
+- Нагрузка фоновой синхронизации: **0 процессов и 0 с CPU в простое**
+  (event-driven `inotify` внутри `systemd`, без периодического опроса); при
+  смене токена `agy` — 1 короткий запуск `python3` без сетевых вызовов.
 - Google OAuth `grant_type=refresh_token` не ротирует и не отзывает
   `refresh_token` при обновлении `access_token`, поэтому `agy` и CLIProxyAPI
   обновляют свои `access_token` независимо и не ломают вход друг друга.
@@ -5151,11 +5167,18 @@ python3 scripts/apply_core_queue_collapsed.py --check
 ```sh
 python3 scripts/cliproxyapi.py --apply
 python3 scripts/cliproxyapi.py --check
+python3 scripts/cliproxyapi.py --sync-token
 systemctl restart cliproxyapi
 ```
 
-Откат: `systemctl disable --now cliproxyapi`, удалить
-`/etc/systemd/system/cliproxyapi.service`, `systemctl daemon-reload`, и при
+`--check` проверяет конфиг, права, слушатель `127.0.0.1:8317`, `HTTP 401` без
+ключа, активность `cliproxyapi.service` и `cliproxyapi-token-sync.path`, а также
+совпадение `refresh_token`/аккаунта в шлюзе с файлом `agy` (без вывода значений).
+
+Откат: `systemctl disable --now cliproxyapi cliproxyapi-token-sync.path`, удалить
+`/etc/systemd/system/cliproxyapi.service`,
+`/etc/systemd/system/cliproxyapi-token-sync.path` и
+`/etc/systemd/system/cliproxyapi-token-sync.service`, `systemctl daemon-reload`, и при
 необходимости удалить `/usr/local/lib/cliproxyapi`, `/etc/cliproxyapi`,
 `/var/lib/cliproxyapi` (состояние `agy` в `~/.gemini/antigravity-cli` не
 затрагивается). Шаг обновления: `docs/releases/next/cliproxyapi-gemini.{json,md}`.

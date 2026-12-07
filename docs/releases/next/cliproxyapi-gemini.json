@@ -15,6 +15,6 @@
     "scripts/cliproxyapi.py",
     "--check"
   ],
-  "rerun": "Повторный запуск безопасен: бинарь проверяется по версии, существующий ключ и server-id сохраняются, OAuth-файл в /var/lib/cliproxyapi/auth/ не перезаписывается при наличии.",
-  "rollback": "systemctl disable --now cliproxyapi && rm -f /etc/systemd/system/cliproxyapi.service && systemctl daemon-reload. При необходимости удалить /usr/local/lib/cliproxyapi, /etc/cliproxyapi и /var/lib/cliproxyapi; вход agy не затрагивается."
+  "rerun": "Повторный запуск безопасен: бинарь проверяется по версии, существующий ключ и server-id сохраняются, OAuth-файл в /var/lib/cliproxyapi/auth/ обновляется только при изменении refresh_token или аккаунта в токене agy, systemd-юниты (cliproxyapi.service и cliproxyapi-token-sync.{path,service}) сверяются и перечитываются идемпотентно.",
+  "rollback": "systemctl disable --now cliproxyapi cliproxyapi-token-sync.path && rm -f /etc/systemd/system/cliproxyapi.service /etc/systemd/system/cliproxyapi-token-sync.path /etc/systemd/system/cliproxyapi-token-sync.service && systemctl daemon-reload. При необходимости удалить /usr/local/lib/cliproxyapi, /etc/cliproxyapi и /var/lib/cliproxyapi; вход agy не затрагивается."
 }
