@@ -109,7 +109,10 @@ function worktreeInfo(threadId: string, info: ThreadInfo | null, path?: string |
   return { gitWorktree: info?.gitWorktree === true || [info?.workspacePath, path].some(value => value && threadFromWorkspace(value) === threadId) };
 }
 
-export const GIT_WORKTREE_REASON = 'git worktree треда работает только на опоре (на исполнителе нет общего .git)';
+/** 0.6.19: машина и папка для `bb thread spawn` подтреда (`resolve` без просьбы). */
+export interface SubthreadHome { hostId: string; machine: string; environment: string | null; stage: string; parentMachine: string }
+
+export const GIT_WORKTREE_REASON ='git worktree треда работает только на опоре (на исполнителе нет общего .git)';
 /** 0.6.8: отдельная папка треда (worktree, своё окружение) на машине моста не на опоре. */
 export interface SeparateFolder { hostId: string; label: string }
 export const separateFolderReason = (folder: SeparateFolder) => `отдельная папка треда (worktree) только на ${folder.label} — на других машинах её нет`;
@@ -198,6 +201,8 @@ export interface StoredThreadState {
   inherited?: (DescendantsRule & { ownerThreadId: string }) | null;
   /** 0.3.5: подтреды, о запуске которых мимо каскада родитель уже предупреждён. */
   bypassNoted?: string[];
+  /** 0.6.19: строка «<ступень> пропущен: папка только на …» уже показана в ленте треда. */
+  folderNoted?: boolean;
   /**
    * 0.6.0: выбор владельца в карточке для неизвестного профиля треда: пока модель треда
    * равна `requested`, ход идёт по `profileId` без новой карточки. `fallback` — карточку
@@ -518,6 +523,17 @@ export function refusalText(source: string, reason: string): string {
  * 0.6.8: тред в отдельной папке (worktree) на машине моста, а в профиле нет ступени на этой машине.
  * `projectPath` — папка проекта на этой машине из источника BB; нет — подсказка добавить источник.
  */
+/**
+ * 0.6.19: ход ушёл ниже, потому что отдельная папка треда есть только на одной машине.
+ * Строка ленты (один раз на тред) с готовой подсказкой запуска на машине пропущенной ступени.
+ */
+export function separateFolderSkipLine(folder: SeparateFolder, skipped: { provider?: string | null; machine: string }, subthread: boolean, projectPath: string | null): string {
+  const name = skipped.provider ?? 'ступень';
+  const q = (s: string) => (/\s/u.test(s) ? `"${s}"` : s);
+  return `${name} · ${skipped.machine} пропущен: папка ${subthread ? 'подтреда' : 'треда'} только на ${folder.label}; ` +
+    `чтобы шёл ${name} — запускай с \`--machine ${q(skipped.machine)} --environment ${projectPath ? q(projectPath) : '<папка проекта там>'}\``;
+}
+
 export function separateFolderRefusal(folder: SeparateFolder, stage: string, projectPath: string | null): string {
   const where = projectPath
     ? `Создайте тред в общей папке проекта: bb thread spawn … --environment ${projectPath}`
@@ -803,6 +819,8 @@ export interface RouteService {
   subthreadBypass(input: { threadId: string; parentThreadId: string; title: string | null; providerId: string }): Promise<{ noted: boolean; parentOnCascade: boolean }>;
   /** 0.4.4: правило для подтредов треда (свой профиль с descendants или унаследованное); null — нет. */
   childRule(threadId: string): Promise<DescendantsRule | null>;
+  /** 0.6.19: профиль треда (BB_CASCADE_PROFILE) и машина первой ступени его подтреда, если не машина треда. */
+  subthreadHome(parentThreadId: string): Promise<{ profileId: string | null; home: SubthreadHome | null }>;
   /** Схема профиля треда для метки ступени (timeline.provideScheme): тот же движок и то же состояние. */
   threadScheme(threadId: string): Promise<{ name: string; text: string; test: boolean; attempts: unknown[]; config: unknown; subthreads?: { attempts: unknown[]; text: string; note: string } } | null>;
 }
@@ -1555,11 +1573,23 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const context = decidedWith;
       const attempts = routeAttempts(context, decision, cardSkipped);
       const plan = timelinePlan(context, attempts);
+      // 0.6.19: ступень выше выбранной пропущена только из-за отдельной папки треда (worktreeGuard) —
+      // одна строка на тред с подсказкой запуска на её машине вместо обезличенного «недоступна».
+      let folderLine: string | null = null;
+      const folderGuard = folder ?? anchorFolder;
+      if (folderGuard && !stored.folderNoted) {
+        const open = selectStep(selection(deps.now(), false));
+        if ((open.kind === 'run' || open.kind === 'confirm') && open.hostId !== folderGuard.hostId && open.stepId !== decision.stepId) {
+          const projectPath = projectId && deps.sync?.projectFolderOn ? await deps.sync.projectFolderOn(projectId, open.hostId).catch(() => null) : null;
+          folderLine = separateFolderSkipLine(folderGuard, stageLabel(config, open), Boolean(info?.parentThreadId), projectPath).slice(0, 300);
+        }
+      }
+      if (folderLine) notes.push({ kind: 'notice', message: folderLine });
       // 0.4.2: ход не на лучшей модели плана — причина одной строкой.
-      const downgrade = downgradeReason(context, decision, stepId => { const st = config.steps.find(x => x.id === stepId); return st ? machineLabel(config, st.hostId) : stepId; },
+      const downgrade = folderLine ? null : downgradeReason(context, decision, stepId => { const st = config.steps.find(x => x.id === stepId); return st ? machineLabel(config, st.hostId) : stepId; },
       (rowKey, providerId) => (rowKey ? config.models.find(r => r.key === rowKey)?.displayName.split(/\s+/u)[0] : null) ?? providerLabel(providerId));
       if (downgrade) notes.push({ kind: 'notice', message: downgrade.slice(0, 300) });
-      else {
+      else if (!folderLine) {
         // 0.4.14: та же модель, но не первая ступень — какие пропущены и почему.
         const skippedLine = skippedStepsLine(context, decision, stepId => stepTitle(config, stepId), attempts);
         // Только при смене ступени: тред, который стоит на своей ступени, строку каждый ход не получает.
@@ -1581,6 +1611,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         await save({ ...stored, profileId, carryConsent: stored.carryConsent && stored.carryConsent.stepId === decision.stepId ? stored.carryConsent : null });
         return { action: 'refuse', retryable: true, retryAs: 'limit', message, notes: [{ kind: 'switch', reason: decision.returning ? 'return' : 'limit', from: stored.lastRun ? stageLabel(config, stored.lastRun) : null, to, stepId: decision.stepId, plan, ...ownerZone(config) }] };
       }
+      // 0.6.19: строка о папке показана — больше не повторять (сохранится с ходом ниже).
+      if (folderLine && !input.probe) stored = { ...stored, folderNoted: true };
       const prev = stored.lastRun;
       const local = bridgeHost !== null && decision.hostId === bridgeHost;
       const fromStage = prev ? stageLabel(config, prev) : null;
@@ -2077,7 +2109,33 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     return descendantsRule(config, stored.profileId) ?? (stored.inherited ? { profileId: stored.inherited.profileId, onExhausted: stored.inherited.onExhausted } : null);
   }
 
-  async function subthreadBypass(input: { threadId: string; parentThreadId: string; title: string | null; providerId: string }) {
+  /**
+   * 0.6.19: где создавать подтред этого треда. Подтред без --machine получает папку (worktree)
+   * на машине родителя, а с ней — только ступени этой машины (worktreeGuard). Если первая
+   * доступная ступень профиля подтреда на другой машине — подтред сразу создаётся там,
+   * в папке проекта этой машины (на опоре — путь проекта на опоре). null — машина родителя.
+   */
+  async function subthreadHome(parentThreadId: string): Promise<{ profileId: string | null; home: SubthreadHome | null }> {
+    const [config, stored, info] = await Promise.all([deps.loadConfig(), deps.load(parentThreadId).catch(() => undefined), deps.threadInfo(parentThreadId).catch(() => null)]);
+    const parentHost = info?.hostId ?? stored?.engine.homeHostId ?? null;
+    const own = stored?.profileId ?? null;
+    if (!stored || !parentHost || !own) return { profileId: own, home: null };
+    const profileId = descendantsRule(config, own)?.profileId ?? stored.inherited?.profileId ?? own;
+    const now = deps.now();
+    const decision = selectStep({
+      config, requestedModel: profileId, accounts: deps.accounts(), now, bridgeHostId: parentHost,
+      ignoreHome: isSubthreadCodexId(profileId) || isChainSubprofileId(profileId),
+      health: withObserved(deps.health(config, parentThreadId), stored.observed, now, stored.modelBlocks),
+      thread: { threadId: `${parentThreadId}:child`, projectId: info?.projectId ?? stored.engine.projectId, turnId: `home-${now}`, isSubthread: true, homeHostId: parentHost, currentStepId: null, switchedAt: null, waitingSince: null, consents: [], skippedStepIds: [] },
+    });
+    if ((decision.kind !== 'run' && decision.kind !== 'confirm') || decision.hostId === parentHost) return { profileId: own, home: null };
+    const projectId = info?.projectId ?? stored.engine.projectId;
+    const environment = projectId && deps.sync?.projectFolderOn ? await deps.sync.projectFolderOn(projectId, decision.hostId).catch(() => null) : null;
+    const label = stageLabel(config, decision);
+    return { profileId: own, home: { hostId: decision.hostId, machine: machineLabel(config, decision.hostId), environment, stage: [label.provider, label.machine].filter(Boolean).join(' · '), parentMachine: machineLabel(config, parentHost) } };
+  }
+
+  async function subthreadBypass(input:{ threadId: string; parentThreadId: string; title: string | null; providerId: string }) {
     return serial(input.parentThreadId, async () => {
       const parent = await deps.load(input.parentThreadId).catch(() => undefined);
       if (!parent) return { noted: false, parentOnCascade: false };
@@ -2294,5 +2352,5 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
-  return { childRule, subthreadBypass, stageTurnInput, confirmTurnInput, stageImageChunk, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
+  return { childRule, subthreadHome, subthreadBypass, stageTurnInput, confirmTurnInput, stageImageChunk, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
 }

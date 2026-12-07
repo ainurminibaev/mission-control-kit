@@ -366,12 +366,34 @@ function fallbackModel(input: ResolveInput, hostId: string | null, provider: str
   return hits.length === 1 ? hits[0]!.id : null;
 }
 
+/** 0.6.19: машина первой ступени подтреда, если она не машина родителя (route-service `subthreadHome`). */
+export interface ParentSpawnHome { hostId: string; machine: string; environment: string | null; stage: string; parentMachine: string }
+
+/**
+ * 0.6.19: `resolve` без просьбы — аргументы подтреда по профилю родителя (шаг 1 навыка).
+ * Первая ступень подтреда на другой машине — `--machine` и `--environment` (папка проекта
+ * там, не worktree): иначе BB создаёт папку подтреда на машине родителя, и каскад
+ * оставляет ему только ступени этой машины. Совпадение — `{match}`, как у `resolve "<просьба>"`.
+ */
+export function parentSpawn(input: { profileId: string; label: string; effort: string | null; home: ParentSpawnHome | null; brief?: boolean }): { match: ResolveMatch & { home?: ParentSpawnHome; note?: string } } {
+  const spawn = ['--provider', 'subscriptions-cascade', '--model', input.profileId];
+  const home = input.home;
+  if (home) {
+    spawn.push('--machine', home.hostId);
+    if (home.environment) spawn.push('--environment', home.environment);
+  }
+  if (input.effort) spawn.push('--reasoning-level', input.effort);
+  const note = home ? `Первая ступень подтреда — ${home.stage}: подтред создаётся на ${home.machine}${home.environment ? ` в ${home.environment}` : ''}, а не в папке на ${home.parentMachine}.` : undefined;
+  return { match: { profileId: input.profileId, label: input.label, model: null, effort: input.effort, spawn, ...(input.brief ? { brief: BRIEF_TEMPLATE } : {}), ...(home ? { home, note } : {}) } };
+}
+
 /** Текст для человека: совпадение, кандидаты или запасной путь с командой. */
 export function formatResolve(result: ResolveResult): string {
   const q = (id: string) => `'${id.replace(/'/gu, `'\\''`)}'`;
   if ('match' in result) {
     const m = result.match;
-    return `Ступень: ${m.label}${m.model ? ` · модель ${m.model}` : ''}${m.effort ? ` · effort ${m.effort}` : ''}\nЗапуск: bb thread spawn … ${m.spawn.map(a => (a.startsWith('--') ? a : q(a))).join(' ')}\n${m.brief ? `Задание — из 4 частей, иначе ход не начнётся:\n${m.brief}\n` : ''}`;
+    const note = (m as { note?: string }).note;
+    return `Ступень: ${m.label}${m.model ? ` · модель ${m.model}` : ''}${m.effort ? ` · effort ${m.effort}` : ''}\n${note ? `${note}\n` : ''}Запуск: bb thread spawn … ${m.spawn.map(a => (a.startsWith('--') ? a : q(a))).join(' ')}\n${m.brief ? `Задание — из 4 частей, иначе ход не начнётся:\n${m.brief}\n` : ''}`;
   }
   if ('candidates' in result) {
     if (result.candidates.length === 0) return 'Подходящих ступеней нет.\n';

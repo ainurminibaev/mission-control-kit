@@ -2208,3 +2208,30 @@ W хвоста остановили, и Neon на Tru записал файл. r
   умолчанию пересчитывается при каждом чтении, поэтому после обнаружения цепочка уточняется.
   Сохранённый `config` (и копия `config:last`) не трогается.
 - Совместимость с запускателями: ответы RPC не менялись. Тесты — `foreign-0618.test.ts`.
+
+## 0.6.19 — подтред сразу на машине первой ступени
+
+- Живой случай 07.12.2026: родитель на iTAB BI (профиль `ch-opus-neon.sub-neon-codex`) запускал
+  подтреды `--model "$BB_CASCADE_PROFILE"` без `--machine/--environment`. BB создавал им worktree на
+  iTAB, правило 0.6.8 (`worktreeGuard`, `separateFolder`) оставляло только ступени iTAB — подтреды
+  уходили на Codex iTAB, хотя первая ступень правила `chain:neon-codex` — Neon на Tru.
+- Почему строки не было видно: она была, но обезличенная — `downgradeReason` сводил причину
+  `separateFolderReason`/`GIT_WORKTREE_REASON` к «недоступна» («Gemini недоступен: Tru недоступна →
+  Codex»). Теперь в ходе `run` при отдельной папке (`folder` или `anchorFolder`) маршрут считает
+  выбор без проверки папки (`selection(at, false)`); если ход пошёл бы на ступень другой машины —
+  строка `separateFolderSkipLine`: «Neon · Tru пропущен: папка подтреда только на iTAB BI; чтобы шёл
+  Neon — запускай с `--machine Tru --environment <папка проекта там>`» (папка — `projectFolderOn`).
+  Она заменяет строки `downgradeReason`/`skippedStepsLine` этого хода. Один раз на тред: новое
+  необязательное поле `StoredThreadState.folderNoted` ставится только в настоящем ходе (не `probe`,
+  не при отказе «переход провайдера»), старое состояние без поля читается.
+- `bb subscriptions-cascade resolve --json` без просьбы — аргументы подтреда по профилю родителя
+  (`parentSpawn` в `resolve.ts`, ответ `{match}` того же вида). `routes.subthreadHome(тред)`: профиль
+  треда (`BB_CASCADE_PROFILE`), профиль подтреда (`descendantsRule` / `inherited` / свой) и решение
+  движка для нового подтреда (`isSubthread`, дом — машина родителя, `ignoreHome` как у маршрута).
+  Первая ступень на другой машине — `--machine <hostId> --environment <папка проекта там>` (на опоре —
+  путь проекта на опоре, не worktree) и поля `home`, `note`; на машине родителя — аргументы прежние.
+  Каскад до 0.6.19 на пустую просьбу отвечает «укажите просьбу» — навыки откатываются к
+  `--model "$BB_CASCADE_PROFILE"`. Навыки: шаг 1 «Запуск подтредов» здесь и в Shared Guides 0.7.1
+  (`subthreads`).
+- Совместимость с запускателями: ответы RPC не менялись (только новая строка `notice`). Тесты —
+  `spawn-home-0619.test.ts`.

@@ -14,7 +14,8 @@ import { formatThreadTestQuota, parseTestQuotaSpec, withThreadTestQuota } from '
 import type { CascadeConfig, DiscoveredAccount, Step, TestQuotaEntry, WizardMachineState } from '../contract.ts';
 import type { HealthLookup } from '../engine.ts';
 import { formatAdopt, parseAdoptArgs, runAdopt, type AdoptPorts, type AdoptThread } from './adopt.ts';
-import { formatResolve, lastReasoningLevel, resolveRequest } from '../resolve.ts';
+import { formatResolve, lastReasoningLevel, parentSpawn, resolveRequest } from '../resolve.ts';
+import { profileName } from '../pins.ts';
 import { createRouteJobs } from './route-jobs.ts';
 import { DEFAULT_ADOPT_PROMPT, formatNativeAdopt, runNativeAdopt, seedFor, sessionFromEvents, type AdoptSeed, type NativeAdoptPorts, type SeedStore } from './adopt-native.ts';
 import { randomUUID } from 'node:crypto';
@@ -703,9 +704,21 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       if (command === 'resolve') {
         // Только чтение настроек, таблицы моделей и уже обнаруженных каталогов — без вызова моделей.
         const text = rest.filter(a => a !== '--json').join(' ').trim();
-        if (!text) return { exitCode: 2, stderr: 'укажите просьбу: bb subscriptions-cascade resolve "Codex 6.2 на Tru" [--json]\n' };
         // effort родителя — из последнего хода треда, откуда вызван resolve (любой тред, не только на каскаде).
         const parentEffort = ctx.threadId ? lastReasoningLevel(await readThreadEvents(list => bb.sdk.threads.events.list(list as never) as Promise<unknown>, ctx.threadId!, 0).catch(() => [])) : null;
+        if (!text) {
+          // 0.6.19: без просьбы — подтред по профилю родителя; машина первой ступени подтреда,
+          // если она не машина родителя (иначе папка подтреда только там — ступени других машин недоступны).
+          const [config, own, childRule] = await Promise.all([
+            deps.loadConfig(),
+            ctx.threadId ? routes.subthreadHome(ctx.threadId).catch(() => ({ profileId: null, home: null })) : { profileId: null, home: null },
+            ctx.threadId ? routes.childRule(ctx.threadId).catch(() => null) : null,
+          ]);
+          const profileId = own.profileId ?? 'auto';
+          const result = parentSpawn({ profileId, label: profileName(config, profileId), effort: parentEffort, home: own.home, brief: childRule?.profileId === 'subthread-codex' });
+          if (rest.includes('--json')) return { exitCode: 0, stdout: `${JSON.stringify(result)}\n` };
+          return { exitCode: 0, stdout: formatResolve(result) };
+        }
         const [config, childRule, parent] = await Promise.all([
           deps.loadConfig(),
           ctx.threadId ? routes.childRule(ctx.threadId).catch(() => null) : null,
