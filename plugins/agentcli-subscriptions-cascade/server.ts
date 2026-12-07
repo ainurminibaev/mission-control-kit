@@ -304,7 +304,7 @@ export default async function plugin(bb: BbPluginApi) {
     // обнаружения берём лёгкий список машин (без проб), иначе каскад без машин
     // не даёт ни ступеней, ни каталога моделей.
     if (readMachines && hosts.length === 0) await quickHosts().catch(() => undefined);
-    return { config: seedConfig(hosts.map(h => ({ id: h.hostId, name: h.name, platform: h.platform }))), seeded: true };
+    return { config: seedConfig(hosts.map(h => ({ id: h.hostId, name: h.name, platform: h.platform })), accounts), seeded: true };
   }
 
   /** Машины BB одним вызовом, без проб и лимитов: имя и платформа по имени. */

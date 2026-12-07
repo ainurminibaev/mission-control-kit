@@ -5,6 +5,7 @@
 // Чистая часть (без BB): нормализация текста в сигнатуру, порог, окно, дедупликация, лимит
 // в сутки, выключатель, задание фиксеру. Обвязка — FailureWatch (хранилище + запуск треда),
 // её подключает bridge/server-register.ts.
+import { issueDraft, issueKey, type IssueDraft } from './failures-issue.ts';
 
 /** Откуда пришёл сбой. */
 export type FailureKind = 'refusal' | 'route-error' | 'finish-error' | 'sync-error' | 'replica' | 'sync-rpc';
@@ -66,7 +67,16 @@ export interface FixerState {
   signatures: Record<string, SignatureEntry>;
   /** Запуски фиксеров (для лимита в сутки). */
   spawns: { at: number; signature: string; threadId: string | null }[];
+  /**
+   * 0.6.18: о чём уже сообщено автору плагина (ишью или ссылка), ключ — issueKey (вид +
+   * обезличенный текст). Не истекает: та же поломка второго ишью не даёт.
+   */
+  reported?: Record<string, ReportedIssue>;
 }
+
+export interface ReportedIssue { at: number; via: 'gh' | 'link' | 'none'; url: string | null }
+/** Сколько записей «уже сообщено» помнить. */
+const MAX_REPORTED = 200;
 
 export const emptyFixerState = (): FixerState => ({ v: 1, signatures: {}, spawns: [] });
 
@@ -78,7 +88,11 @@ export function parseFixerState(raw: unknown): FixerState {
   for (const [k, e] of Object.entries(r.signatures)) {
     if (e && typeof e === 'object' && Array.isArray(e.hits) && typeof e.norm === 'string') signatures[k] = { ...e, samples: Array.isArray(e.samples) ? e.samples : [], threadIds: Array.isArray(e.threadIds) ? e.threadIds : [] };
   }
-  return { v: 1, signatures, spawns: r.spawns.filter(s => s && typeof s.at === 'number' && typeof s.signature === 'string') };
+  const reported: Record<string, ReportedIssue> = {};
+  if (r.reported && typeof r.reported === 'object') {
+    for (const [k, e] of Object.entries(r.reported)) if (e && typeof e === 'object' && typeof e.at === 'number') reported[k] = { at: e.at, via: e.via === 'gh' || e.via === 'link' ? e.via : 'none', url: typeof e.url === 'string' ? e.url : null };
+  }
+  return { v: 1, signatures, spawns: r.spawns.filter(s => s && typeof s.at === 'number' && typeof s.signature === 'string'), ...(Object.keys(reported).length ? { reported } : {}) };
 }
 
 const SECRET_PATTERNS: RegExp[] = [
@@ -152,7 +166,7 @@ export function observeFailure(prev: FixerState, event: FailureEvent, options: {
   if (TRANSIENT.test(event.text)) return { state: prev, result: { action: 'skip', signature: null, reason: 'transient' } };
   const now = event.at;
   const { signature, norm, hostId } = signatureOf(event);
-  const state: FixerState = { v: 1, signatures: { ...prev.signatures }, spawns: prev.spawns.filter(s => now - s.at < rules.cooldownMs) };
+  const state: FixerState = { ...prev, v: 1, signatures: { ...prev.signatures }, spawns: prev.spawns.filter(s => now - s.at < rules.cooldownMs) };
   const old = state.signatures[signature];
   const kept = (old?.hits ?? []).filter(t => now - t < rules.windowMs);
   const last = kept.at(-1);
@@ -201,6 +215,18 @@ export function spawnSucceeded(prev: FixerState, signature: string, at: number, 
   };
 }
 
+/** 0.6.18: отметить «сообщено автору» (ишью/ссылка) по ключу issueKey. */
+export function markReported(prev: FixerState, key: string, issue: ReportedIssue): FixerState {
+  const entries = Object.entries({ ...(prev.reported ?? {}), [key]: issue }).sort((a, b) => a[1].at - b[1].at).slice(-MAX_REPORTED);
+  return { ...prev, reported: Object.fromEntries(entries) };
+}
+
+/** Повтор уже сообщённого: отметка фиксера остаётся (запрет повтора), в лимит суток не идёт. */
+export function reportRepeated(prev: FixerState, signature: string, at: number, ref: string): FixerState {
+  const next = spawnSucceeded(prev, signature, at, ref);
+  return { ...next, spawns: next.spawns.filter(s => !(s.signature === signature && s.at === at)) };
+}
+
 function prune(state: FixerState, now: number, rules: FixerRules): void {
   // Сигнатура без свежих повторов и без действующего запрета повтора больше не нужна.
   for (const [k, e] of Object.entries(state.signatures)) {
@@ -214,7 +240,7 @@ function prune(state: FixerState, now: number, rules: FixerRules): void {
   }
 }
 
-const KIND_TEXT: Record<FailureKind, string> = {
+export const KIND_TEXT: Record<FailureKind, string> = {
   refusal: 'отказ хода (routeTurn)',
   'route-error': 'ошибка выбора ступени (routeTurn)',
   'finish-error': 'ошибка конца хода (finishTurn)',
@@ -312,6 +338,20 @@ export interface FixerPorts {
   log(line: string): void;
   version(): Promise<string>;
   timeZone?(): Promise<string | undefined>;
+  /**
+   * 0.6.18: путь без проекта bb-config. `hasProject()` false — вместо треда-фиксера ишью
+   * автору плагина (failures-issue.ts). Нет порта — прежнее поведение.
+   */
+  issue?: IssuePorts;
+}
+
+export interface IssuePorts {
+  hasProject(): Promise<boolean>;
+  /** Имена машин и прочее, что нельзя выносить в ишью (вырезаются из текста). */
+  names(): Promise<string[]>;
+  os(): string;
+  /** Отправить ишью; null — репозиторий плагина не определён. Ссылку в ленту кладёт сам порт. */
+  file(input: { draft: IssueDraft; threadId: string | null }): Promise<{ via: 'gh' | 'link'; url: string } | null>;
 }
 
 /**
@@ -347,6 +387,12 @@ export class FailureWatch {
     await this.ports.save(state);
     if (result.action !== 'spawn') return result;
     const at = event.at;
+    const issue = this.ports.issue;
+    if (issue && !(await issue.hasProject().catch(() => true))) {
+      await this.reportIssue(issue, result, at, event.threadId ?? result.entry.threadIds.at(-1) ?? null);
+      await this.ports.save(this.state);
+      return result;
+    }
     try {
       const timeZone = await this.ports.timeZone?.().catch(() => undefined);
       const threadId = await this.ports.spawn({ title: fixerTitle(result.entry), prompt: fixerBrief(result.entry, { reason: result.reason, signature: result.signature, version: await this.ports.version().catch(() => '?'), timeZone }) });
@@ -358,6 +404,30 @@ export class FailureWatch {
     }
     await this.ports.save(this.state);
     return result;
+  }
+
+  /** 0.6.18: сообщить автору плагина (один раз на обезличенную сигнатуру). */
+  private async reportIssue(issue: IssuePorts, result: Extract<Observation, { action: 'spawn' }>, at: number, threadId: string | null): Promise<void> {
+    try {
+      const names = await issue.names().catch(() => []);
+      const key = issueKey(result.entry, names);
+      const known = this.state!.reported?.[key];
+      if (known) {
+        this.state = reportRepeated(this.state!, result.signature, at, known.url ? `issue:${known.url}` : 'issue:-');
+        this.ports.log(`фиксер сбоев: об этом сбое уже сообщено (${known.via}) — новое ишью не нужно`);
+        return;
+      }
+      const draft = issueDraft(result.entry, { version: await this.ports.version().catch(() => '?'), os: issue.os(), reason: result.reason, names });
+      const filed = await issue.file({ draft, threadId });
+      this.state = markReported(this.state!, key, filed ? { at, via: filed.via, url: filed.url } : { at, via: 'none', url: null });
+      this.state = spawnSucceeded(this.state, result.signature, at, filed ? `issue:${filed.url}` : 'issue:-');
+      this.ports.log(filed
+        ? `фиксер сбоев: проекта bb-config нет — ${filed.via === 'gh' ? `ишью создано ${filed.url}` : 'ссылка на форму ишью отправлена в ленту треда'} (${result.reason})`
+        : 'фиксер сбоев: проекта bb-config нет, репозиторий плагина не определён — ишью не подготовлено');
+    } catch (error) {
+      this.state = spawnFailed(this.state!, result.signature, at);
+      this.ports.log(`фиксер сбоев: ишью не подготовлено — ${String(error).slice(0, 300)}`);
+    }
   }
 }
 

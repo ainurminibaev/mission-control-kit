@@ -33,13 +33,62 @@ export function sharedPathFor(platform: Platform): { sharedPath: string; pathTra
 
 export interface SeedHost { id: string; name: string; platform: Platform }
 
+/** Что известно о CLI на машине (обнаружение аккаунтов): установлен, выполнен вход. */
+export type SeedAccount = { hostId: string; providerId: string; installed: boolean; loggedIn: boolean };
+
+/** Набор машин владельца: есть машина с именем «Tru» или «UA». */
+export const isOwnerLayout = (hosts: readonly SeedHost[]): boolean => hosts.some(h => /\b(?:tru|ua)\b/i.test(h.name));
+
+/**
+ * 0.6.18: каскад по умолчанию. У владельца (машины Tru/UA) — прежний (ownerSeed), без
+ * изменений. У остальных — из своих машин BB и своих CLI (genericSeed).
+ */
+export function seedConfig(hosts: readonly SeedHost[], accounts: readonly SeedAccount[] = []): CascadeConfig {
+  return isOwnerLayout(hosts) || hosts.length === 0 ? ownerSeed(hosts) : genericSeed(hosts, accounts);
+}
+
+const SEED_PROVIDERS = ['claude-code', 'codex'] as const;
+const PLATFORM_ORDER: Record<Platform, number> = { linux: 0, wsl: 1, macos: 2, windows: 3, unknown: 4 };
+
+/**
+ * 0.6.18: каскад по умолчанию у человека без наших машин. Ступени — CLI, в которые выполнен
+ * вход по обнаружению аккаунтов (нет таких — установленные; обнаружения ещё не было — Claude
+ * на каждой машине). Правило порядка как у владельца: сначала все Claude, затем Codex с
+ * подтверждением; внутри — Linux (обычно сервер), macOS, Windows, затем порядок BB. Опора —
+ * первая машина со ступенью.
+ */
+export function genericSeed(hosts: readonly SeedHost[], accounts: readonly SeedAccount[] = []): CascadeConfig {
+  const ordered = hosts.map((h, i) => ({ h, i })).sort((a, b) => PLATFORM_ORDER[a.h.platform] - PLATFORM_ORDER[b.h.platform] || a.i - b.i).map(x => x.h);
+  const known = accounts.filter(a => hosts.some(h => h.id === a.hostId) && (SEED_PROVIDERS as readonly string[]).includes(a.providerId));
+  const pick = (filter: (a: SeedAccount) => boolean) => new Set(known.filter(filter).map(a => `${a.hostId}|${a.providerId}`));
+  let usable = pick(a => a.loggedIn);
+  if (usable.size === 0) usable = pick(a => a.installed);
+  if (usable.size === 0) usable = new Set(ordered.map(h => `${h.id}|claude-code`));
+  const steps: Step[] = [];
+  for (const providerId of SEED_PROVIDERS) {
+    for (const h of ordered) {
+      if (!usable.has(`${h.id}|${providerId}`)) continue;
+      const codex = providerId === 'codex';
+      steps.push(stepSchema.parse({ id: stepId(h.id, providerId, null), hostId: h.id, providerId, label: codex ? 'Codex' : 'Claude', confirm: codex }));
+    }
+  }
+  const used = ordered.filter(h => steps.some(s => s.hostId === h.id));
+  const machines: Machine[] = used.map((h, i) => ({
+    hostId: h.id, label: h.name, enabled: true, platform: h.platform, anchor: i === 0, anchorSsh: null, sshAddress: null, ...sharedPathFor(h.platform),
+  }));
+  const models = DEFAULT_MODEL_ROWS.map(r => ({ ...r, enabled: true, cells: {} }));
+  const policies = { modelPriority: DEFAULT_MODEL_ROWS.map(r => r.key) };
+  return configSchema.parse({ machines, steps, models, policies, profiles: defaultProfiles({ models }) });
+}
+
 /**
  * Каскад владельца по умолчанию: Claude (Max 20) на сервере Tru → Claude через
  * шлюз vclaude на Mac → Claude (Pro) на UA → Codex только с подтверждением
  * (Mac, затем UA). Машины находятся по имени и платформе; ID в код не вшиты.
  * Ненайденная машина просто не попадает в каскад.
+ * До 0.6.18 — единственный каскад по умолчанию.
  */
-export function seedConfig(hosts: readonly SeedHost[]): CascadeConfig {
+export function ownerSeed(hosts: readonly SeedHost[]): CascadeConfig {
   const ua = hosts.find(h => /\bua\b/i.test(h.name));
   const tru = hosts.find(h => /\btru\b/i.test(h.name)) ?? hosts.find(h => h !== ua && h.platform === 'linux');
   const mac = hosts.find(h => h !== tru && h !== ua && (h.platform === 'macos' || /\bmac/i.test(h.name)));

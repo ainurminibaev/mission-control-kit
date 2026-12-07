@@ -19,6 +19,17 @@ import { createRouteJobs } from './route-jobs.ts';
 import { DEFAULT_ADOPT_PROMPT, formatNativeAdopt, runNativeAdopt, seedFor, sessionFromEvents, type AdoptSeed, type NativeAdoptPorts, type SeedStore } from './adopt-native.ts';
 import { randomUUID } from 'node:crypto';
 import { FailureWatch, eventsFromOutput, setFailureLogSink, type FailureEvent } from '../failures.ts';
+import { fileIssue, issueLinkNote, repoFromSource, type CommandRunner } from '../failures-issue.ts';
+import { execFile } from 'node:child_process';
+
+/** Команда на машине сервера без оболочки; код выхода вместо исключения. */
+const runCommand: CommandRunner = (file, args) => new Promise((resolve, reject) => {
+  execFile(file, [...args], { timeout: 30_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (error && typeof code !== 'number') { reject(error); return; }
+    resolve({ code: typeof code === 'number' ? code : 0, stdout: String(stdout), stderr: String(stderr) });
+  });
+});
 import { digestMap, nativeBridgeStatus, type NativeBridgeStatus } from './digests.ts';
 import { executorRpcContract, PROVIDER_RETRY_AVAILABILITY, retryAvailabilityContract, type LimitObservation } from './route-contract.ts';
 import type { Consent } from '../consent.ts';
@@ -430,6 +441,18 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
   // 0.6.17: «Фиксер сбоев» — повторяющиеся сбои каскада запускают тред-фиксер в проекте bb-config.
   const FIXER_KEY = 'fixer:state';
   const FIXER_PROJECT = 'bb-config';
+  async function fixerProject(): Promise<{ id: string } | null> {
+    const list = await bb.sdk.projects.list() as unknown;
+    const projects = (Array.isArray(list) ? list : Array.isArray(rec(list).projects) ? rec(list).projects as unknown[] : []).map(rec);
+    const project = projects.find(p => p.name === FIXER_PROJECT);
+    return typeof project?.id === 'string' ? { id: project.id } : null;
+  }
+  const routeNotes = {
+    push: async (threadId: string, message: string) => {
+      const list = (await bb.storage.kv.get<string[]>(NOTES_KEY(threadId))) ?? [];
+      await bb.storage.kv.set(NOTES_KEY(threadId), [...(Array.isArray(list) ? list : []), message].slice(-20));
+    },
+  };
   const fixer = new FailureWatch({
     enabled: async () => (await deps.loadConfig()).policies.failureFixer !== false,
     load: () => bb.storage.kv.get<unknown>(FIXER_KEY),
@@ -441,11 +464,30 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       return typeof self?.version === 'string' ? self.version : '?';
     },
     timeZone: async () => (await deps.loadConfig()).policies.ownerTimeZone,
+    // 0.6.18: проекта bb-config нет (плагин поставил другой человек) — ишью автору плагина.
+    issue: {
+      hasProject: async () => (await fixerProject()) !== null,
+      names: async () => {
+        const config = await deps.loadConfig().catch(() => null);
+        return [...(deps.hosts?.() ?? []).map(h => h.name), ...(config?.machines ?? []).map(m => m.label), ...(config?.steps ?? []).map(s => s.label)].filter((n): n is string => typeof n === 'string' && n.length > 0);
+      },
+      os: () => `${process.platform} ${process.arch}`,
+      file: async ({ draft, threadId }) => {
+        const result = rec(await bb.sdk.plugins.list());
+        const self = (Array.isArray(result.plugins) ? result.plugins as unknown[] : []).map(rec).find(p => p.id === 'agentcli-subscriptions-cascade');
+        const repo = repoFromSource(self?.source);
+        if (!repo) return null;
+        const filed = await fileIssue(repo, draft, runCommand);
+        if (filed.via === 'link') {
+          if (filed.why) bb.log.info(`фиксер сбоев: ${filed.why} — ссылка на форму ишью`);
+          if (threadId) await routeNotes.push(threadId, issueLinkNote(filed.url));
+        }
+        return filed;
+      },
+    },
     spawn: async ({ title, prompt }) => {
-      const list = await bb.sdk.projects.list() as unknown;
-      const projects = (Array.isArray(list) ? list : Array.isArray(rec(list).projects) ? rec(list).projects as unknown[] : []).map(rec);
-      const project = projects.find(p => p.name === FIXER_PROJECT);
-      if (typeof project?.id !== 'string') throw new Error(`проект ${FIXER_PROJECT} не найден в BB`);
+      const project = await fixerProject();
+      if (!project) throw new Error(`проект ${FIXER_PROJECT} не найден в BB`);
       // Фиксер код не правит: работает в папке проекта на опоре, без своей рабочей копии и ветки
       // (окружение проекта по умолчанию даёт каждому треду worktree и ветку bb/…). Папки не узнали — по умолчанию.
       const anchor = (await deps.loadConfig()).machines.find(m => m.anchor)?.hostId;
@@ -703,7 +745,10 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
         const enabled = (await deps.loadConfig()).policies.failureFixer !== false;
         if (args.includes('--json')) return { exitCode: 0, stdout: `${JSON.stringify({ enabled, ...state })}\n` };
         const lines = [`Фиксер сбоев: ${enabled ? 'включён' : 'выключен'}; запусков за сутки: ${state.spawns.length}`];
-        for (const [sig, e] of Object.entries(state.signatures)) lines.push(`- ${e.hits.length}× ${sig.slice(0, 160)}${e.fixerThreadId ? ` → фиксер ${e.fixerThreadId}` : e.fixerAt ? ' → фиксер запускается' : ''}`);
+        const target = (ref: string) => (ref.startsWith('issue:') ? ` → ишью ${ref.slice(6, 6 + 100)}` : ` → фиксер ${ref}`);
+        for (const [sig, e] of Object.entries(state.signatures)) lines.push(`- ${e.hits.length}× ${sig.slice(0, 160)}${e.fixerThreadId ? target(e.fixerThreadId) : e.fixerAt ? ' → фиксер запускается' : ''}`);
+        const reported = Object.keys(state.reported ?? {}).length;
+        if (reported) lines.push(`Сообщено автору плагина (без проекта bb-config): ${reported}`);
         return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
       }
       if (command === 'limits') {
