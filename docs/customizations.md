@@ -5089,3 +5089,68 @@ python3 scripts/apply_core_queue_collapsed.py --check
 Шаблон задания хранится в `patches/core-queue-collapsed/repair-task.md`.
 Текущий результат можно проверить командой
 `bb plugin rpc call voice-mode-keeper queueStatus --json`.
+
+## CLIProxyAPI — локальный OpenAI-шлюз к Gemini по подписке Antigravity (7 декабря 2026)
+
+Для провайдера Freehand поверх подписки Google Antigravity на Linux-сервере BB
+ставится локальный OpenAI-совместимый шлюз
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (MIT, Go,
+закреплённый релиз `v8.1.18`, бинарь `no-plugin` проверяется по SHA-256).
+
+> Риск: неофициальный доступ к подписке Google через сторонний шлюз может
+> привести к ограничениям или блокировке аккаунта Google; используется только по
+> явному решению владельца.
+
+**Устройство и безопасность:**
+- Бинарь: `/usr/local/lib/cliproxyapi/8.1.18/cli-proxy-api`.
+- Systemd-юнит: `/etc/systemd/system/cliproxyapi.service` под системным
+  пользователем `cliproxyapi` (`ProtectSystem=strict`, `ProtectHome=true`,
+  `NoNewPrivileges=true`, запись только в `/var/lib/cliproxyapi/auth`).
+- Слушает строго на `127.0.0.1:8317` (`management.allow-remote: false`,
+  `disable-control-panel: true`).
+- Обязательный Bearer-ключ клиента генерируется при установке в
+  `/etc/cliproxyapi/client.key` (`root:root`, `0600`, вне Git) и прописывается
+  в `/etc/cliproxyapi/config.yaml` (`cliproxyapi:cliproxyapi`, `0600`). Запросы
+  без ключа отклоняются с `HTTP 401`.
+- В `config.yaml` заданы `oauth.model-alias.antigravity` (`fork: true`,
+  `force-mapping: true`): `gemini-4-neon` → `gemini-4-neon-medium` и
+  `gemini-4-carbon` → `gemini-4-carbon-medium`, при этом все исходные варианты
+  `-low`/`-medium`/`-high`/`-xhigh` остаются доступными.
+
+**Повторное использование входа `agy`:**
+- Официальный Antigravity CLI (`agy`) хранит OAuth-токен в
+  `~/.gemini/antigravity-cli/antigravity-oauth-token`. Он выдан на тот же
+  Google OAuth `ClientID` и с тем же набором scope (включая `auth/aicode`,
+  `cloud-platform`, `cclog`, `experimentsandconfigs`), который использует
+  CLIProxyAPI `v8.1.18`.
+- `scripts/cliproxyapi.py --apply` при отсутствии файла `antigravity-*.json` в
+  `/var/lib/cliproxyapi/auth/` читает токен `agy` только на чтение и записывает
+  его копию в формате CLIProxyAPI (`/var/lib/cliproxyapi/auth/antigravity-<email>.json`,
+  `0600`, `cliproxyapi:cliproxyapi`), не изменяя каталог `~/.gemini/antigravity-cli/`.
+- Google OAuth `grant_type=refresh_token` не ротирует и не отзывает
+  `refresh_token` при обновлении `access_token`, поэтому `agy` и CLIProxyAPI
+  обновляют свои `access_token` независимо и не ломают вход друг друга.
+- Если `agy` на машине не авторизован, вход выполняется вручную командой
+  `sudo -u cliproxyapi /usr/local/lib/cliproxyapi/8.1.18/cli-proxy-api --config /etc/cliproxyapi/config.yaml --antigravity-login --no-browser`.
+
+**Параметры подключения для Freehand:**
+- Base URL: `http://127.0.0.1:8317/v1` (OpenAI Chat Completions, `--provider openai-chat`)
+- Ключ клиента: файл `/etc/cliproxyapi/client.key` (`0600`), передаётся через
+  переменную окружения (например `CLIPROXYAPI_API_KEY="$(cat /etc/cliproxyapi/client.key)"`)
+- Основные ID моделей: `gemini-4-neon`, `gemini-4-carbon` (также доступны
+  `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`,
+  `gemini-4-hydrogen-{low,medium,high,xhigh}`).
+
+**Установка, проверка, перезапуск и откат:**
+
+```sh
+python3 scripts/cliproxyapi.py --apply
+python3 scripts/cliproxyapi.py --check
+systemctl restart cliproxyapi
+```
+
+Откат: `systemctl disable --now cliproxyapi`, удалить
+`/etc/systemd/system/cliproxyapi.service`, `systemctl daemon-reload`, и при
+необходимости удалить `/usr/local/lib/cliproxyapi`, `/etc/cliproxyapi`,
+`/var/lib/cliproxyapi` (состояние `agy` в `~/.gemini/antigravity-cli` не
+затрагивается). Шаг обновления: `docs/releases/next/cliproxyapi-gemini.{json,md}`.

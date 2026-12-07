@@ -16,6 +16,7 @@
 | Настройки CLI (Codex) | prod | каждая машина, где работают агенты | `config/codex.json` | — | `python3 scripts/codex_defaults.py --apply --verify` на машине |
 | Проверка авто-памяти CLI (`agent-memory-rollout`, по выбору) | подготовлено в репозитории | сервер BB опрашивает подключённые машины-исполнители | `plugins/agent-memory-rollout` | BB host RPC и локальные файлы настроек CLI | шаг обновления и [порядок включения записи](docs/customizations.md) |
 | Личный снимок настроек | локально | checkout на сервере BB, папка `.local/` (в Git не попадает) | `scripts/snapshot.py --settings-only` | — | зашифрованный бэкап `scripts/private_backup.py`; при потере сервера — [В СЛУЧАЕ ПОТЕРИ СЕРВЕРА.md](В%20СЛУЧАЕ%20ПОТЕРИ%20СЕРВЕРА.md) |
+| Локальный шлюз Gemini (`cliproxyapi`) | prod | сервер BB (systemd `cliproxyapi.service`, только `127.0.0.1:8317`) | `router-for-me/CLIProxyAPI` (MIT, закреплённый релиз `v8.1.18`), скрипт `scripts/cliproxyapi.py` | Google Antigravity API по OAuth-токену в `/var/lib/cliproxyapi/auth/`; локальные клиенты (Freehand) ходят на `http://127.0.0.1:8317/v1` с Bearer-ключом из `/etc/cliproxyapi/client.key` (`0600`) | `python3 scripts/cliproxyapi.py --apply` / `--check`; перезапуск `systemctl restart cliproxyapi`; см. [docs/customizations.md](docs/customizations.md) |
 
 ## Серверы и окружения
 
@@ -47,4 +48,4 @@
 
 ## Обновлено
 
-2026-12-03
+2026-12-07

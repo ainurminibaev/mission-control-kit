@@ -1,0 +1,20 @@
+{
+  "id": "cliproxyapi-gemini",
+  "title": "CLIProxyAPI 8.1.18 — локальный OpenAI-шлюз к Gemini по подписке Antigravity (127.0.0.1:8317)",
+  "component": "cliproxyapi",
+  "where": "server",
+  "kind": "command",
+  "introduces": true,
+  "apply": [
+    "{python}",
+    "scripts/cliproxyapi.py",
+    "--apply"
+  ],
+  "verify": [
+    "{python}",
+    "scripts/cliproxyapi.py",
+    "--check"
+  ],
+  "rerun": "Повторный запуск безопасен: бинарь проверяется по версии, существующий ключ и server-id сохраняются, OAuth-файл в /var/lib/cliproxyapi/auth/ не перезаписывается при наличии.",
+  "rollback": "systemctl disable --now cliproxyapi && rm -f /etc/systemd/system/cliproxyapi.service && systemctl daemon-reload. При необходимости удалить /usr/local/lib/cliproxyapi, /etc/cliproxyapi и /var/lib/cliproxyapi; вход agy не затрагивается."
+}
