@@ -4,6 +4,7 @@
 import type { ExperimentalHostRpcHandlers } from '@get-bb/plugin-sdk/host';
 import { attachmentList, attachmentOffsets, attachmentRead, attachmentWrite } from './attachments.ts';
 import { writeProjectNote } from './project-note.ts';
+import { stageImageRead } from './stage-image.ts';
 import type { SyncHostContract } from './contract.ts';
 import { chmodFiles, ensureBindMount, inspectProjectFolder, envModes, expandHome, gitLocks, listReplicas, mutagen, prepareBeta, quarantine, quarantineFiles, removeBindMount, removeGitFiles, retireReplica, writeSnapshot, checkWorktree } from './host-ops.ts';
 
@@ -12,6 +13,7 @@ const handlers: ExperimentalHostRpcHandlers<SyncHostContract> = {
   syncAttachmentOffsets: ({ root, files }) => attachmentOffsets(root, files),
   syncAttachmentRead: ({ root, file, offset, length }) => attachmentRead(root, file, offset, length),
   syncAttachmentWrite: ({ root, file, offset, data }) => attachmentWrite(root, file, offset, data),
+  syncImageRead: ({ path, offset, length }) => stageImageRead(path, offset, length),
   syncCheckWorktree: ({ root }) => checkWorktree(root),
   syncProjectNote: writeProjectNote,
   syncMutagen: ({ args, timeoutMs }) => mutagen(args, timeoutMs),

@@ -999,6 +999,14 @@ currentOrLast`, 0.6.6). Строка, открытая после конца х�
 Ожидание сброса ступени опоры не подменяется. Тест — `worktree-0611.test.ts`. Установка — дорожка A,
 откат — 0.6.10.
 
+В 0.6.12 «Viewed image» с чужой ступени показывает картинку. Раньше BB искал файл (`/tmp/…/x.png`
+на машине ступени) на машине треда и писал «Image preview unavailable». Запускатель на машине треда
+подставляет мосту путь в папке треда (`cascade-images/`). Claude: байты картинки берутся из ответа
+Read. Codex и Neon: файл докачивается с машины ступени через сервер (новый хост-RPC `syncImageRead` —
+только картинки до 20 МБ, новый RPC `stageImageChunk` — только тред и машина каскада). Сессия агента
+не меняется. Тесты — `launcher/stage-images.test.ts`, `launcher/remote-images.test.ts`, «0.6.12» в
+`bridge/bridge.test.ts`. Установка — дорожка A, откат — 0.6.11.
+
 ## Доверие к проекту Codex
 
 [Codex Project Trust](https://github.com/ainurminibaev/bb-codex-project-trust)

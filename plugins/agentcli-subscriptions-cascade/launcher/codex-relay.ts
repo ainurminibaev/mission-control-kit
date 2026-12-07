@@ -1,3 +1,4 @@
+import type { RemoteImages } from './remote-images.ts';
 // Реле JSON-RPC между штатным мостом Codex и app-server на машине ступени.
 //
 // - Пути: мост шлёт пути машины треда (cwd worktree на опоре); на машине ступени
@@ -72,6 +73,8 @@ export interface CodexRelayPorts {
   limits?(observation: LimitObservation): void;
   /** 0.4.1: строка «где я выполняюсь» — в конец ввода каждого turn/start (ступень не на машине треда). */
   whereNote?: string | null;
+  /** 0.6.12: картинки ступени для «Viewed image» моста (`remote-images.ts`). */
+  images?: RemoteImages | null;
   /** 0.5.0: ожидание ответа app-server на `thread/goal/set` (по умолчанию 10 с). */
   goalTimeoutMs?: number;
   log(line: string): void;
@@ -159,7 +162,7 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
           if (done) { goalRequests.delete(reply.id as string); done(reply.error === undefined); return; }
         } catch { /* не ответ на наш запрос */ }
       }
-      ports.toBridge(toBridge(line));
+      ports.toBridge(toBridge(ports.images ? ports.images.codexLine(line, path => bridgeMap.value(path) as string) : line));
       const limit = ports.limits ? limitFromCodexLine(line) : null;
       if (limit) ports.limits!(limit);
       if (!line.includes('turn/completed')) return;

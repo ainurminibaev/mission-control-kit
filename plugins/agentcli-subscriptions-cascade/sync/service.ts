@@ -8,7 +8,7 @@
 import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { copyAttachments, resolveAttachmentRoot, type AttachmentCopyReport } from './attachments.ts';
+import { ATTACHMENT_CHUNK_BYTES, copyAttachments, resolveAttachmentRoot, type AttachmentCopyReport } from './attachments.ts';
 import { diagnosedRpc } from './rpc-diagnostics.ts';
 import { z } from 'zod';
 import { syncIgnores } from '../config.ts';
@@ -29,6 +29,8 @@ export interface SyncService {
   /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
   threadStoragePaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
+  /** 0.6.12: кусок картинки на машине ступени (`syncImageRead`). */
+  readStageImage(hostId: string, path: string, offset: number): Promise<{ size: number | null; data: string | null }>;
   worktreeOnAnchor(root: string, anchorHostId: string): Promise<boolean>;
   /** 0.6.8: папка проекта на машине из источника BB (для текста отказа треда в отдельной папке). */
   projectFolderOn(projectId: string, hostId: string): Promise<string | null>;
@@ -379,6 +381,10 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
     return resolved;
   }
   return {
+    readStageImage: async (hostId, path, offset) => {
+      const out = await call(hostId, 'syncImageRead', { path, offset, length: ATTACHMENT_CHUNK_BYTES });
+      return { size: out.size, data: out.data };
+    },
     attachmentPaths: async (threadId, source, target) => {
       if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;
       try {

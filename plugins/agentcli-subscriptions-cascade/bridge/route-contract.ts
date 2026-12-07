@@ -400,6 +400,10 @@ export type ReplayTurnInput = z.output<typeof replayTurnInputSchema>;
 export const executorRpcContract = defineRpcContract({
   stageTurnInput: { input: stageTurnInputSchema, output: replayTurnInputSchema.nullable() },
   confirmTurnInput: { input: z.object({ threadId: z.string().min(1), receipt: z.uuid() }), output: z.object({ ok: z.boolean() }) },
+  stageImageChunk: {
+    input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).max(128), path: z.string().min(1).max(2048), offset: z.number().int().min(0) }),
+    output: z.object({ size: z.number().int().min(0).nullable(), data: z.base64().nullable() }),
+  },
   rememberRefusedInput: { input: z.object({ threadId: z.string().min(1) }), output: z.object({ ok: z.boolean() }) },
   routeTurn: { input: routeTurnInputSchema, output: routeTurnAsyncOutputSchema },
   /** Решение по билету `routeTurn` (ждёт до ~20 с): готово — решение, иначе снова pending. */

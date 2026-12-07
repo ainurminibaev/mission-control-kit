@@ -15,6 +15,7 @@ import type { LimitObservation, RouteNote, RoutedTurn } from '../bridge/route-co
 import { appendToUserLine } from '../bridge/route-service.ts';
 import { claudeInputReceipt } from './input-receipt.ts';
 import { claudeGoalLine } from './claude-goal.ts';
+import type { StageImages } from './stage-images.ts';
 import { replaceModel, resumeOrStart } from './cli-args.ts';
 
 export interface StageChild {
@@ -48,6 +49,8 @@ export interface RelayPorts {
    */
   setModel?(model: string): void;
   limitFromLine(line: string): LimitObservation | null;
+  /** 0.6.12: картинки чужой ступени для «Viewed image» моста (`stage-images.ts`). */
+  images?: StageImages | null;
   stdin: NodeJS.ReadableStream;
   stdout: { write(data: string): unknown };
   stderr: { write(data: string): unknown };
@@ -242,6 +245,7 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
     }
     const limit = ports.limitFromLine(line);
     if (limit) limits.push(limit);
+    const shown = ports.images ? ports.images.line(line, message) : line;
     // Модель недоступна на аккаунте ступени: попытка снимается, ход уходит мосту как лимит —
     // provider-retry повторит его на следующей попытке профиля.
     if (message?.type === 'result' && turnActive && message.is_error === true && ports.markModelUnavailable && MODEL_UNAVAILABLE.test(JSON.stringify(message.result ?? message.errors ?? ''))) {
@@ -253,9 +257,9 @@ export async function runSessionRelay(first: RunRoute, baseArgs: string[], sessi
     } else if (message?.type === 'result' && turnActive && ports.markLimits && limits.some(l => l.status === 'rejected')) {
       const mark = ports.markLimits(route, [...limits]);
       const timeout = new Promise<void>(resolve => { const t = setTimeout(resolve, 10_000); (t as { unref?: () => void }).unref?.(); });
-      out = out.then(() => Promise.race([mark.catch(error => ports.log(`markLimits: ${String(error)}`)), timeout])).then(() => { ports.stdout.write(`${line}\n`); });
+      out = out.then(() => Promise.race([mark.catch(error => ports.log(`markLimits: ${String(error)}`)), timeout])).then(() => { ports.stdout.write(`${shown}\n`); });
     } else {
-      out = out.then(() => { ports.stdout.write(`${line}\n`); });
+      out = out.then(() => { ports.stdout.write(`${shown}\n`); });
     }
     if (message?.type === 'result' && !turnActive && selfTurn) {
       // Ход CLI по уведомлению о фоновой задаче закончился: его вывод уже у моста.

@@ -1,3 +1,4 @@
+import type { RemoteImages } from './remote-images.ts';
 // 0.6.2: реле ACP — ступень Neon на другой машине, чем мост треда.
 //
 // Штатный ACP-мост BB (provider-acp) запускает вместо агента этот запускатель (acpLaunchSpec),
@@ -40,6 +41,8 @@ export interface AcpRelayPorts {
   stageCwd: string;
   /** 0.6.5: вложения и хранилище треда машины моста → машины ступени. */
   paths?: readonly (PathPair | null)[];
+  /** 0.6.12: картинки ступени для «Viewed image» моста (`remote-images.ts`). */
+  images?: RemoteImages | null;
   /** Ход закончился: вернуть файлы на машину треда и записать итог. Ответ мосту — после. */
   finish(outcome: AcpTurnOutcome): Promise<void>;
   now?(): number;
@@ -87,7 +90,8 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
   const later = (step: () => void | Promise<void>) => {
     chain = chain.then(step).catch(error => log(`acp relay: ${error instanceof Error ? error.message : String(error)}`));
   };
-  const toBridge = (line: string) => ports.toBridge(acpToBridge(line, ports.bridgeCwd, ports.stageCwd, ports.paths));
+  const back = pathMapper(reversePairs([...(ports.paths ?? []), { from: ports.bridgeCwd, to: ports.stageCwd }]));
+  const toBridge = (line: string) => ports.toBridge(acpToBridge(ports.images ? ports.images.acpLine(line, path => back.value(path) as string) : line, ports.bridgeCwd, ports.stageCwd, ports.paths));
   const finish = (outcome: AcpTurnOutcome) => ports.finish(outcome).catch(error => log(`acp finish: ${error instanceof Error ? error.message : String(error)}`));
 
   return {

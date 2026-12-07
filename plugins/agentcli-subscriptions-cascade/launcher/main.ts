@@ -9,6 +9,8 @@
 // Если сервер каскада не ответил — ход НЕ запускается (код 75, понятный текст):
 // штатный CLI этой машины мог бы молча уйти на исчерпанную ступень. Штатно
 // (без каскада) запускаются только служебные вызовы CLI и запуск вне треда.
+import { stageImages } from './stage-images.ts';
+import { imageDir, remoteImages } from './remote-images.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -554,6 +556,7 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
     },
     feed: notes => sendFeed(io, threadId, notes),
     limitFromLine: limitFromClaudeLine,
+    images: stageImages(imageDir(io.env.BB_THREAD_STORAGE, threadId), undefined, line => logLine(io, line)),
     stdin: io.stdin,
     stdout: io.stdout,
     stderr: io.stderr,
@@ -824,12 +827,36 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     },
     log: line => logLine(io, line),
     whereNote: route.whereNote ?? null,
+    images: route.local ? null : remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
+      (path, local) => fetchStageImage(io, threadId, runRoute.hostId, path, local), undefined, line => logLine(io, line)),
     // Лимит Codex из хода — сразу на сервер (ступень помечается исчерпанной, монитор узнаёт квоту).
     limits: observation => {
       void callServer(io, 'turnLimits', { threadId, stepId: runRoute.stepId, limits: [observation] }, 10_000).catch(error => logLine(io, `codex limits: ${String(error)}`));
     },
   });
   return (await child.done).code;
+}
+
+/**
+ * 0.6.12: картинка с машины ступени в копию на машине треда — кусками через сервер
+ * (`stageImageChunk`, хост читает только картинки до 20 МБ). Запись через временный файл.
+ */
+export async function fetchStageImage(io: LauncherIo, threadId: string, hostId: string, path: string, local: string): Promise<void> {
+  const parts: Buffer[] = [];
+  let offset = 0;
+  for (;;) {
+    const chunk = await callServer<{ size: number | null; data: string | null }>(io, 'stageImageChunk', { threadId, hostId, path, offset }, 30_000);
+    if (chunk.size === null || chunk.data === null) throw new Error('файла нет на машине ступени или это не картинка');
+    const bytes = Buffer.from(chunk.data, 'base64');
+    parts.push(bytes);
+    offset += bytes.length;
+    if (offset >= chunk.size) break;
+    if (bytes.length === 0) throw new Error('файл изменился во время чтения');
+  }
+  mkdirSync(dirname(local), { recursive: true });
+  const tmp = `${local}.part`;
+  writeFileSync(tmp, Buffer.concat(parts));
+  renameSync(tmp, local);
 }
 
 /** 0.6.2: окружение запускателя в режиме acp (кладёт мост каскада в acpLaunchSpec.env). */
@@ -875,6 +902,8 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
     bridgeCwd: io.cwd,
     stageCwd,
     paths: [prepared.attachmentPaths ?? null, prepared.storagePaths ?? null],
+    images: remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
+      (path, local) => fetchStageImage(io, threadId, hostId, path, local), undefined, line => logLine(io, line)),
     now: io.now,
     log: line => logLine(io, line),
     finish: async outcome => {

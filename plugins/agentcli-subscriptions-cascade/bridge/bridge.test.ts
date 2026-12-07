@@ -691,3 +691,18 @@ test('0.3.3: прошлая машина убрана из каскада — «
   assert.equal(sw.reason, 'removed');
   assert.equal(sw.from?.machine, 'Старый Mac');
 });
+
+test('0.6.12: stageImageChunk — только тред каскада и только машина каскада', async () => {
+  const reads: string[] = [];
+  const make = (stored: unknown) => createRouteService({
+    loadConfig: async () => cfg(), accounts: () => ACCOUNTS, health: () => () => ok, refreshLimits: async () => {}, observeLimit: () => {},
+    threadInfo: async () => ({ projectId: 'p', hostId: TRU, parentThreadId: null, providerId: 'subscriptions-cascade' }),
+    load: async () => stored as never, save: async () => {}, now: () => 0,
+    sync: { readStageImage: async (hostId: string, path: string) => { reads.push(`${hostId}:${path}`); return { size: 3, data: 'AAAA' }; } } as never,
+  });
+  const input = { threadId: 'thr_1', hostId: UA, path: '/tmp/a.png', offset: 0 };
+  assert.deepEqual(await make({ threadId: 'thr_1' }).stageImageChunk(input), { size: 3, data: 'AAAA' });
+  assert.deepEqual(await make(undefined).stageImageChunk(input), { size: null, data: null }, 'не тред каскада');
+  assert.deepEqual(await make({ threadId: 'thr_1' }).stageImageChunk({ ...input, hostId: 'host_other' }), { size: null, data: null }, 'не машина каскада');
+  assert.deepEqual(reads, [`${UA}:/tmp/a.png`]);
+});

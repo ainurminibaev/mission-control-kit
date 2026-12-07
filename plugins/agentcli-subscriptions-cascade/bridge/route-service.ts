@@ -44,6 +44,8 @@ export interface SyncTurnResult {
 
 export interface SyncPort {
   copyThreadAttachments?(threadId: string, sourceHostId: string, targetHostId: string): Promise<AttachmentCopyReport | null>;
+  /** 0.6.12: кусок картинки на машине ступени (base64); size null — файла нет или не картинка. */
+  readStageImage?(hostId: string, path: string, offset: number): Promise<{ size: number | null; data: string | null }>;
   /** 0.4.16: вложения треда на исполнителе не по исходному пути — откуда и куда переводить пути. */
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
@@ -727,6 +729,8 @@ export interface RouteService {
   handoffBrief(input: HandoffBriefInput): Promise<{ text: string; throughSeq: number }>;
   stageTurnInput(input: StageTurnInput): Promise<ReplayTurnInput | null>;
   confirmTurnInput(threadId: string, receipt: string): Promise<{ ok: boolean }>;
+  /** 0.6.12: кусок картинки с машины ступени треда для «Viewed image» на машине треда. */
+  stageImageChunk(input: { threadId: string; hostId: string; path: string; offset: number }): Promise<{ size: number | null; data: string | null }>;
   rememberRefusedInput(threadId: string): Promise<{ ok: boolean }>;
   /** Нативные сессии треда: чтение (sessions = null) и запись. */
   nativeSessions(threadId: string, sessions: NativeSessions | null): Promise<{ sessions: NativeSessions | null }>;
@@ -813,6 +817,15 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     stagedInput.delete(threadId);
     clearTimeout(staged.timer);
     return { requestId: staged.requestId, input: staged.input, expiresAt: staged.expiresAt };
+  }
+
+  // 0.6.12: только тред каскада и только машина каскада; что читать — решает хост (картинки).
+  async function stageImageChunk(input: { threadId: string; hostId: string; path: string; offset: number }): Promise<{ size: number | null; data: string | null }> {
+    const none = { size: null, data: null };
+    if (!deps.sync?.readStageImage) return none;
+    const [stored, config] = await Promise.all([deps.load(input.threadId).catch(() => undefined), deps.loadConfig()]);
+    if (!stored || !config.machines.some(m => m.hostId === input.hostId)) return none;
+    return deps.sync.readStageImage(input.hostId, input.path, input.offset);
   }
 
   async function confirmTurnInput(threadId: string, receipt: string): Promise<{ ok: boolean }> {
@@ -2183,5 +2196,5 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
-  return { childRule, subthreadBypass, stageTurnInput, confirmTurnInput, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
+  return { childRule, subthreadBypass, stageTurnInput, confirmTurnInput, stageImageChunk, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
 }

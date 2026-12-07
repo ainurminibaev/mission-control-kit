@@ -468,6 +468,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     handoffBrief: input => routes.handoffBrief(input),
     stageTurnInput: input => routes.stageTurnInput(input),
     confirmTurnInput: ({ threadId, receipt }) => routes.confirmTurnInput(threadId, receipt),
+    stageImageChunk: input => routes.stageImageChunk(input),
     rememberRefusedInput: ({ threadId }) => routes.rememberRefusedInput(threadId),
     nativeSessions: async ({ threadId, sessions }) => {
       const result = await routes.nativeSessions(threadId, sessions);

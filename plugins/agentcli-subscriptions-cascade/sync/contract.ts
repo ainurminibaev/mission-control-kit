@@ -28,6 +28,11 @@ export const syncHostContract = defineRpcContract({
     input: z.object({ root: attachmentRoot, file: attachmentFile, offset: byteCount, length: byteCount.max(ATTACHMENT_CHUNK_BYTES) }),
     output: z.object({ ...hostTiming, data: attachmentData.nullable() }),
   },
+  // 0.6.12: картинка с машины ступени для «Viewed image» (sync/stage-image.ts).
+  syncImageRead: {
+    input: z.object({ path: attachmentRoot, offset: byteCount, length: byteCount.max(ATTACHMENT_CHUNK_BYTES) }),
+    output: z.object({ ...hostTiming, size: byteCount.nullable(), data: attachmentData.nullable() }),
+  },
   syncAttachmentWrite: {
     input: z.object({ root: attachmentRoot, file: attachmentFile, offset: byteCount, data: attachmentData }),
     output: z.object({ ...hostTiming, offset: byteCount }),
