@@ -19,17 +19,7 @@ import { createRouteJobs } from './route-jobs.ts';
 import { DEFAULT_ADOPT_PROMPT, formatNativeAdopt, runNativeAdopt, seedFor, sessionFromEvents, type AdoptSeed, type NativeAdoptPorts, type SeedStore } from './adopt-native.ts';
 import { randomUUID } from 'node:crypto';
 import { FailureWatch, eventsFromOutput, setFailureLogSink, type FailureEvent } from '../failures.ts';
-import { fileIssue, issueLinkNote, repoFromSource, type CommandRunner } from '../failures-issue.ts';
-import { execFile } from 'node:child_process';
-
-/** Команда на машине сервера без оболочки; код выхода вместо исключения. */
-const runCommand: CommandRunner = (file, args) => new Promise((resolve, reject) => {
-  execFile(file, [...args], { timeout: 30_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-    const code = (error as { code?: unknown } | null)?.code;
-    if (error && typeof code !== 'number') { reject(error); return; }
-    resolve({ code: typeof code === 'number' ? code : 0, stdout: String(stdout), stderr: String(stderr) });
-  });
-});
+import { issueLinkNote, issueNewUrl, repoFromSource } from '../failures-issue.ts';
 import { digestMap, nativeBridgeStatus, type NativeBridgeStatus } from './digests.ts';
 import { executorRpcContract, PROVIDER_RETRY_AVAILABILITY, retryAvailabilityContract, type LimitObservation } from './route-contract.ts';
 import type { Consent } from '../consent.ts';
@@ -477,11 +467,10 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
         const self = (Array.isArray(result.plugins) ? result.plugins as unknown[] : []).map(rec).find(p => p.id === 'agentcli-subscriptions-cascade');
         const repo = repoFromSource(self?.source);
         if (!repo) return null;
-        const filed = await fileIssue(repo, draft, runCommand);
-        if (filed.via === 'link') {
-          if (filed.why) bb.log.info(`фиксер сбоев: ${filed.why} — ссылка на форму ишью`);
-          if (threadId) await routeNotes.push(threadId, issueLinkNote(filed.url));
-        }
+        // Ишью от имени человека само не создаётся (публикация в открытый репозиторий от его
+        // аккаунта): только ссылка на готовую форму — текст он проверяет и отправляет сам.
+        const filed = { via: 'link' as const, url: issueNewUrl(repo, draft) };
+        if (threadId) await routeNotes.push(threadId, issueLinkNote(filed.url));
         return filed;
       },
     },
