@@ -15,3 +15,4 @@ auth.json
 /.local
 secrets/
 /.bb-cascade-sync.md
+/.cascade-smoke/

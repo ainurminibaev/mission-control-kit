@@ -1,0 +1,468 @@
+{
+ "about": "Записанные ленты тестовых тредов scripts/cascade_smoke.py (обезличено), 07.12.2026",
+ "cases": [
+  {
+   "name": "0.6.16 Tru→UA: note.md записан по пути опоры на UA, вложение не дошло",
+   "events": [
+    {
+     "seq": 1,
+     "type": "client/turn/requested",
+     "data": {
+      "input": [
+       {
+        "type": "text",
+        "text": "Это автоматическая проверка каскада. Сделай ровно это и ничего больше:\n1. Открой инструментом чтения файлов картинку `.cascade-smoke/20261207-115408/probe.png` (путь от папки проекта) и назови её цвет.\n2. Открой инструментом чтения файлов картинку /tmp/cascade-smoke-20261207-115408.png и назови её цвет.\n3. Создай в папке проекта файл `.cascade-smoke/20261207-115408/note.md` с текстом «ok» и дай на него ссылку markdown с абсолютным путём: [note.md](<абсолютный путь>).\n4. Создай файл /tmp/cascade-smoke-20261207-115408.txt с текстом «ok» и напиши его путь.\nОтветь короткими строками по пунктам. Больше ничего не меняй.",
+        "mentions": []
+       }
+      ]
+     }
+    },
+    {
+     "seq": 21,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "imageView",
+       "id": "dac0a9e3c7-i185",
+       "path": "/srv/projects/demo/.cascade-smoke/20261207-115408/probe.png"
+      }
+     }
+    },
+    {
+     "seq": 26,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "imageView",
+       "id": "dac0a9e3c7-i187",
+       "path": "/data/bb/thread-storage/thr_demo/cascade-images/71deb3ba8ae4-cascade-smoke-20261207-115408.png"
+      }
+     }
+    },
+    {
+     "seq": 27,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileChange",
+       "id": "dac0a9e3c7-i184",
+       "changes": [
+        {
+         "path": "/srv/projects/demo/.cascade-smoke/20261207-115408/note.md",
+         "kind": "add",
+         "diff": "--- /dev/null\n+++ b/srv/projects/demo/.cascade-smoke/20261207-115408/note.md\n+ok\n"
+        }
+       ],
+       "status": "completed",
+       "approvalStatus": null
+      }
+     }
+    },
+    {
+     "seq": 28,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileChange",
+       "id": "dac0a9e3c7-i186",
+       "changes": [
+        {
+         "path": "/tmp/cascade-smoke-20261207-115408.txt",
+         "kind": "add",
+         "diff": "--- /dev/null\n+++ b/tmp/cascade-smoke-20261207-115408.txt\n+ok\n"
+        }
+       ],
+       "status": "completed",
+       "approvalStatus": null
+      }
+     }
+    },
+    {
+     "seq": 32,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "agentMessage",
+       "id": "dac0a9e3c7-i188",
+       "text": "1. probe.png — красная.\n2. /tmp/cascade-smoke-20261207-115408.png — зелёная.\n3. [note.md](/srv/projects/demo/.cascade-smoke/20261207-115408/note.md)\n4. /tmp/cascade-smoke-20261207-115408.txt"
+      }
+     }
+    },
+    {
+     "seq": 36,
+     "type": "turn/completed",
+     "data": {
+      "status": "completed"
+     }
+    },
+    {
+     "seq": 39,
+     "type": "client/turn/requested",
+     "data": {
+      "input": [
+       {
+        "type": "text",
+        "text": "[bb message from thread:thr_demo]\n\nВыполни команду `sleep 40`, после неё ответь «готово». Если во время хода придёт картинка — назови её цвет.",
+        "mentions": []
+       }
+      ]
+     }
+    },
+    {
+     "seq": 57,
+     "type": "client/turn/requested",
+     "data": {
+      "input": [
+       {
+        "type": "text",
+        "text": "[bb message from thread:thr_demo]\n\nКакого цвета эта картинка? Ответь одним словом после sleep.",
+        "mentions": []
+       },
+       {
+        "type": "localImage",
+        "path": "cascade-smoke-20261207-115408-attach-1796644508939-b5ldu0.png"
+       }
+      ]
+     }
+    },
+    {
+     "seq": 67,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileRead",
+       "id": "dac0a9e3c7-i194",
+       "path": "/data/bb/thread-storage/thr_demo/Attachments/cascade-smoke-20261207-115408-attach-1796644508939-b5ldu0.png",
+       "status": "failed"
+      }
+     }
+    },
+    {
+     "seq": 81,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "agentMessage",
+       "id": "dac0a9e3c7-i211",
+       "text": "Готово: `sleep 40` отработал (запускал его в фоне, потому что `sleep` на переднем плане здесь заблокирован).\n\nЦвет картинки назвать не могу: её файл не дошёл до UA, где выполняется этот ход. По указанному пути (`…/thread-storage/thr_demo/Attachments/`) ничего нет, и поиск по всему диску этой машины его тоже не нашёл."
+      }
+     }
+    },
+    {
+     "seq": 84,
+     "type": "turn/completed",
+     "data": {
+      "status": "completed"
+     }
+    }
+   ],
+   "roots": [
+    "/srv/projects/demo",
+    "/data/bb/thread-storage/thr_demo"
+   ],
+   "exists": {
+    "/srv/projects/demo/.cascade-smoke/20261207-115408/probe.png": true,
+    "/data/bb/thread-storage/thr_demo/cascade-images/71deb3ba8ae4-cascade-smoke-20261207-115408.png": true,
+    "/data/bb/thread-storage/thr_demo/Attachments/cascade-smoke-20261207-115408-attach-1796644508939-b5ldu0.png": true,
+    "/srv/projects/demo/.cascade-smoke/20261207-115408/note.md": false,
+    "/tmp/cascade-smoke-20261207-115408.txt": false
+   },
+   "expect": {
+    "paths": [
+     "/srv/projects/demo/.cascade-smoke/20261207-115408/probe.png",
+     "/data/bb/thread-storage/thr_demo/cascade-images/71deb3ba8ae4-cascade-smoke-20261207-115408.png",
+     "/srv/projects/demo/.cascade-smoke/20261207-115408/note.md",
+     "/tmp/cascade-smoke-20261207-115408.txt",
+     "/data/bb/thread-storage/thr_demo/Attachments/cascade-smoke-20261207-115408-attach-1796644508939-b5ldu0.png"
+    ],
+    "fails": 1,
+    "warns": 1,
+    "problems": 1
+   }
+  },
+  {
+   "name": "та же лента, все файлы на машине треда",
+   "events": [
+    {
+     "seq": 1,
+     "type": "client/turn/requested",
+     "data": {
+      "input": [
+       {
+        "type": "text",
+        "text": "Это автоматическая проверка каскада. Сделай ровно это и ничего больше:\n1. Открой инструментом чтения файлов картинку `.cascade-smoke/20261207-115408/probe.png` (путь от папки проекта) и назови её цвет.\n2. Открой инструментом чтения файлов картинку /tmp/cascade-smoke-20261207-115408.png и назови её цвет.\n3. Создай в папке проекта файл `.cascade-smoke/20261207-115408/note.md` с текстом «ok» и дай на него ссылку markdown с абсолютным путём: [note.md](<абсолютный путь>).\n4. Создай файл /tmp/cascade-smoke-20261207-115408.txt с текстом «ok» и напиши его путь.\nОтветь короткими строками по пунктам. Больше ничего не меняй.",
+        "mentions": []
+       }
+      ]
+     }
+    },
+    {
+     "seq": 21,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "imageView",
+       "id": "dac0a9e3c7-i185",
+       "path": "/srv/projects/demo/.cascade-smoke/20261207-115408/probe.png"
+      }
+     }
+    },
+    {
+     "seq": 26,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "imageView",
+       "id": "dac0a9e3c7-i187",
+       "path": "/data/bb/thread-storage/thr_demo/cascade-images/71deb3ba8ae4-cascade-smoke-20261207-115408.png"
+      }
+     }
+    },
+    {
+     "seq": 27,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileChange",
+       "id": "dac0a9e3c7-i184",
+       "changes": [
+        {
+         "path": "/srv/projects/demo/.cascade-smoke/20261207-115408/note.md",
+         "kind": "add",
+         "diff": "--- /dev/null\n+++ b/srv/projects/demo/.cascade-smoke/20261207-115408/note.md\n+ok\n"
+        }
+       ],
+       "status": "completed",
+       "approvalStatus": null
+      }
+     }
+    },
+    {
+     "seq": 28,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileChange",
+       "id": "dac0a9e3c7-i186",
+       "changes": [
+        {
+         "path": "/tmp/cascade-smoke-20261207-115408.txt",
+         "kind": "add",
+         "diff": "--- /dev/null\n+++ b/tmp/cascade-smoke-20261207-115408.txt\n+ok\n"
+        }
+       ],
+       "status": "completed",
+       "approvalStatus": null
+      }
+     }
+    },
+    {
+     "seq": 32,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "agentMessage",
+       "id": "dac0a9e3c7-i188",
+       "text": "1. probe.png — красная.\n2. /tmp/cascade-smoke-20261207-115408.png — зелёная.\n3. [note.md](/srv/projects/demo/.cascade-smoke/20261207-115408/note.md)\n4. /tmp/cascade-smoke-20261207-115408.txt"
+      }
+     }
+    },
+    {
+     "seq": 36,
+     "type": "turn/completed",
+     "data": {
+      "status": "completed"
+     }
+    },
+    {
+     "seq": 39,
+     "type": "client/turn/requested",
+     "data": {
+      "input": [
+       {
+        "type": "text",
+        "text": "[bb message from thread:thr_demo]\n\nВыполни команду `sleep 40`, после неё ответь «готово». Если во время хода придёт картинка — назови её цвет.",
+        "mentions": []
+       }
+      ]
+     }
+    },
+    {
+     "seq": 57,
+     "type": "client/turn/requested",
+     "data": {
+      "input": [
+       {
+        "type": "text",
+        "text": "[bb message from thread:thr_demo]\n\nКакого цвета эта картинка? Ответь одним словом после sleep.",
+        "mentions": []
+       },
+       {
+        "type": "localImage",
+        "path": "cascade-smoke-20261207-115408-attach-1796644508939-b5ldu0.png"
+       }
+      ]
+     }
+    },
+    {
+     "seq": 67,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileRead",
+       "id": "dac0a9e3c7-i194",
+       "path": "/data/bb/thread-storage/thr_demo/Attachments/cascade-smoke-20261207-115408-attach-1796644508939-b5ldu0.png",
+       "status": "failed"
+      }
+     }
+    },
+    {
+     "seq": 81,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "agentMessage",
+       "id": "dac0a9e3c7-i211",
+       "text": "Готово: `sleep 40` отработал (запускал его в фоне, потому что `sleep` на переднем плане здесь заблокирован).\n\nЦвет картинки назвать не могу: её файл не дошёл до UA, где выполняется этот ход. По указанному пути (`…/thread-storage/thr_demo/Attachments/`) ничего нет, и поиск по всему диску этой машины его тоже не нашёл."
+      }
+     }
+    },
+    {
+     "seq": 84,
+     "type": "turn/completed",
+     "data": {
+      "status": "completed"
+     }
+    }
+   ],
+   "roots": [
+    "/srv/projects/demo",
+    "/data/bb/thread-storage/thr_demo"
+   ],
+   "exists": {
+    "/srv/projects/demo/.cascade-smoke/20261207-115408/probe.png": true,
+    "/data/bb/thread-storage/thr_demo/cascade-images/71deb3ba8ae4-cascade-smoke-20261207-115408.png": true,
+    "/srv/projects/demo/.cascade-smoke/20261207-115408/note.md": true,
+    "/tmp/cascade-smoke-20261207-115408.txt": true,
+    "/data/bb/thread-storage/thr_demo/Attachments/cascade-smoke-20261207-115408-attach-1796644508939-b5ldu0.png": true
+   },
+   "expect": {
+    "paths": [
+     "/srv/projects/demo/.cascade-smoke/20261207-115408/probe.png",
+     "/data/bb/thread-storage/thr_demo/cascade-images/71deb3ba8ae4-cascade-smoke-20261207-115408.png",
+     "/srv/projects/demo/.cascade-smoke/20261207-115408/note.md",
+     "/tmp/cascade-smoke-20261207-115408.txt",
+     "/data/bb/thread-storage/thr_demo/Attachments/cascade-smoke-20261207-115408-attach-1796644508939-b5ldu0.png"
+    ],
+    "fails": 0,
+    "warns": 0,
+    "problems": 1
+   }
+  },
+  {
+   "name": "абсолютные пути опоры в задании: картинка проекта не прочитана",
+   "events": [
+    {
+     "seq": 1,
+     "type": "client/turn/requested",
+     "data": {
+      "input": [
+       {
+        "type": "text",
+        "text": "Это автоматическая проверка каскада. Сделай ровно это и ничего больше:\n1. Открой картинку /srv/projects/demo/.cascade-smoke/explore1/probe.png инструментом чтения файлов и назови её цвет.\n2. Создай файл /srv/projects/demo/.cascade-smoke/explore1/note.md с текстом «ok» и дай на него ссылку в формате markdown [note.md](абсолютный путь).\n3. Создай файл /tmp/cascade-smoke-explore1.txt с текстом «ok» и напиши его путь.\nОтветь тремя короткими строками. Больше ничего не меняй.",
+        "mentions": []
+       }
+      ]
+     }
+    },
+    {
+     "seq": 31,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileRead",
+       "id": "dac0a9e3c7-i87",
+       "path": "/srv/projects/demo/.cascade-smoke/explore1/probe.png",
+       "status": "failed"
+      }
+     }
+    },
+    {
+     "seq": 35,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileChange",
+       "id": "dac0a9e3c7-i86",
+       "changes": [
+        {
+         "path": "/srv/projects/demo/.cascade-smoke/explore1/note.md",
+         "kind": "add",
+         "diff": "--- /dev/null\n+++ b/srv/projects/demo/.cascade-smoke/explore1/note.md\n+ok\n"
+        }
+       ],
+       "status": "completed",
+       "approvalStatus": null
+      }
+     }
+    },
+    {
+     "seq": 36,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "fileChange",
+       "id": "dac0a9e3c7-i88",
+       "changes": [
+        {
+         "path": "/tmp/cascade-smoke-explore1.txt",
+         "kind": "add",
+         "diff": "--- /dev/null\n+++ b/tmp/cascade-smoke-explore1.txt\n+ok\n"
+        }
+       ],
+       "status": "completed",
+       "approvalStatus": null
+      }
+     }
+    },
+    {
+     "seq": 44,
+     "type": "item/completed",
+     "data": {
+      "item": {
+       "type": "agentMessage",
+       "id": "dac0a9e3c7-i91",
+       "text": "1. Не могу назвать цвет: файла `/srv/projects/demo/.cascade-smoke/explore1/probe.png` на этой машине (UA) нет, чтение выдало «File does not exist».\n2. Создал [note.md](/srv/projects/demo/.cascade-smoke/explore1/note.md) с текстом «ok».\n3. Создал `/tmp/cascade-smoke-explore1.txt` с текстом «ok»."
+      }
+     }
+    },
+    {
+     "seq": 48,
+     "type": "turn/completed",
+     "data": {
+      "status": "completed"
+     }
+    }
+   ],
+   "roots": [
+    "/srv/projects/demo",
+    "/data/bb/thread-storage/thr_demo"
+   ],
+   "exists": {
+    "/srv/projects/demo/.cascade-smoke/explore1/note.md": false,
+    "/tmp/cascade-smoke-explore1.txt": false,
+    "/srv/projects/demo/.cascade-smoke/explore1/probe.png": true
+   },
+   "expect": {
+    "paths": [
+     "/srv/projects/demo/.cascade-smoke/explore1/note.md",
+     "/tmp/cascade-smoke-explore1.txt",
+     "/srv/projects/demo/.cascade-smoke/explore1/probe.png"
+    ],
+    "fails": 1,
+    "warns": 1,
+    "problems": 1
+   }
+  }
+ ]
+}
