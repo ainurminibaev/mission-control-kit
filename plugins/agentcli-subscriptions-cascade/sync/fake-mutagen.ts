@@ -28,6 +28,8 @@ export class FakeMutagen {
   gitLocks: { locks: string[]; gitRunning: boolean }[] = [{ locks: [], gitRunning: false }];
   /** Конфликты, которые появятся в W после следующего flush. */
   conflictsAfterFlush: string[] = [];
+  /** 0.6.14: конфликт на реплике R после flush (выравнивание по опоре). */
+  replicaConflictsAfterFlush: string[] = [];
   /** Снять конфликт `.git/index`, когда на опоре удалили индекс. */
   resolveIndexOnRemove = true;
   failCommand: string | null = null;
@@ -129,6 +131,7 @@ export class FakeMutagen {
         this.flushing.delete(session.name);
       }
       if (session.labels['bbc-role'] === 'w' && this.conflictsAfterFlush.length) { session.conflicts = [...this.conflictsAfterFlush]; this.conflictsAfterFlush = []; }
+      if (session.labels['bbc-role'] === 'r' && this.replicaConflictsAfterFlush.length) { session.conflicts = [...this.replicaConflictsAfterFlush]; this.replicaConflictsAfterFlush = []; }
     }
     return ok();
   }

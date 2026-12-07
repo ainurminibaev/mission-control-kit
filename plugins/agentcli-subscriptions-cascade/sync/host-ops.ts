@@ -221,8 +221,13 @@ export async function quarantineFiles(root: string, paths: readonly string[], qu
     try { await lstat(source); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
     const target = join(dir, rel);
     await mkdir(dirname(target), { recursive: true });
-    await cp(source, target, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
-    await rm(source, { recursive: true, force: true });
+    // 0.6.14: перенос одним rename (папка на тысячи файлов — мгновенно); другой диск — копия и удаление.
+    try {
+      await rename(source, target);
+    } catch {
+      await cp(source, target, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+      await rm(source, { recursive: true, force: true });
+    }
     moved.push(rel);
   }
   return { moved, dir: moved.length ? dir : null };

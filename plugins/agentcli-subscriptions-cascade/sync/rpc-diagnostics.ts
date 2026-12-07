@@ -12,14 +12,32 @@ export function describeRpcFailure(error: unknown, elapsedMs: number, aborted: b
   return { full, callId, message };
 }
 
+/**
+ * 0.6.14: рабочий процесс плагина на машине перезапустился посреди вызова (обновление или
+ * перезагрузка плагина: «host plugin worker exited»). Вызов не дошёл до конца — повторяется один
+ * раз через паузу; вызовы хоста синхронизации повторяемы (flush, снимок, карантин, запись по смещению).
+ */
+export const WORKER_EXITED = /host plugin worker exited|worker (?:was )?(?:terminated|restarted)/iu;
+export const WORKER_RETRY_MS = 2_000;
+
 export async function diagnosedRpc<T>(input: {
   hostId: string; step: string; method: string; signal: AbortSignal; log: (line: string) => void;
   call: () => Promise<T>;
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<T> {
   const requestId = randomUUID();
   const started = performance.now();
   try {
-    return await input.call();
+    try {
+      return await input.call();
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      if (!WORKER_EXITED.test(text) || input.signal.aborted) throw error;
+      input.log(`sync RPC step=${input.step} host=${input.hostId} method=${input.method} requestId=${requestId}: ${text} — повтор через ${WORKER_RETRY_MS / 1000} с`);
+      await (input.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms))))(WORKER_RETRY_MS);
+      input.signal.throwIfAborted();
+      return await input.call();
+    }
   } catch (error) {
     const failure = describeRpcFailure(error, performance.now() - started, input.signal.aborted);
     input.log(`sync RPC step=${input.step} host=${input.hostId} method=${input.method} requestId=${requestId}${failure.callId ? ` callId=${failure.callId}` : ''}: ${failure.full}`);

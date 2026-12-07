@@ -505,7 +505,9 @@ export class SyncOrchestrator {
     await this.timed(timings, 'align', host, async () => {
       await this.mutagenOk(host, sessionArgs('resume', r), 120_000);
       await this.watching('align', host, ctx.projectId, r, { from: anchor, to: host }, () => this.mutagenOk(host, sessionArgs('flush', r), created.fresh ? 600_000 : 180_000));
-      const health = await this.health(host, ctx.projectId, r);
+      let health = await this.health(host, ctx.projectId, r);
+      // 0.6.14: конфликт на реплике — версия опоры остаётся, старая версия машины — в карантин.
+      if (!health.ok) health = await this.resolveFileConflicts(ctx, machine, r, root, health, timings, notices, () => this.mutagenOk(host, sessionArgs('flush', r), 180_000));
       await this.mutagenOk(host, sessionArgs('pause', r), 60_000);
       pushWarnings(notices, `Выравнивание ${machine.label}`, health.warnings);
       if (!health.ok) throw new Refused('error', `Выравнивание ${machine.label} по ${ctx.anchor.label} не прошло: ${health.reasons.join('; ')}`, health.conflicts);
@@ -591,7 +593,9 @@ export class SyncOrchestrator {
       await this.mutagenOk(host, sessionArgs('resume', r), 120_000);
       try {
         await this.watching('align', host, ctx.projectId, r, { from: anchor, to: host }, () => this.mutagenOk(host, sessionArgs('flush', r), created.fresh ? 600_000 : 180_000));
-        const health = await this.health(host, ctx.projectId, r);
+        let health = await this.health(host, ctx.projectId, r);
+        // 0.6.14: раньше конфликт здесь повторялся после каждого хода («копии разошлись»).
+        if (!health.ok) health = await this.resolveFileConflicts(ctx, machine, r, root, health, timings, notices, () => this.mutagenOk(host, sessionArgs('flush', r), 180_000));
         pushWarnings(notices, `Выравнивание ${machine.label}`, health.warnings);
         if (!health.ok) throw new Refused('error', `Выравнивание ${machine.label} по ${ctx.anchor.label} не прошло: ${health.reasons.join('; ')}`, health.conflicts);
       } finally {
@@ -653,7 +657,8 @@ export class SyncOrchestrator {
         notices.push(`${machine.label}: сессия W тёплого хвоста стояла — возобновлена`);
       }
       await this.watching('align', host, ctx.projectId, w, { from: ctx.anchor.hostId, to: host }, () => this.mutagenOk(host, sessionArgs('flush', w), 180_000));
-      const health = await this.health(host, ctx.projectId, w);
+      let health = await this.health(host, ctx.projectId, w);
+      if (!health.ok) health = await this.resolveFileConflicts(ctx, machine, w, root, health, timings, notices, () => this.mutagenOk(host, sessionArgs('flush', w), 180_000));
       pushWarnings(notices, `Выравнивание ${machine.label}`, health.warnings);
       if (!health.ok) throw new Refused(health.conflicts.length ? 'conflict' : 'error', `Выравнивание ${machine.label} по ${ctx.anchor.label} не прошло: ${health.reasons.join('; ')}`, health.conflicts);
     }, undefined, { from: ctx.anchor.hostId, to: host });

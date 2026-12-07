@@ -804,3 +804,26 @@ test('0.4.6 Д12: быстрый путь своей незакрытой маш
   assert.ok(next.notices.some(n => /Конфликт файла conflict\.txt/u.test(n)), next.notices.join('\n'));
   assert.deepEqual(fake.session(MAC, 'w')!.conflicts, []);
 });
+
+test('0.6.14: конфликт на реплике при выравнивании после хода — старая версия машины в карантин, выравнивание проходит', async () => {
+  const { fake, sync } = setup();
+  await sync.prepareTurn(T, { hostId: MAC });
+  await sync.finishTurn(T, { hostId: MAC });
+  // Живой случай: на опоре папка .local стала ссылкой, на машине осталась старая папка.
+  fake.replicaConflictsAfterFlush = ['.local'];
+  const result = await sync.refreshReplica(T, MAC);
+  assert.equal(result.ok, true, result.ok ? '' : result.message);
+  assert.ok(result.notices.some(n => /Конфликт файла \.local: оставлена версия Tru, версия Mac — в карантине/u.test(n)), result.notices.join('\n'));
+  assert.deepEqual(fake.session(MAC, 'r')!.conflicts, []);
+  assert.equal(fake.session(MAC, 'r')!.paused, true, 'R снова на паузе');
+});
+
+test('0.6.14: конфликт на реплике перед ходом исполнителя — решается так же, ход идёт', async () => {
+  const { fake, sync } = setup();
+  await sync.prepareTurn(T, { hostId: MAC });
+  await sync.finishTurn(T, { hostId: MAC });
+  fake.replicaConflictsAfterFlush = ['old.txt'];
+  const next = await sync.prepareTurn(T2, { hostId: MAC });
+  assert.equal(next.ok, true, next.ok ? '' : next.message);
+  assert.ok(next.notices.some(n => /Конфликт файла old\.txt/u.test(n)), next.notices.join('\n'));
+});
