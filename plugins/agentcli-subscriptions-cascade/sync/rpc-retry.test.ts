@@ -34,3 +34,11 @@ test('0.6.14: повтор только один; другие ошибки не
   await assert.rejects(stopped.promise);
   assert.equal(stopped.calls(), 1, 'отменённый вызов не повторяется');
 });
+
+test('Host is not connected / Host disconnected распознаются как «машина не на связи»', async () => {
+  for (const msg of ['Host is not connected', 'Host disconnected from terminal session']) {
+    const r = run([msg]);
+    await assert.rejects(r.promise, /^Error: машина не на связи$/u);
+    assert.equal(r.calls(), 1);
+  }
+});

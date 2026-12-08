@@ -190,3 +190,36 @@ test('FailureWatch: запуск не удался — следующий пов
   assert.equal(off.spawned.length, 0);
   assert.equal(off.stored(), null, 'выключенный не пишет состояние');
 });
+
+test('обрыв одной машины по разным каналам (sync-rpc, finish-error) сводится в один фиксер и уважает offline-grace', () => {
+  const rpc = eventFromLogLine('sync RPC step=flush host=host_ua method=syncMutagen requestId=1: Host is not connected', T0)!;
+  const [finFlush, finTerm, finReplica] = eventsFromOutput('finishTurn', {
+    notes: [
+      { kind: 'problem', message: 'Файлы после хода на UA не вернулись на опору: машина не на связи', stage: { machine: 'UA' } },
+      { kind: 'problem', message: 'Связь с UA: поток с машины ступени прервался: Host disconnected from terminal session', stage: { machine: 'UA' } },
+      { kind: 'problem', message: 'Файлы на iTAB BI не обновлены после хода: машина не на связи', stage: { machine: 'iTAB BI' } },
+    ],
+  }, 'thr_sw', T0 + 1000, 'host_ua');
+  assert.equal(finFlush.hostId, 'host_ua');
+  assert.equal(finFlush.machine, 'UA');
+  assert.equal(finTerm.hostId, 'host_ua');
+  assert.equal(finReplica.hostId, null, 'чужая реплика не наследует hostId ступени');
+  assert.equal(signatureOf(rpc).signature, 'offline|host_ua|host-offline');
+  assert.equal(signatureOf(finFlush).signature, 'offline|host_ua|host-offline');
+  assert.equal(signatureOf(finTerm).signature, 'offline|host_ua|host-offline');
+  assert.equal(signatureOf(finReplica).signature, 'offline|itab bi|host-offline');
+
+  // Волна на T0 (3 события) не проходит offline-grace; повтор через 15 мин даёт ровно один фиксер.
+  const wave2 = [
+    { ...rpc, at: T0 + 15 * 60_000 },
+    { ...finFlush, at: T0 + 15 * 60_000 + 1000 },
+    { ...finTerm, at: T0 + 15 * 60_000 + 2000 },
+  ];
+  const { results, state } = run([rpc, finFlush, finTerm, ...wave2]);
+  assert.deepEqual(
+    results.map(r => (r.action === 'skip' ? r.reason : r.action)),
+    ['offline-grace', 'offline-grace', 'offline-grace', 'spawn', 'cooldown', 'cooldown'],
+  );
+  assert.equal(state.spawns.length, 1);
+  assert.equal(state.signatures['offline|host_ua|host-offline']?.machine, 'UA');
+});

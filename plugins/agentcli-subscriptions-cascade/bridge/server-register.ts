@@ -493,15 +493,16 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
   setFailureLogSink(reportFailure);
   bb.onDispose(() => setFailureLogSink(null));
   /** Вызов RPC хода с учётом сбоев: ответ и ошибка уходят наружу как были. */
-  function watched<I extends { threadId?: string }, O>(method: 'routeTurn' | 'syncTurn' | 'finishTurn', run: (input: I) => Promise<O>, errorKind: FailureEvent['kind']) {
+  function watched<I extends { threadId?: string; hostId?: string }, O>(method: 'routeTurn' | 'syncTurn' | 'finishTurn', run: (input: I) => Promise<O>, errorKind: FailureEvent['kind']) {
     return async (input: I): Promise<O> => {
       const threadId = typeof input?.threadId === 'string' ? input.threadId : null;
+      const hostId = typeof input?.hostId === 'string' ? input.hostId : null;
       try {
         const out = await run(input);
-        try { for (const event of eventsFromOutput(method, out, threadId, Date.now())) reportFailure(event); } catch { /* сборщик не мешает ходу */ }
+        try { for (const event of eventsFromOutput(method, out, threadId, Date.now(), hostId)) reportFailure(event); } catch { /* сборщик не мешает ходу */ }
         return out;
       } catch (error) {
-        reportFailure({ kind: errorKind, text: `${method} failed: ${error instanceof Error ? error.message : String(error)}`, threadId, at: Date.now() });
+        reportFailure({ kind: errorKind, text: `${method} failed: ${error instanceof Error ? error.message : String(error)}`, hostId, threadId, at: Date.now() });
         throw error;
       }
     };

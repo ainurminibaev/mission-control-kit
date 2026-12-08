@@ -143,11 +143,15 @@ export function threadFromText(text: string): string | null {
  */
 export const TRANSIENT = /экземпляр плагина отозван|stale API handle|generation \S+ is retired|was reloaded or disabled|host plugin worker exited|worker (?:was )?(?:terminated|restarted)|\bAbortError\b|the operation was aborted|ход отменён|отменено владельцем|каскад выключен|режим исполнения «Выключено»/iu;
 /** «Машина не на связи» — считается, только если держится дольше offlineGraceMs. */
-export const OFFLINE = /не на связи|нет связи|offline|not connected|host (?:is )?disconnected|недоступна по сети|машина не ответила/iu;
+export const OFFLINE = /не на связи|нет связи|offline|not connected|host (?:is )?disconnected|недоступна по сети|машина не ответила|timed out opening terminal session/iu;
 
-export function signatureOf(e: Pick<FailureEvent, 'kind' | 'text' | 'hostId'>): { signature: string; norm: string; hostId: string | null } {
+export function signatureOf(e: Pick<FailureEvent, 'kind' | 'text' | 'hostId' | 'machine'>): { signature: string; norm: string; hostId: string | null } {
   const hostId = e.hostId ?? hostFromText(e.text);
   const norm = normalizeFailure(e.text);
+  // Один обрыв машины даёт сразу несколько видов сбоев (sync-rpc, finish-error, refusal) —
+  // сводим их в одну сигнатуру по машине, чтобы не плодить параллельные треды-фиксеры.
+  const target = hostId ?? (e.machine ? e.machine.toLowerCase() : null);
+  if (OFFLINE.test(e.text) && target) return { signature: `offline|${target}|host-offline`, norm, hostId };
   return { signature: `${e.kind}|${hostId ?? '-'}|${norm}`, norm, hostId };
 }
 
@@ -305,20 +309,27 @@ const LIMIT_REFUSAL = /Каскад подписок → лимиты:/u;
  * События сбоев из ответа RPC хода. routeTurn: отказ со строкой «problem» в ленте (блокирующий —
  * без повтора, кроме лимитов). syncTurn: !ok или строки problem. finishTurn: строки problem.
  */
-export function eventsFromOutput(method: 'routeTurn' | 'syncTurn' | 'finishTurn', output: unknown, threadId: string | null, at: number): FailureEvent[] {
+export function eventsFromOutput(method: 'routeTurn' | 'syncTurn' | 'finishTurn', output: unknown, threadId: string | null, at: number, hostId: string | null = null): FailureEvent[] {
   const out = (output && typeof output === 'object' ? output : {}) as { action?: unknown; ok?: unknown; retryable?: unknown; message?: unknown; notes?: unknown };
   const problems = problemNotes(out.notes);
   if (method === 'routeTurn') {
     if (out.action !== 'refuse' || problems.length === 0) return [];
     const text = typeof out.message === 'string' && out.message ? out.message : problems[0].message;
     if (LIMIT_REFUSAL.test(text)) return [];
-    return [{ kind: 'refusal', text, threadId, machine: problems.find(p => p.machine)?.machine ?? null, blocking: out.retryable === false, at }];
+    return [{ kind: 'refusal', text, hostId, threadId, machine: problems.find(p => p.machine)?.machine ?? null, blocking: out.retryable === false, at }];
   }
   if (method === 'syncTurn') {
-    if (out.ok === false && typeof out.message === 'string' && out.message) return [{ kind: 'sync-error', text: out.message, threadId, machine: problems.find(p => p.machine)?.machine ?? null, at }];
-    return problems.map(p => ({ kind: 'sync-error' as const, text: p.message, threadId, machine: p.machine, at }));
+    if (out.ok === false && typeof out.message === 'string' && out.message) return [{ kind: 'sync-error', text: out.message, hostId, threadId, machine: problems.find(p => p.machine)?.machine ?? null, at }];
+    return problems.map(p => ({ kind: 'sync-error' as const, text: p.message, hostId, threadId, machine: p.machine, at }));
   }
-  return problems.map(p => ({ kind: 'finish-error' as const, text: p.message, threadId, machine: p.machine, at }));
+  return problems.map(p => ({
+    kind: 'finish-error' as const,
+    text: p.message,
+    hostId: /^Файлы на .+ не обновлены после хода:/u.test(p.message) ? null : hostId,
+    threadId,
+    machine: p.machine,
+    at,
+  }));
 }
 
 /** Строки журнала плагина, которые считаются сбоем (остальные — нет). */

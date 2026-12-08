@@ -2012,17 +2012,22 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       }
       const projectId = input.projectId ?? stored?.engine.projectId ?? '';
       const anchor = anchorHostId(config);
+      const turnMachine = machineLabel(config, input.hostId);
+      const turnStage = step
+        ? stageLabel(config, { stepId: step.id, hostId: step.hostId, providerId: step.providerId, modelId: stored?.lastRun?.modelId ?? null })
+        : { machine: turnMachine };
       if (deps.sync && projectId && input.hostId !== anchor && stored?.pendingFlushHostId === input.hostId) {
         const outcome = await deps.sync.finishTurn({ threadId: input.threadId, projectId, workspace: stored.workspace ?? null }, { hostId: input.hostId }).catch(error => ({
           ok: false as const, reason: 'error', message: error instanceof Error ? error.message : String(error), conflicts: [], timings: [], notices: [],
         }));
         const synced = syncNotes(config, outcome);
         notes.push(...synced);
-        const failed: RouteNote[] = outcome.ok ? [] : [{ kind: 'problem', message: `Файлы после хода не вернулись на опору: ${outcome.message}`.slice(0, 300), stepId: input.stepId }];
+        const failText = outcome.ok ? '' : `Файлы после хода на ${turnMachine} не вернулись на опору: ${outcome.message}`;
+        const failed: RouteNote[] = outcome.ok ? [] : [{ kind: 'problem', message: failText.slice(0, 300), stage: turnStage, stepId: input.stepId }];
         notes.push(...failed);
         const conflicts = synced.flatMap(n => (n.kind === 'notice' && /Конфликт/u.test(n.message) ? [n.message.replace(/^Синхронизация: /u, '')] : []));
-        const carry: RouteNote[] = [...conflicts, ...(outcome.ok ? [] : [`Файлы после хода не вернулись на опору: ${outcome.message}`])]
-          .map(message => ({ kind: 'problem', message: `После прошлого хода: ${message}`.slice(0, 300), stepId: input.stepId }));
+        const carry: RouteNote[] = [...conflicts, ...(outcome.ok ? [] : [failText])]
+          .map(message => ({ kind: 'problem', message: `После прошлого хода: ${message}`.slice(0, 300), stage: turnStage, stepId: input.stepId }));
         const saveCarry = carry.length ? { carryNotes: [...(stored.carryNotes ?? []), ...carry].slice(-5) } : {};
         if (outcome.ok) await deps.save(input.threadId, { ...stored, pendingFlushHostId: null, ...saveCarry }).catch(() => {});
         else if (carry.length) await deps.save(input.threadId, { ...stored, ...saveCarry }).catch(() => {});
@@ -2038,17 +2043,20 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
             ok: false as const, reason: 'error', message: error instanceof Error ? error.message : String(error), conflicts: [], timings: [], notices: [],
           }));
           notes.push(...syncNotes(config, outcome));
-          if (!outcome.ok) notes.push({ kind: 'problem', message: `Файлы на ${machineLabel(config, bridgeHost)} не обновлены после хода: ${outcome.message}`.slice(0, 300), stepId: input.stepId });
+          if (!outcome.ok) notes.push({ kind: 'problem', message: `Файлы на ${machineLabel(config, bridgeHost)} не обновлены после хода: ${outcome.message}`.slice(0, 300), stage: { machine: machineLabel(config, bridgeHost) }, stepId: input.stepId });
         }
       }
       const rejected = input.limits.find(l => l.status === 'rejected');
-      if (rejected) notes.push({ kind: 'problem', message: `Лимит ступени исчерпан${rejected.resetsAt ? ` до ${new Date(rejected.resetsAt).toISOString()}` : ''} — следующий ход пойдёт на следующую ступень.`, stepId: input.stepId });
-      if (input.transportError) notes.push({ kind: 'problem', message: `Связь с машиной ступени: ${input.transportError}`.slice(0, 300), stepId: input.stepId });
+      if (rejected) notes.push({ kind: 'problem', message: `Лимит ступени исчерпан${rejected.resetsAt ? ` до ${new Date(rejected.resetsAt).toISOString()}` : ''} — следующий ход пойдёт на следующую ступень.`, stage: turnStage, stepId: input.stepId });
+      if (input.transportError) {
+        const detail = input.transportError.replace(/^связь с машиной ступени:\s*/iu, '');
+        notes.push({ kind: 'problem', message: `Связь с ${turnMachine}: ${detail}`.slice(0, 300), stage: turnStage, stepId: input.stepId });
+      }
       if (input.transportError && input.sessionOnStage && stored) {
         stored = { ...stored, interrupted: { hostId: input.hostId, stepId: input.stepId, at: deps.now(), cwd: input.stageCwd ?? null } };
         await deps.save(input.threadId, stored).catch(error => warn(`прерванный ход: ${String(error)}`));
       }
-      notes.push({ kind: 'state', phase: 'idle', stage: step ? stageLabel(config, { stepId: step.id, hostId: step.hostId, providerId: step.providerId, modelId: stored?.lastRun?.modelId ?? null }) : null, stepId: input.stepId });
+      notes.push({ kind: 'state', phase: 'idle', stage: step ? turnStage : null, stepId: input.stepId });
       return { notes };
     });
   }
