@@ -1088,12 +1088,14 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
 
   /**
    * 0.5.0: потолок подтреда и явный профиль выше него. Профиль целиком выше потолка — ход по
-   * правилу родителя (строка в ленте); закреплённая ступень выше — остаётся (движок откажет с
-   * причиной: её выбрали ради этой модели).
+   * правилу родителя (строка в ленте).
+   * 0.6.20: закреплённая ступень (pin) — прямой запрос этой модели, а не выбор каскада: потолок
+   * на неё не действует, подтред идёт на выбранной модели (до 0.6.20 движок отказывал).
    */
   async function capToCeiling(config: CascadeConfig, threadId: string, info: ThreadInfo | null, profileId: string): Promise<{ ceiling: Tier | null; profileId: string; note: string | null }> {
+    if (isPinId(profileId)) return { ceiling: null, profileId, note: null };
     const ceiling = info?.parentThreadId ? await subthreadCeiling(config, threadId, info.parentThreadId) : null;
-    if (!ceiling || !info?.parentThreadId || isPinId(profileId)) return { ceiling, profileId, note: null };
+    if (!ceiling || !info?.parentThreadId) return { ceiling, profileId, note: null };
     const plan = buildPlan({ config, requestedModel: profileId, accounts: deps.accounts(), thread: { isSubthread: true, homeHostId: null }, ceiling, ignoreHome: true });
     if (!Array.isArray(plan) || plan.length === 0 || plan.some(a => a.skip === null) || !plan.some(a => a.skip === 'above-ceiling')) return { ceiling, profileId, note: null };
     const parent = await deps.load(info.parentThreadId).catch(() => undefined);

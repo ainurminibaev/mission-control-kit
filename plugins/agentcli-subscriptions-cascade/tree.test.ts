@@ -102,17 +102,38 @@ test('для внука действует самый низкий старт п
   t.store.set('child', { ...root, profileId: 'only-opus-5.5', ceiling: 'neon' });
   const opus = await t.turn('grand', OPUS_PIN);
   assert.ok(opus.action === 'run' && opus.modelId === 'claude-opus-5-5', JSON.stringify(opus));
-  assert.equal(t.store.get('grand')?.ceiling, 'opus');
+  // 0.6.20: pin — прямой запрос модели, потолок к нему не применяется и не хранится.
+  assert.equal(t.store.get('grand')?.ceiling ?? null, null);
   const fable = await t.turn('deep', `pin:${TRU_MAX}:fable-5.2`);
-  assert.ok(fable.action === 'refuse' && /выше потолка подтреда \(Opus\)/u.test(fable.message), JSON.stringify(fable));
+  assert.ok(fable.action === 'run' && fable.modelId === 'claude-fable-5-2', JSON.stringify(fable));
+});
+
+test('0.6.20: явный pin Fable под Opus запускается на Fable — прямой запрос не режется потолком', async () => {
+  const t = neonTree({ child: 'thr_root', grand: 'child' });
+  const fable = await t.turn('child', `pin:${TRU_MAX}:fable-5.2`);
+  assert.ok(fable.action === 'run' && fable.modelId === 'claude-fable-5-2', JSON.stringify(fable));
+  // Потолок потомков считается по стартам предков: pin Fable не поднимает его выше Opus корня.
+  assert.equal(t.store.get('child')?.ceiling ?? null, null);
+  const grand = await t.turn('grand', OPUS_PIN);
+  assert.ok(grand.action === 'run' && grand.modelId === 'claude-opus-5-5', JSON.stringify(grand));
+  assert.equal(t.store.get('grand')?.ceiling ?? null, null);
 });
 
 test('фактический профиль подтреда Neon → Codex задаёт потомкам потолок Neon', async () => {
   const t = neonTree({ child: 'thr_root', grand: 'child' });
   const neon = await t.turn('child', null);
   assert.ok(neon.action === 'run' && neon.stepId === TRU_NEON, JSON.stringify(neon));
-  const grand = await t.turn('grand', OPUS_PIN);
-  assert.ok(grand.action === 'refuse' && /выше потолка подтреда \(Neon\)/u.test(grand.message), JSON.stringify(grand));
+  // Профиль Opus выше потолка Neon — не стартует на Opus.
+  const grand = await t.turn('grand', 'only-opus-5.5');
+  if (grand.action === 'run') {
+    assert.notEqual(grand.modelId, 'claude-opus-5-5', JSON.stringify(grand));
+    assert.ok(grand.notes.some(n => 'message' in n && /выше родителя \(Neon\)/u.test(String(n.message))), JSON.stringify(grand));
+  } else {
+    assert.ok(grand.action === 'refuse' && /выше (потолка подтреда|родителя) \(Neon\)/u.test(grand.message), JSON.stringify(grand));
+  }
+  // 0.6.20: явный pin Opus — прямой запрос, идёт на Opus.
+  const pinned = await t.turn('grand', OPUS_PIN);
+  assert.ok(pinned.action === 'run' && pinned.modelId === 'claude-opus-5-5', JSON.stringify(pinned));
 });
 
 test('глубина: правило корня доходит до правнука', async () => {
