@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.68.0",
+  "title": "Патч Queue для BB 0.52.0",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "voice-mode-keeper-0217",
+      "title": "Plugin Keeper 0.2.17 из нового выпуска (patch.json Queue для BB 0.52.0)",
+      "component": "voice-mode-keeper",
+      "where": "server",
+      "kind": "local-plugin",
+      "plugin": "voice-mode-keeper",
+      "requiresPlugins": [],
+      "rerun": "Безопасно: шаг сверяет версию и источник Keeper; совпадающая установка не переставляется.",
+      "rollback": "Переустановить Plugin Keeper из папки предыдущего выпуска набора (bb plugin install path:<выпуск>/plugins/voice-mode-keeper --yes)."
+    },
+    {
+      "id": "core-queue-052",
+      "title": "Патч Queue для BB 0.52.0 (ручное раскрытие панели)",
+      "component": "voice-mode-keeper",
+      "where": "server",
+      "kind": "command",
+      "apply": [
+        "{python}",
+        "scripts/apply_core_queue_collapsed.py",
+        "--apply"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/apply_core_queue_collapsed.py",
+        "--check"
+      ],
+      "rerun": "Безопасно: скрипт находит единственный исходный или исправленный якорь и сверяет SHA-256 трёх файлов; уже исправленный релиз не перезаписывается.",
+      "rollback": "python3 scripts/apply_core_queue_collapsed.py --revert — возвращает JS, gzip и Brotli из резервной копии с проверкой SHA-256.",
+      "after": [
+        "voice-mode-keeper-0217"
+      ]
+    }
+  ]
+}
