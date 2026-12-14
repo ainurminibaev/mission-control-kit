@@ -27,9 +27,9 @@ export function account(hostId: string, providerId: string, models: { id: string
 export const ACCOUNTS: DiscoveredAccount[] = [
   account(TRU, 'claude-code', [{ id: 'claude-opus-5-5', displayName: 'Opus 5.5' }, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' }]),
   account(MAC, 'claude-code', [{ id: 'opus55', displayName: 'opus55' }, { id: 'fable52', displayName: 'fable52' }]),
-  account(MAC, 'codex', [{ id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }]),
+  account(MAC, 'codex', [{ id: 'gpt-6.3-astra', displayName: 'GPT-6.3 Astra' }, { id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }]),
   account(UA, 'claude-code', [{ id: 'claude-opus-5-5', displayName: 'Opus 5.5' }, { id: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5' }], { plan: 'pro' }),
-  account(UA, 'codex', [{ id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }]),
+  account(UA, 'codex', [{ id: 'gpt-6.3-astra', displayName: 'GPT-6.3 Astra' }, { id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }]),
 ];
 
 export const ok: StepHealth = { available: true, exhausted: false, unknown: false, resetsAt: null, reason: null };

@@ -245,11 +245,12 @@ export function constructorPairs(): { chain: Tier[]; sub: Tier[] | null; id: str
 /** Effort треда → вариант Neon: low/medium/high/xhigh как есть, max → xhigh, прочее — high. */
 /**
  * 0.5.0 (решение владельца): подтред на ступени Codex по умолчанию — GPT-6.2 Sol с effort high.
+ * 0.6.21 (решение владельца 14.12.2026): GPT-6.3 Astra с effort medium.
  * Явная модель (закреплённая ступень с моделью) или явный effort в просьбе главнее.
  */
-export const CODEX_SUBTHREAD_MODEL = 'gpt-6.2-sol';
-export const CODEX_SUBTHREAD_EFFORT = 'high';
-const SOL = /gpt-?6\.2-?sol/iu;
+export const CODEX_SUBTHREAD_MODEL = 'gpt-6.3-astra';
+export const CODEX_SUBTHREAD_EFFORT = 'medium';
+const SOL = /gpt-?6\.3-?astra/iu;
 /** Строка таблицы — модель подтредов Codex по умолчанию (по ключу, названию или ID в ячейке). */
 export function isCodexSubthreadModel(row: Pick<ModelRow, 'key' | 'displayName' | 'providerId'> & { cells?: Record<string, { modelId: string | null }> }): boolean {
   if (row.providerId !== 'codex') return false;

@@ -2262,3 +2262,11 @@ W хвоста остановили, и Neon на Tru записал файл. r
   сигнатуру `offline|<машина>|host-offline`, так что на один обрыв приходится один фиксер.
 - Совместимость с запускателями: ответы RPC не менялись. Тесты — `sync/rpc-retry.test.ts`,
   `failures.test.ts`.
+
+## 0.6.21 — Codex подтредов по умолчанию: GPT-6.3 Astra, effort medium
+
+Решение владельца 14.12.2026. `CODEX_SUBTHREAD_MODEL = 'gpt-6.3-astra'`, `CODEX_SUBTHREAD_EFFORT =
+'medium'` (chain.ts); правило «модель подтредов Codex по умолчанию» узнаёт Astra по ключу, названию
+или ID ячейки. GPT-6.2 Sol остаётся доступной: явная модель (закреплённая ступень) и явный effort в
+просьбе главнее. Тесты — `resolve-spawn.test.ts`, `models.test.ts`.
+

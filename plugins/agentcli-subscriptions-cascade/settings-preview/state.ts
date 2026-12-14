@@ -25,7 +25,7 @@ const fake = createFakePluginHost({
     providers: {
       models: (async ({ hostId, providerId }: { hostId: string; providerId: string }) => ({
         modelLoadError: null,
-        models: providerId === 'codex' ? [{ id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }]
+        models: providerId === 'codex' ? [{ id: 'gpt-6.3-astra', displayName: 'GPT-6.3 Astra' }, { id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }]
           : hostId === 'host_tru' ? [{ id: 'claude-opus-5-5', displayName: 'Opus 5.5' }, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' }]
           : hostId === 'host_ua' ? [{ id: 'claude-opus-5-5', displayName: 'Opus 5.5' }, { id: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5' }]
           : [{ id: 'opus55', displayName: 'opus55' }, { id: 'fable52', displayName: 'fable52' }],

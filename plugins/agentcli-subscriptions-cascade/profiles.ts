@@ -265,7 +265,7 @@ export function providerModels(config: CascadeConfig, accounts: readonly Discove
 
 /** BB принимает эти ID для уже выбранной модели, не показывая их в меню каскада. */
 export function selectedOnlyModels(config: CascadeConfig, models: readonly ProviderModel[]): ProviderModel[] {
-  const aliases = new Map<string, string>([['gpt-6.2-sol', 'GPT-6.2 Sol']]);
+  const aliases = new Map<string, string>([['gpt-6.3-astra', 'GPT-6.3 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol']]);
   for (const row of config.models.filter(r => r.enabled)) {
     aliases.set(row.key, row.displayName);
     for (const cell of Object.values(row.cells)) if (cell.modelId) aliases.set(cell.modelId, row.displayName);

@@ -53,5 +53,5 @@ test('устаревший ID модели `m:<ключ>` → ключ стро�
 
 test('suggestRows добавляет модели Codex, которых нет в таблице', () => {
   const rows = suggestRows(config(), ACCOUNTS);
-  assert.deepEqual(rows.map(r => [r.displayName, r.providerId]), [['GPT-6.2 Sol', 'codex']]);
+  assert.deepEqual(rows.map(r => [r.displayName, r.providerId]), [['GPT-6.3 Astra', 'codex'], ['GPT-6.2 Sol', 'codex']]);
 });
