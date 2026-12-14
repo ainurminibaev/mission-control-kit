@@ -37,7 +37,7 @@ def opt(flag):
             return argv[idx + 1]
     return None
 
-model = opt("--model") or "gpt-6.2-astra"
+model = opt("--model") or "gpt-6.3-astra"
 effort = opt("--effort") or "high"
 provider = opt("--provider") or "openai-responses"
 api_base = opt("--api-base")
@@ -268,13 +268,13 @@ class TestFreehandAcpShim(unittest.TestCase):
         c.send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(self.tmp), "mcpServers": []}})
         r2, _ = c.recv_until_id(2)
         sid = r2["result"]["sessionId"]
-        self.assertEqual(r2["result"]["models"]["currentModelId"], "gpt-6.2-astra")
+        self.assertEqual(r2["result"]["models"]["currentModelId"], "gpt-6.3-astra")
         model_ids = [m["modelId"] for m in r2["result"]["models"]["availableModels"]]
         self.assertIn("gpt-6.2-astra", model_ids)
         self.assertIn("gpt-6.2-sol", model_ids)
         cfg_opts = {o["id"]: o for o in r2["result"]["configOptions"]}
-        self.assertEqual(cfg_opts["model"]["currentValue"], "gpt-6.2-astra")
-        self.assertEqual(cfg_opts["thought_level"]["currentValue"], "high")
+        self.assertEqual(cfg_opts["model"]["currentValue"], "gpt-6.3-astra")
+        self.assertEqual(cfg_opts["thought_level"]["currentValue"], "medium")
 
         # Switch model via session/set_model
         c.send({"jsonrpc": "2.0", "id": 3, "method": "session/set_model", "params": {"sessionId": sid, "modelId": "gpt-6.2-sol"}})
@@ -288,20 +288,20 @@ class TestFreehandAcpShim(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(cfg_path).st_mode), 0o600)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         self.assertEqual(cfg["model"], "gpt-6.2-sol")
-        self.assertEqual(cfg["reasoning_effort"], "high")
+        self.assertEqual(cfg["reasoning_effort"], "medium")
 
         # Switch effort via session/set_config_option
         c.send({
             "jsonrpc": "2.0",
             "id": 4,
             "method": "session/set_config_option",
-            "params": {"sessionId": sid, "configId": "thought_level", "value": "medium"},
+            "params": {"sessionId": sid, "configId": "thought_level", "value": "high"},
         })
         r4, notifs4 = c.recv_until_id(4)
         self.assertEqual(notifs4, [])
         opts4 = {o["id"]: o for o in r4["result"]["configOptions"]}
         self.assertEqual(opts4["model"]["currentValue"], "gpt-6.2-sol")
-        self.assertEqual(opts4["thought_level"]["currentValue"], "medium")
+        self.assertEqual(opts4["thought_level"]["currentValue"], "high")
 
         # Prompt uses new model + effort
         c.send({
@@ -313,13 +313,13 @@ class TestFreehandAcpShim(unittest.TestCase):
         r5, notifs5 = c.recv_until_id(5)
         self.assertEqual(r5["result"]["stopReason"], "end_turn")
         texts = [n["params"]["update"]["content"]["text"] for n in notifs5]
-        self.assertTrue(any("model=gpt-6.2-sol effort=medium" in t for t in texts))
+        self.assertTrue(any("model=gpt-6.2-sol effort=high" in t for t in texts))
 
         starts = self.read_child_starts()
         self.assertEqual(len(starts), 3)
-        self.assertEqual(starts[0]["model"], "gpt-6.2-astra")
+        self.assertEqual(starts[0]["model"], "gpt-6.3-astra")
         self.assertEqual(starts[1]["model"], "gpt-6.2-sol")
-        self.assertEqual(starts[2]["effort"], "medium")
+        self.assertEqual(starts[2]["effort"], "high")
 
     def test_reject_switch_during_active_prompt_and_allow_cancel(self) -> None:
         c = self.start_shim(["--family", "codex"])
@@ -344,7 +344,7 @@ class TestFreehandAcpShim(unittest.TestCase):
         self.assertIn("error", r11)
         self.assertEqual(r11["error"]["code"], -32000)
         cfg = json.loads((self.sessions_dir / sid / "config.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["model"], "gpt-6.2-astra")
+        self.assertEqual(cfg["model"], "gpt-6.3-astra")
 
         # session/cancel MUST pass through immediately and cancel prompt 10
         c.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})

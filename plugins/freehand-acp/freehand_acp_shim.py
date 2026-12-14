@@ -35,6 +35,7 @@ PINNED_FREEHAND_SHA = "c6dbc2f34c87cfe62bab71ac62a9408dffc6135e"
 SHIM_VERSION = "0.1.0"
 
 CODEX_MODELS: list[dict[str, str]] = [
+    {"id": "gpt-6.3-astra", "name": "GPT-6.3-Astra"},
     {"id": "gpt-6.2-astra", "name": "GPT-6.2-Astra"},
     {"id": "gpt-6.2-sol", "name": "GPT-6.2-Sol"},
     {"id": "gpt-6.1-terra", "name": "GPT-6.1 Terra"},
@@ -174,8 +175,8 @@ def parse_models_spec(
     if family == "codex":
         models = [dict(m) for m in CODEX_MODELS]
         efforts = [dict(e) for e in CODEX_EFFORTS]
-        default_model = "gpt-6.2-astra"
-        default_effort = "high"
+        default_model = "gpt-6.3-astra"
+        default_effort = "medium"
     elif family == "gemini":
         models = [dict(m) for m in GEMINI_DEFAULT_MODELS]
         efforts = []

@@ -5259,7 +5259,7 @@ Microsoft Freehand (`github.com/microsoft/FreeHand`, MIT) подключён к 
      и вызывает внутренний `session/load` того же `sessionId`, подавляя повторный
      replay `session/update`.
 - Поддерживает семейства:
-  - `codex` (`--provider openai-responses`, модели Codex по умолчанию `gpt-6.2-astra`,
+  - `codex` (`--provider openai-responses`, модели Codex по умолчанию `gpt-6.3-astra` (effort medium),
     вход через подписку ChatGPT командой `freehand login --no-browser` отдельно на
     каждой машине);
   - `gemini` (`--provider openai-chat --api-base http://127.0.0.1:8317/v1
