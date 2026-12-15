@@ -56,7 +56,7 @@ def config_tick(root, source, cli, recipient, host, destination, keep=7, force=F
                                      'sha256': backup.digest(archive), 'recipient': recipient,
                                      'delivered': False})
         state = backup.read_json(state_path)
-        # Keep daily config copies independently of the three weekly BB copies.
+        # Keep daily config copies independently of the single weekly BB copy.
         for old in sorted(archive.parent.glob('private-config-*.tar.gz.age'), reverse=True)[keep:]:
             old.unlink()
         print('Daily config encrypted (' + str(archive.stat().st_size) + ' bytes).')
@@ -117,7 +117,7 @@ def main():
                 # must not compete with the daily snapshot's API calls.
                 return
             backup.tick(argparse.Namespace(source_dir=str(source), recipient=recipient,
-                        destination_host=host, destination_dir=destination, keep=3,
+                        destination_host=host, destination_dir=destination, keep=1,
                         interval_days=7, force=args.force_full, defer_delivery=True))
         except Exception:
             backup.report_backup_alert(source, 'backup-error', cli)
