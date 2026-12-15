@@ -304,6 +304,8 @@ const problemNotes = (notes: unknown): { message: string; machine: string | null
   .map(n => ({ message: n.message as string, machine: typeof n.stage?.machine === 'string' ? n.stage.machine : null }));
 /** Отказы по лимитам — не поломка: каскад ждёт сброса или спрашивает владельца. */
 const LIMIT_REFUSAL = /Каскад подписок → лимиты:/u;
+/** Строка ленты об отказе выравнивания реплики после хода (route-service, finishTurn). */
+const REPLICA_NOTE = /^Файлы на .+ не обновлены после хода:/u;
 
 /**
  * События сбоев из ответа RPC хода. routeTurn: отказ со строкой «problem» в ленте (блокирующий —
@@ -322,10 +324,13 @@ export function eventsFromOutput(method: 'routeTurn' | 'syncTurn' | 'finishTurn'
     if (out.ok === false && typeof out.message === 'string' && out.message) return [{ kind: 'sync-error', text: out.message, hostId, threadId, machine: problems.find(p => p.machine)?.machine ?? null, at }];
     return problems.map(p => ({ kind: 'sync-error' as const, text: p.message, hostId, threadId, machine: p.machine, at }));
   }
-  return problems.map(p => ({
+  // 0.6.22: «Файлы на … не обновлены после хода» — тот же отказ refreshReplica, что уже пришёл
+  // строкой журнала (вид replica). Раньше он считался дважды под разными сигнатурами, и на один
+  // сбой запускались два фиксера.
+  return problems.filter(p => !REPLICA_NOTE.test(p.message)).map(p => ({
     kind: 'finish-error' as const,
     text: p.message,
-    hostId: /^Файлы на .+ не обновлены после хода:/u.test(p.message) ? null : hostId,
+    hostId,
     threadId,
     machine: p.machine,
     at,

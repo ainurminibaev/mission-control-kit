@@ -193,21 +193,21 @@ test('FailureWatch: запуск не удался — следующий пов
 
 test('обрыв одной машины по разным каналам (sync-rpc, finish-error) сводится в один фиксер и уважает offline-grace', () => {
   const rpc = eventFromLogLine('sync RPC step=flush host=host_ua method=syncMutagen requestId=1: Host is not connected', T0)!;
-  const [finFlush, finTerm, finReplica] = eventsFromOutput('finishTurn', {
+  const finished = eventsFromOutput('finishTurn', {
     notes: [
       { kind: 'problem', message: 'Файлы после хода на UA не вернулись на опору: машина не на связи', stage: { machine: 'UA' } },
       { kind: 'problem', message: 'Связь с UA: поток с машины ступени прервался: Host disconnected from terminal session', stage: { machine: 'UA' } },
       { kind: 'problem', message: 'Файлы на iTAB BI не обновлены после хода: машина не на связи', stage: { machine: 'iTAB BI' } },
     ],
   }, 'thr_sw', T0 + 1000, 'host_ua');
+  assert.equal(finished.length, 2, 'строка о реплике не считается: её отказ уже пришёл из журнала (0.6.22)');
+  const [finFlush, finTerm] = finished;
   assert.equal(finFlush.hostId, 'host_ua');
   assert.equal(finFlush.machine, 'UA');
   assert.equal(finTerm.hostId, 'host_ua');
-  assert.equal(finReplica.hostId, null, 'чужая реплика не наследует hostId ступени');
   assert.equal(signatureOf(rpc).signature, 'offline|host_ua|host-offline');
   assert.equal(signatureOf(finFlush).signature, 'offline|host_ua|host-offline');
   assert.equal(signatureOf(finTerm).signature, 'offline|host_ua|host-offline');
-  assert.equal(signatureOf(finReplica).signature, 'offline|itab bi|host-offline');
 
   // Волна на T0 (3 события) не проходит offline-grace; повтор через 15 мин даёт ровно один фиксер.
   const wave2 = [
@@ -222,4 +222,17 @@ test('обрыв одной машины по разным каналам (sync-
   );
   assert.equal(state.spawns.length, 1);
   assert.equal(state.signatures['offline|host_ua|host-offline']?.machine, 'UA');
+});
+
+test('0.6.22: один отказ refreshReplica — одна сигнатура и один фиксер, а не два (журнал + лента)', () => {
+  const msg = 'mutagen sync resume: Error: unable to resume session: unable to connect to alpha: unable to handshake with agent process: unable to receive server magic number: EOF (error output: ssh: connect to host 10.0.0.1 port 22: Connection timed out)';
+  const wave = (at: number) => [
+    eventFromLogLine(`refreshReplica thr_a proj_p → host_itab: отказ (error) за 6.4 с — ${msg}`, at)!,
+    ...eventsFromOutput('finishTurn', { notes: [{ kind: 'problem', message: `Файлы на iTAB BI не обновлены после хода: ${msg}`, stage: { machine: 'iTAB BI' } }] }, 'thr_a', at + 100, 'host_tru'),
+  ];
+  const events = [...wave(T0), ...wave(T0 + 49 * 60_000)];
+  assert.equal(events.length, 2, 'строка ленты не даёт второго события');
+  const { results, state } = run(events);
+  assert.deepEqual(results.map(r => (r.action === 'skip' ? r.reason : r.action)), ['below-threshold', 'spawn']);
+  assert.equal(state.spawns.length, 1);
 });

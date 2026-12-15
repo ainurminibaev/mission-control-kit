@@ -185,7 +185,15 @@ export interface SyncOrchestratorDeps {
   threadActive?(threadId: string): Promise<boolean | null>;
   /** 0.6.6: журнал (plugin.log): исход каждого выравнивания реплики — пропуск, успех, отказ. */
   log?(line: string): void;
+  /** 0.6.22: пауза перед единственным повтором выравнивания реплики при сетевом сбое. По умолчанию 10 с. */
+  replicaRetryMs?: number;
 }
+
+/**
+ * 0.6.22: сетевые сбои SSH/Mutagen между машиной и опорой, которые обычно проходят сами
+ * (соединение не установилось, сброшено, рукопожатие агента оборвалось).
+ */
+export const TRANSIENT_NETWORK = /Connection timed out|Connection reset|Connection refused|Network is unreachable|No route to host|kex_exchange_identification|unable to receive server magic number|unable to handshake with agent process/iu;
 
 export const syncRpcStep = new AsyncLocalStorage<{ step: SyncStepKind; calls: { hostId: string; hostMs?: number; elapsedMs: number }[] }>();
 
@@ -252,8 +260,19 @@ export class SyncOrchestrator {
       // оставляли ни строки, и по журналу нельзя было понять, дошла ли цепочка до выравнивания.
       const skip: { reason: string | null } = { reason: null };
       const started = this.now();
-      const result = await this.withProgress(progress, () => this.run((timings, notices) => this.doRefreshReplica(thread, hostId, timings, notices, skip)));
+      const attempt = () => this.withProgress(progress, () => this.run((timings, notices) => this.doRefreshReplica(thread, hostId, timings, notices, skip)));
       const head = `refreshReplica ${thread.threadId} ${thread.projectId} → ${hostId}`;
+      let result = await attempt();
+      // 0.6.22: короткий сетевой сбой между машиной и опорой (SSH не дозвонился до опоры за
+      // таймаут) — один повтор через replicaRetryMs. Строка повтора — не «отказ», сборщик сбоев
+      // её не считает; отказом становится только неудачный повтор.
+      if (!result.ok && result.reason === 'error' && TRANSIENT_NETWORK.test(result.message)) {
+        const delay = this.deps.replicaRetryMs ?? 10_000;
+        this.log(`${head}: сеть, повтор через ${(delay / 1000).toFixed(0)} с — ${result.message.slice(0, 200)}`);
+        await this.sleep(delay);
+        skip.reason = null;
+        result = await attempt();
+      }
       const seconds = ((this.now() - started) / 1000).toFixed(1);
       if (!result.ok) this.log(`${head}: отказ (${result.reason}) за ${seconds} с — ${result.message}`);
       else if (skip.reason) this.log(`${head}: пропуск — ${skip.reason}`);
