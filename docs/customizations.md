@@ -5299,3 +5299,33 @@ bb provider models acp-freehand-codex --machine <Machine>
 Откат: удалить `~/.local/bin/freehand-acp-shim`, при необходимости
 `uv tool uninstall freehand-ai` и убрать запись `freehand-codex` / `freehand-gemini`
 из `provider-acp` `customAgents`.
+
+## Разбор обновлений BB — предложения владельцу после каждого обновления (16 декабря 2026)
+
+Зачем: после обновления BB смотреть, что из новой версии заменяет, улучшает
+или ломает наши доработки, и присылать владельцу короткие предложения в Telegram.
+
+Как работает: script-автоматизация «Разбор обновлений BB → предложения в
+Telegram» (проект bb-config, `17 10 */3 * *` Europe/Moscow — раз в 3 дня, рабочая папка
+`automation-storage`) запускает `scripts/bb_update_watch.py`. Скрипт делает один
+вызов `bb settings version --json` и сравнивает `currentVersion` с сохранённой в
+`.bb-update-watch.json`. Без изменений — пустой вывод (запуск `skipped`). При
+смене версии — одно сообщение `bb thread tell <тред> --mode queue` в тред разбора
+(`BB_UPDATE_WATCH_THREAD`, хранится только в автоматизации и приватном снимке),
+версия сохраняется только после успешной отправки, иначе следующий запуск
+повторит. Первый запуск лишь запоминает версию. Тред разбора действует по
+`docs/bb-update-review.md` и пишет владельцу через личного помощника; в
+установке ничего не меняет без его согласия.
+
+Нагрузка: раз в 3 дня один процесс python и один `bb` (около 1–2 с процессора).
+
+Ограничения: тред разбора нельзя архивировать — `tell` в архивный тред не
+пройдёт, запуск станет failed (ошибка видна в `bb automation runs`). Тогда
+укажите новый тред: `bb automation update <id> --project <bb-config> --env-json '{"BB_UPDATE_WATCH_THREAD":"<thr>"}'`.
+
+Проверка: `python3 scripts/bb_update_watch.py --check` (с
+`BB_UPDATE_WATCH_STATE=<путь>`), сухой прогон
+`--version 0.0.1` + `--dry-run` на временном файле состояния.
+Восстановление: `python3 scripts/automation_config.py --apply` (скрипт и
+переменные в списках `SOURCES`/`SAFE_ENV`) или вручную
+`bb automation create --project <bb-config> --name "Разбор обновлений BB → предложения в Telegram" --cron "17 10 */3 * *" --timezone Europe/Moscow --script-file scripts/bb_update_watch.py --interpreter python3 --timeout 2m --working-directory automation-storage --env-json '{"BB_UPDATE_WATCH_THREAD":"<thr>"}'`.

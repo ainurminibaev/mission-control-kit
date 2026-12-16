@@ -9,9 +9,11 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / '.local/config/automations.json'
-SOURCES = {'server_backup.py', 'daily_backup.py', 'thread_watchdog.py', 'thread_queue_monitor.py'}
+SOURCES = {'server_backup.py', 'daily_backup.py', 'thread_watchdog.py', 'thread_queue_monitor.py',
+           'bb_update_watch.py'}
 SAFE_ENV = {'BB_BACKUP_RECIPIENT', 'BB_BACKUP_DESTINATION_HOST', 'BB_BACKUP_DESTINATION_DIR',
-            'BB_CONFIG_ROOT', 'WATCHDOG_THREAD', 'WATCHDOG_STATE', 'MONITOR_STORAGE'}
+            'BB_CONFIG_ROOT', 'WATCHDOG_THREAD', 'WATCHDOG_STATE', 'MONITOR_STORAGE',
+            'BB_UPDATE_WATCH_THREAD', 'BB_UPDATE_WATCH_STATE'}
 
 
 def bb(args):
