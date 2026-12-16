@@ -2,5 +2,9 @@
   "repository": "https://github.com/ainurminibaev/bb-plugin-voice-mode.git",
   "range": "^0.2.0",
   "legacySource": "git:https://github.com/ainurminibaev/bb-plugin-voice-mode.git@7ca6eba900ad372c94ffa1468b30998b79d39522",
-  "upstreamPullRequest": "https://github.com/steveafrost/bb-plugin-voice-mode/pull/7"
+  "upstreamPullRequest": "https://github.com/steveafrost/bb-plugin-voice-mode/pull/7",
+  "experimentalRanges": [
+    "0.3.0-beta",
+    "0.3.0-beta.2"
+  ]
 }

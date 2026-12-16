@@ -19,6 +19,10 @@ def verify_fork(plugin):
         return False
     policy = json.loads(policy_file.read_text())
     prefix = 'git:' + policy['repository'] + '@'
+    # Explicitly pinned test releases of the fork (e.g. 0.3.0-beta) carry the same edits.
+    for pinned in policy.get('experimentalRanges', []):
+        if plugin['source'] in (prefix + pinned, prefix + 'semver:' + pinned):
+            return True
     if plugin['source'] not in (prefix + policy['range'], prefix + 'semver:' + policy['range']):
         return False
     # BB resolves signed-in source intent, compatible release tags and engines.
