@@ -66,3 +66,11 @@ export function toDiscoveredAccount(args: {
     cliVersion: cliVersion(args.cliStatus, args.providerId),
   };
 }
+
+/**
+ * 0.6.23: у установленного CLI нет каталога моделей — запрос каталога не прошёл (BB или
+ * плагин только что перезапустились). Такое обнаружение не держится 2 минуты в кэше.
+ */
+export function catalogMissing(accounts: readonly Pick<DiscoveredAccount, 'installed' | 'models'>[]): boolean {
+  return accounts.some(a => a.installed && a.models.length === 0);
+}

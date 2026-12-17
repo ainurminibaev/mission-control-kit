@@ -114,7 +114,9 @@ export type Decision =
       /** reason busy: сколько ходов уже идёт на ступени. */
       running?: number;
       /** 0.4.23: reason unknown — машина ступени не на связи (не квота). */
-      offline?: boolean }
+      offline?: boolean;
+      /** 0.6.23: reason unknown — каталог моделей машин ещё не получен (BB или плагин только что перезапустились). */
+      catalog?: boolean }
   | { kind: 'ask-owner'; reason: 'wait-too-long' | 'no-reset-known'; earliestReset: number | null }
   | { kind: 'unavailable'; reason: 'no-steps' | 'profile-disabled' | 'unknown-profile' | 'unknown-model' | 'invalid-profile' | 'above-ceiling';
       /** 0.5.0: понятный текст (неверная цепочка, потолок подтреда). */
@@ -367,6 +369,8 @@ export function selectStep(input: SelectInput): Decision {
   if (all.length === 0) {
     const above = plan.filter(a => a.skip === 'above-ceiling');
     if (above.length && input.ceiling) return { kind: 'unavailable', reason: 'above-ceiling', detail: `подтред не стартует выше родителя (${TIER_NAME[input.ceiling]})` };
+    const catalogWait = waitForCatalog(plan, input);
+    if (catalogWait) return catalogWait;
     return { kind: 'unavailable', reason: 'no-steps' };
   }
   const resolved = resolveProfile(config, input.requestedModel);
@@ -432,6 +436,27 @@ export function selectStep(input: SelectInput): Decision {
   const order = all.findIndex(isCurrent);
   const returning = switched && order !== -1 && all.indexOf(chosen) < order;
   return { kind: 'run', fromStepId: thread.currentStepId, switched, returning, pendingReturn, ...target(chosen) };
+}
+
+/** 0.6.23: сколько ждать каталог моделей машин, прежде чем отказать «нет модели». */
+export const CATALOG_WAIT_MS = 10 * 60_000;
+
+/**
+ * 0.6.23: ступеней нет только потому, что у машины ещё нет каталога моделей (BB или плагин
+ * перезапустились, запрос каталога не прошёл: пустой список, а не «модели нет»). Не отказ,
+ * а ожидание минуту и повтор хода (provider-retry); каталог к повтору перечитывается.
+ * Каталог не появился за CATALOG_WAIT_MS — прежний отказ с причиной по ступеням.
+ */
+function waitForCatalog(plan: readonly Attempt[], input: SelectInput): Decision | null {
+  const { accounts, thread, now } = input;
+  const unknownCatalog = (a: Attempt) => {
+    const acc = accounts.find(x => x.hostId === a.hostId && x.providerId === a.providerId);
+    return acc === undefined || (acc.installed && acc.models.length === 0);
+  };
+  if (!plan.some(a => a.skip === 'no-model' && unknownCatalog(a))) return null;
+  const since = thread.waitingSince ?? now;
+  if (now - since >= CATALOG_WAIT_MS) return null;
+  return { kind: 'wait', until: now + OFFLINE_RECHECK_MINUTES * 60_000, stepId: null, waitingSince: since, reason: 'unknown', catalog: true };
 }
 
 /** 0.4.23: перепроверка машины ступени, которая не на связи. */

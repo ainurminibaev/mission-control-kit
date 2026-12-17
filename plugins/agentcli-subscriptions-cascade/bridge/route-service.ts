@@ -1528,6 +1528,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       if (decision.kind === 'wait') {
         await save({ ...stored, profileId, engine: nextThreadState(engine, decision, now) });
         const note = decision.reason === 'exhausted' ? 'Лимиты исчерпаны на всех ступенях — жду сброса.'
+          : decision.catalog ? 'Список моделей машин ещё не получен (BB или каскад только что перезапустились) — перепроверю через минуту и повторю ход сам.'
           : decision.offline ? 'Машина ступени не на связи — перепроверю через минуту и повторю ход сам.'
           : 'Квота ступеней неизвестна — перепроверю позже.';
         // 0.4.6 (Д10): отказ ожидания — как лимит: provider-retry спросит доступность (blocked до
@@ -2203,7 +2204,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         case 'run':
         case 'confirm': return { kind: 'ready' };
         // 0.4.23: машина не на связи — повтор после перепроверки, а не вопрос владельцу.
-        case 'wait': return decision.reason === 'exhausted' || decision.offline ? { kind: 'blocked', retryAt: Math.max(now, Math.round(decision.until)) } : { kind: 'unavailable', reason: 'reset-unknown' };
+        // 0.6.23: каталог моделей ещё не получен — так же, повтор через минуту.
+        case 'wait': return decision.reason === 'exhausted' || decision.offline || decision.catalog ? { kind: 'blocked', retryAt: Math.max(now, Math.round(decision.until)) } : { kind: 'unavailable', reason: 'reset-unknown' };
         // Ждать дольше порога или сброс неизвестен — решает владелец, автоповтора нет.
         case 'ask-owner': return { kind: 'unavailable', reason: 'reset-unknown' };
         default: return { kind: 'unavailable', reason: 'no-enabled-account' };

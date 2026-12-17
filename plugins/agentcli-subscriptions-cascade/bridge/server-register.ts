@@ -13,6 +13,7 @@ import { formatGc, type GcOptions, type GcReport } from '../sync/gc.ts';
 import { formatThreadTestQuota, parseTestQuotaSpec, withThreadTestQuota } from '../test-quota.ts';
 import type { CascadeConfig, DiscoveredAccount, Step, TestQuotaEntry, WizardMachineState } from '../contract.ts';
 import type { HealthLookup } from '../engine.ts';
+import { catalogMissing } from '../discovery.ts';
 import { formatAdopt, parseAdoptArgs, runAdopt, type AdoptPorts, type AdoptThread } from './adopt.ts';
 import { formatResolve, lastReasoningLevel, parentSpawn, resolveRequest } from '../resolve.ts';
 import { profileName } from '../pins.ts';
@@ -376,7 +377,10 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     // ждём его только до первого обнаружения.
     refreshLimits: async (config, steps) => {
       const discovery = deps.ensureDiscovered();
-      if (deps.accounts().length === 0) await discovery; else void discovery.catch(() => undefined);
+      // 0.6.23: каталог моделей не получен — ждём перечитывания, иначе ход снова увидит «нет модели».
+      if (deps.accounts().length === 0) await discovery;
+      else if (catalogMissing(deps.accounts())) await discovery.catch(() => undefined);
+      else void discovery.catch(() => undefined);
       await deps.refreshLimits(config, steps);
     },
     trace: line => bb.log.info(line),

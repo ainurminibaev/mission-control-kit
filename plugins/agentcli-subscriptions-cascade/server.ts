@@ -12,7 +12,7 @@ import {
   type CascadeConfig, type CascadeState, type DiscoveredAccount, type Machine, type Platform, type WizardMachineState,
   type Step,
 } from './contract.ts';
-import { catalogFromModels, toDiscoveredAccount } from './discovery.ts';
+import { catalogFromModels, catalogMissing, toDiscoveredAccount } from './discovery.ts';
 import { registerExecutor } from './bridge/server-register.ts';
 import { describeReading, healthFromReading, LimitMonitor, PollGate, readForReturn, readingFromUsageLimits, readingStale } from './limits.ts';
 import { RETIRED } from './bridge/route-service.ts';
@@ -326,9 +326,11 @@ export default async function plugin(bb: BbPluginApi) {
   let discovering: Promise<void> | null = null;
   function discover(refresh: boolean): Promise<void> {
     if (!alive) return Promise.resolve();
-    if (!refresh && Date.now() - discoveredAt < 120_000 && hosts.length > 0) return Promise.resolve();
+    // 0.6.23: каталог моделей не получен — перечитать не раньше чем через 30 с, без кэша BB.
+    const retryCatalog = !refresh && catalogMissing(accounts) && Date.now() - discoveredAt >= 30_000;
+    if (!refresh && !retryCatalog && Date.now() - discoveredAt < 120_000 && hosts.length > 0) return Promise.resolve();
     if (discovering) return discovering;
-    discovering = discoverOnce(refresh).finally(() => { discovering = null; });
+    discovering = discoverOnce(refresh || retryCatalog).finally(() => { discovering = null; });
     return discovering;
   }
   async function discoverOnce(refresh: boolean): Promise<void> {
