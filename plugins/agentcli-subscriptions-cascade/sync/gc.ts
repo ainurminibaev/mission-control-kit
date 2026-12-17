@@ -92,7 +92,14 @@ export interface GcMachineResult {
   quarantined: string | null; removed: boolean; error: string | null;
 }
 export interface GcUnitResult { unitId: string; workspace: string; owners: string[]; verdict: GcVerdict; machines: GcMachineResult[] }
-export interface GcReport { dryRun: boolean; units: GcUnitResult[]; unknownReplicas: { hostId: string; label: string; name: string }[]; errors: string[] }
+export interface GcReport {
+  dryRun: boolean; units: GcUnitResult[]; unknownReplicas: { hostId: string; label: string; name: string }[]; errors: string[];
+  /** 0.6.24: машины не на связи — к ним не обращались, их реплики соберёт следующий gc. */
+  offlineHosts?: { hostId: string; label: string }[];
+}
+
+/** 0.6.24: ошибка в строке машины, пропущенной gc, потому что она не на связи. */
+export const GC_OFFLINE_DEFERRED = 'машина не на связи — соберу при следующей уборке, когда вернётся';
 
 /** Текст отчёта для CLI. */
 export function formatGc(report: GcReport): string {
@@ -112,6 +119,7 @@ export function formatGc(report: GcReport): string {
   }
   if (keep.length) lines.push(`Остаются: ${keep.length} (${[...new Set(keep.map(u => u.verdict.reason.replace(/ thr_\S+/gu, '')))].join('; ')})`);
   for (const r of report.unknownReplicas) lines.push(`? ${r.label} ${r.name}: реплика без записи каскада — не трогаю`);
+  for (const h of report.offlineHosts ?? []) lines.push(`… ${h.label}: не на связи — пропущена, её реплики соберутся при следующей уборке`);
   for (const e of report.errors) lines.push(`! ${e}`);
   lines.push(`Итого: к сборке ${retire.length}, остаются ${keep.length}, неизвестных реплик ${report.unknownReplicas.length}.`);
   return `${lines.join('\n')}\n`;
@@ -133,6 +141,11 @@ export interface GcPorts {
   retiredMachines?(): Promise<SeenMachine[]>;
   forgetUnit(unitId: string): Promise<void>;
   log?(line: string): void;
+  /**
+   * 0.6.24: машины BB на связи (одним вызовом за запуск). null или ошибка — неизвестно, тогда
+   * gc обращается ко всем машинам, как раньше.
+   */
+  connectedHosts?(): Promise<ReadonlySet<string> | null>;
 }
 
 export interface GcOptions { dryRun: boolean; hostId?: string | null; quarantineBase?: string; ignores?: readonly string[]; onlyThreads?: readonly string[] }
@@ -159,9 +172,17 @@ export async function runGc(ports: GcPorts, options: GcOptions): Promise<GcRepor
   // Сессии каскада и реплики — по одному вызову на машину.
   const machines = [...config.machines.filter(m => !m.anchor && m.enabled), ...retired]
     .filter(m => m.platform !== 'windows' && !m.pathTranslation && (onlyHost === null || m.hostId === onlyHost));
+  // 0.6.24: к машине не на связи gc не обращается (раньше каждая уборка давала по три ошибки
+  // «Host is not connected» и запускала фиксер). Её реплики и запись единицы остаются до
+  // следующего gc — после архивации треда или суточного.
+  const online = machines.length ? await ports.connectedHosts?.().catch(() => null) ?? null : null;
+  const offline = (hostId: string) => online !== null && !online.has(hostId);
+  const offlineHosts = machines.filter(m => offline(m.hostId));
+  if (offlineHosts.length) report.offlineHosts = offlineHosts.map(m => ({ hostId: m.hostId, label: m.label }));
   const sessionsBy = new Map<string, Map<string, string[]>>();
   const replicasBy = new Map<string, Set<string>>();
   for (const m of machines) {
+    if (offline(m.hostId)) continue;
     const list = await ports.call(m.hostId, 'syncMutagen', { args: ['sync', 'list', '--template', '{{json .}}', '--label-selector', `${MUTAGEN_LABEL}=1`], timeoutMs: 60_000 }).catch(error => { report.errors.push(`${m.label}: сессии Mutagen не прочитаны — ${String(error)}`); return null; });
     const byUnit = new Map<string, string[]>();
     try {
@@ -188,6 +209,8 @@ export async function runGc(ports: GcPorts, options: GcOptions): Promise<GcRepor
       // Папка чужая (живой тред другой единицы): только сессии с меткой этой единицы и её запись.
       let clean = true;
       for (const t of targets) {
+        // Сессии на машине не на связи неизвестны — запись единицы остаётся до её возвращения.
+        if (offline(t.machine.hostId) && (t.machine.enabled || retiredIds.has(t.machine.hostId))) { clean = false; continue; }
         const sessions = sessionsBy.get(t.machine.hostId)?.get(labelValue(unit.unitId))?.length ?? 0;
         if (options.dryRun || sessions === 0) continue;
         const out = await ports.call(t.machine.hostId, 'syncMutagen', { args: ['sync', 'terminate', '--label-selector', unitSelector(unit.unitId)], timeoutMs: 60_000 }).catch(error => ({ exitCode: 1, stdout: '', stderr: String(error) }));
@@ -208,6 +231,11 @@ export async function runGc(ports: GcPorts, options: GcOptions): Promise<GcRepor
       if (retiredOnly && !isRetired) continue;
       if (isRetired && state?.writer?.hostId === t.machine.hostId) {
         result.machines.push({ hostId: t.machine.hostId, label: t.machine.label, name: t.name, sessions: 0, exists: true, files: 0, changed: 0, deleted: 0, hadSnapshot: false, quarantined: null, removed: false, error: 'на машине открыт выход писателя — сначала его закроет ход треда (правки вернутся на опору)' });
+        clean = false;
+        continue;
+      }
+      if (offline(t.machine.hostId)) {
+        result.machines.push({ hostId: t.machine.hostId, label: t.machine.label, name: t.name, sessions: 0, exists: false, files: 0, changed: 0, deleted: 0, hadSnapshot: false, quarantined: null, removed: false, error: GC_OFFLINE_DEFERRED });
         clean = false;
         continue;
       }

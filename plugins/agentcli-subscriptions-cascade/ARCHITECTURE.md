@@ -2309,3 +2309,23 @@ W хвоста остановили, и Neon на Tru записал файл. r
   ходом (`refreshLimits` в server-register.ts) обнаружение в этом случае ожидается.
 
 Тесты — `catalog-0623.test.ts`.
+
+## 0.6.24 — gc не обращается к машине не на связи
+
+Решение владельца 17.12.2026. Машина UA выключилась; каждая уборка после архивации треда
+(`runAutoGc`, bridge/server-register.ts) обходила все включённые машины (`runGc`, sync/gc.ts) и
+давала по три `sync RPC … Host is not connected` (`syncMutagen`, `syncReplicaList`,
+`syncRetireReplica`). Через `offlineGraceMs` (10 мин) сборщик сбоев запустил фиксер с сигнатурой
+`offline|<host>|host-offline`, хотя каскад не сломан — машина просто выключена.
+
+- `GcPorts.connectedHosts` (необязательный): машины со статусом `connected` одним вызовом
+  `bb.sdk.hosts.list` за запуск. `runGc` пропускает машины не на связи: ни списка сессий, ни
+  списка реплик, ни `syncRetireReplica`; строка машины — `GC_OFFLINE_DEFERRED`, единица не
+  забывается (`clean = false`), отчёт — `offlineHosts`, в `errors` не попадает. В ветке
+  `detach` единица с целью на машине не на связи тоже не забывается (сессии там неизвестны).
+  Порт отсутствует, вернул null или ошибку — обращение ко всем машинам, как до 0.6.24.
+- sync/service.ts: gc получает свой `call` (`makeCall(true)`); его строки журнала с обрывом
+  связи (`DISCONNECTED`) в сборщик сбоев не идут (`feedsFailureCollector`, sync/rpc-diagnostics.ts) —
+  на случай, если машина пропала посреди уборки. Вызовы хода (`makeCall(false)`) — как раньше.
+
+Тест — `gc-offline-0624.test.ts`.

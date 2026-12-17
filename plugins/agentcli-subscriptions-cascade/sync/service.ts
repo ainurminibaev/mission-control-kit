@@ -11,7 +11,7 @@ import { posix } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { ATTACHMENT_CHUNK_BYTES, copyAttachments, resolveAttachmentRoot, type AttachmentCopyReport } from './attachments.ts';
-import { diagnosedRpc } from './rpc-diagnostics.ts';
+import { diagnosedRpc, feedsFailureCollector } from './rpc-diagnostics.ts';
 import { z } from 'zod';
 import { syncIgnores } from '../config.ts';
 import type { CascadeConfig, Machine } from '../contract.ts';
@@ -242,16 +242,22 @@ export function syncCallTimeoutMs(method: string, input: unknown): number {
 
 export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ config: CascadeConfig }>): SyncService {
   const client = bb.hosts.experimental_client({ contract: syncHostContract });
-  const call: SyncHostCall = (hostId, method, input) => {
+  /**
+   * 0.6.24: `background` — фоновая уборка (gc): обрыв связи с машиной там не сбой каскада
+   * (машина выключена), строка остаётся в журнале, но в сборщик сбоев не идёт.
+   */
+  const makeCall = (background: boolean): SyncHostCall => (hostId, method, input) => {
     const timeoutMs = syncCallTimeoutMs(method, input);
     const signal = AbortSignal.timeout(timeoutMs);
     return diagnosedRpc({
-      hostId, method, signal, step: syncRpcStep.getStore()?.step ?? method, log: line => { bb.log.warn(line); noteFailureLine(line); },
+      hostId, method, signal, step: syncRpcStep.getStore()?.step ?? method,
+      log: line => { bb.log.warn(line); if (feedsFailureCollector(line, background)) noteFailureLine(line); },
       // 0.6.6: срок вызова BB — свой (по умолчанию 30 с, потом рабочий процесс хоста убивается
       // SIGKILL). AbortSignal его не продлевает: без timeoutMs flush R дольше 30 с обрывался.
       call: () => { signal.throwIfAborted(); return client.call(method, input, { hostId, signal, timeoutMs }) as never; },
     });
   };
+  const call = makeCall(false);
 
   async function anchorSsh(hostId: string): Promise<string | null> {
     const value = await bb.storage.kv.get<string>(SSH_KEY(hostId)).catch(() => undefined);
@@ -389,7 +395,11 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
       return live;
     },
     async retiredMachines() { const { config } = await loadConfig(); return retiredMachines(config, await seenMachines()); },
-    call,
+    call: makeCall(true),
+    async connectedHosts() {
+      const list = await bb.sdk.hosts.list({ signal: AbortSignal.timeout(10_000) });
+      return new Set(list.filter(h => h.status === 'connected').map(h => h.id));
+    },
     async forgetUnit(unitId) { await bb.storage.kv.delete(UNIT_KEY(unitId)); await bb.storage.kv.delete(STATE_KEY(unitId)); },
     log: line => bb.log.info(line),
   };

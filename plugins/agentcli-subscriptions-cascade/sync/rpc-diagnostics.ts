@@ -3,6 +3,14 @@ import { randomUUID } from 'node:crypto';
 export const RETIRED = /generation \S+ is retired|stale API handle|was reloaded or disabled/iu;
 export const DISCONNECTED = /host is not connected|host (?:is )?disconnected|not connected|is offline|не на связи|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|socket hang up/iu;
 
+/**
+ * 0.6.24: строку журнала RPC отдавать сборщику сбоев? Фоновая уборка (gc), упёршаяся в машину
+ * не на связи, — не сбой каскада (машина выключена): строка только в журнале.
+ */
+export function feedsFailureCollector(line: string, background: boolean): boolean {
+  return !(background && DISCONNECTED.test(line));
+}
+
 export function describeRpcFailure(error: unknown, elapsedMs: number, aborted: boolean) {
   const full = error instanceof Error ? error.message : String(error);
   const callId = /host plugin call\s+([\da-f-]{36})\b/iu.exec(full)?.[1] ?? null;
