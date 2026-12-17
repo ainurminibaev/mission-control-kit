@@ -2892,6 +2892,15 @@ bb config-updates check
 
 ## Native dictation: selecting Codex without a plugin patch
 
+Current owner setup (since personal-assistant 0.4.27): voice uses the
+personal-assistant service `server-speech`, which calls the server's
+`voice-to-text --source bb` — Codex first, local models on failure. It is installed
+and selected by the personal-assistant project, not by bb-config; the overall
+voice map is in `docs/map.md` («Голос и распознавание»). Check with
+`bb settings ai-services show --json` (voice = `personal-assistant/server-speech`,
+ready). The direct provider-codex selection below remains the option for an
+installation without the assistant.
+
 The ordinary composer microphone uses Settings → AI services → voice, independently
 of Voice Mode. A personal installation can select Codex with
 `bb settings ai-services set voice codex --plugin provider-codex`. Verify with
