@@ -232,12 +232,6 @@
    "description": "Сворачивает раскрытые списки подтредов через 5 минут."
   },
   {
-   "id": "offline-quiet",
-   "kind": "local",
-   "name": "Offline Quiet",
-   "description": "Не показывать предупреждение «машина офлайн» для выбранных машин."
-  },
-  {
    "id": "codex-delegation-watch",
    "kind": "git",
    "name": "Codex Delegation Watch",

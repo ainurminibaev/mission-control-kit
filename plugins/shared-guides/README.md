@@ -12,7 +12,7 @@ to every thread by this plugin through `bb.agents.contributeInstructions`.
 | agent-compat | `[agent compatibility]` — Custom instructions |
 | project-memory | `[project memory]` — this plugin, always |
 | infrastructure-map | `[infrastructure map]` — this plugin, only when the setting is filled |
-| inline-vis-pack | `[inline-vis files]` — this plugin, always |
+| inline-vis-pack | `[inline-vis files]` — this plugin, only while the BB experiment `inlineVisEmbedAssets` is off |
 
 Settings (personal, kept in the private snapshot, not in this repository):
 
@@ -28,6 +28,10 @@ bb plugin config shared-guides set mapLocation "<machine: folder>"
 `inline-vis-pack` ships `pack.py`: packs an HTML page and its neighbouring
 images, CSS and JS into one file for inline-vis (remote BB does not load them
 from the sandboxed preview). Test: `python3 -I skills/inline-vis-pack/pack_test.py`.
+Since 0.8.0 the block is left out when BB 0.52+ embeds the neighbours itself
+(experiment `inlineVisEmbedAssets`, `bb settings experiment inlineVisEmbedAssets true`;
+up to 16 MiB and 256 files). BB reloads the plugin when the experiment changes;
+older BB without the experiment API keeps the block.
 
 A changed block reaches a thread when its provider session starts again (new
 thread, restart). Test: `npm test`. Install from the released tag

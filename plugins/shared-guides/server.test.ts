@@ -4,12 +4,13 @@ import plugin, { INLINE_VIS, PROJECT_MEMORY } from "./server.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 // Fake host: settings and the instruction provider only.
-async function load(initial: { mapProject: string; mapLocation: string }) {
+async function load(initial: { mapProject: string; mapLocation: string }, experiments?: string[]) {
   let provider: ((ctx: { threadId: string; projectId: string }) => string | null) | undefined;
   let change: ((next: typeof initial) => void) | undefined;
   const bb = {
     settings: { define: () => ({ get: async () => initial, onChange: (h: typeof change) => { change = h; } }) },
     agents: { contributeInstructions: (p: typeof provider) => { provider = p; } },
+    ...(experiments ? { experimental_experiment: (key: string) => experiments.includes(key) } : {}),
   } as unknown as BbPluginApi;
   await plugin(bb);
   return {
@@ -63,4 +64,17 @@ test("instruction provider contributes the file-based memory policy", async () =
   assert.ok(text.includes("type, date и source"));
   assert.ok(text.includes("kb_search и kb_add"));
   assert.ok(text.includes("не пиши в ~/.claude/projects/*/memory и Codex memories"));
+});
+
+test("BB embeds inline-vis assets: no inline-vis block, the rest stays", async () => {
+  const h = await load({ mapProject: "Карта", mapLocation: "" }, ["inlineVisEmbedAssets"]);
+  const text = h.text()!;
+  assert.ok(text.startsWith(PROJECT_MEMORY));
+  assert.ok(!text.includes("[inline-vis files]"));
+  assert.ok(text.includes("[infrastructure map]"));
+});
+
+test("experiment off or unknown BB API: inline-vis block stays", async () => {
+  assert.equal((await load({ mapProject: "", mapLocation: "" }, [])).text(), BASE);
+  assert.equal((await load({ mapProject: "", mapLocation: "" })).text(), BASE);
 });

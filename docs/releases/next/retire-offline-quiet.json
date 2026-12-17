@@ -1,0 +1,13 @@
+{
+  "id": "retire-offline-quiet",
+  "title": "Убрать Offline Quiet: предупреждение «машина офлайн» теперь выключается штатно в BB 0.52",
+  "component": "offline-quiet",
+  "where": "server",
+  "kind": "command",
+  "requiresPlugins": [],
+  "applies": ["{python}", "scripts/offline_quiet_retire.py", "applicable"],
+  "apply": ["{python}", "scripts/offline_quiet_retire.py", "apply"],
+  "verify": ["{python}", "scripts/offline_quiet_retire.py", "check"],
+  "rerun": "Безопасно: машины, у которых предупреждение уже выключено, не трогаются; если плагина нет, ничего не делается. На BB старше 0.52.0 шаг не применяется, плагин остаётся.",
+  "rollback": "Вернуть предупреждение: bb machine set <машина> --warn-when-offline default. Вернуть плагин: bb plugin install из предыдущего тега набора (plugins/offline-quiet)."
+}

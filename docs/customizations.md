@@ -1220,7 +1220,7 @@ macOS. На iPhone/iPad/Android кнопка в заголовке открыв�
 указанного в `BB_CONFIG_ROOT`; обновление входного `daily_backup.py` требует
 повторного копирования в автоматизацию.
 
-`thread_queue_monitor.py` запускается раз в 5 минут и делает один вызов
+`thread_queue_monitor.py` запускается раз в 15 минут (с 17.12.2026, до этого — раз в 5) и делает один вызов
 `bb thread queue list`; `bb thread show` вызывается только для треда, о котором
 сейчас уйдёт уведомление. До 23.11.2026 он шёл каждую минуту и опрашивал каждый
 тред с очередью: около 16 вызовов CLI и 27 секунд процессора в минуту. Правила для таких проверок — в `AGENTS.md`,
@@ -4234,6 +4234,12 @@ BB собирает инструкции плагинов только при с
 
 ## Offline Quiet 0.1.0 — без предупреждения об офлайн-машине (23 ноября 2026)
 
+**Снят 17.12.2026 (BB 0.52.0).** BB сам выключает предупреждение для машины:
+`bb machine set <машина> --warn-when-offline off` (Settings → Machines,
+«Warn when offline»). Шаг `retire-offline-quiet` (`scripts/offline_quiet_retire.py`)
+переносит список машин в штатную настройку и удаляет плагин; исходники остались
+в истории Git (последняя версия 0.1.0). Ниже — описание для истории.
+
 Собственный плагин `plugins/offline-quiet/`. Для машин из списка скрывает
 предупреждение BB «<машина> is offline»: оранжевую карточку в Settings →
 Machines и ссылку внизу боковой панели. Машина остаётся в BB, её вкладка и
@@ -5350,3 +5356,30 @@ Telegram» (проект bb-config, `17 10 */3 * *` Europe/Moscow — раз в 
 Восстановление: `python3 scripts/automation_config.py --apply` (скрипт и
 переменные в списках `SOURCES`/`SAFE_ENV`) или вручную
 `bb automation create --project <bb-config> --name "Разбор обновлений BB → предложения в Telegram" --cron "17 10 */3 * *" --timezone Europe/Moscow --script-file scripts/bb_update_watch.py --interpreter python3 --timeout 2m --working-directory automation-storage --env-json '{"BB_UPDATE_WATCH_THREAD":"<thr>"}'`.
+
+## BB 0.52.0: что забрали из штатного (17 декабря 2026)
+
+Разбор обновления BB 0.52.0 (порядок — `docs/bb-update-review.md`), владелец выбрал три пункта:
+
+1. **Offline Quiet снят.** Предупреждение «машина офлайн» выключается штатно
+   (`bb machine set <машина> --warn-when-offline off`). Шаг набора
+   `retire-offline-quiet`: `scripts/offline_quiet_retire.py applicable|apply|check`
+   переносит список машин из настройки плагина и удаляет его; на BB старше 0.52.0
+   не применяется. У автора применён 17.12.2026 (Windows → off, плагин удалён).
+2. **Shared Guides 0.8.0: блок `[inline-vis files]` только без штатного встраивания.**
+   Включён эксперимент `inlineVisEmbedAssets` (`bb settings experiment inlineVisEmbedAssets true`;
+   BB сам встраивает соседние картинки, CSS и JS до 16 МиБ и 256 файлов). Плагин
+   читает его через `bb.experimental_experiment` (SDK 0.6.255, BB 0.52.0) в фабрике —
+   BB перезагружает плагин при смене значения. Нет API (старый BB) или эксперимент
+   выключен — блок остаётся. Навык `inline-vis-pack` остаётся запасным. Тест:
+   `npm test` в `plugins/shared-guides` (кейсы «BB embeds inline-vis assets…»,
+   «experiment off or unknown BB API…»). Опирается на ключ эксперимента
+   `inlineVisEmbedAssets`: переименуют — блок вернётся (безопасный откат).
+3. **Наблюдение за очередями проще и тише.** `thread_queue_monitor.py` — раз в
+   15 минут вместо 5 (в BB 0.52 есть своя полоса «Not delivered · Resend» /
+   «Turn failed · Continue»); о `failed_exhausted` сообщает один раз на сообщение
+   (`toldFailed` в состоянии), заметки с `failureReason`
+   `promise_note_only_joins_active_turn` (telegram-projects: заметка только
+   присоединяется к идущему ходу) не считает сбоем. До этого одна такая заметка
+   давала push каждые 30 минут (66 за полтора дня). Расписание обновлено,
+   снимок `.local/config/automations.json` пересохранён.

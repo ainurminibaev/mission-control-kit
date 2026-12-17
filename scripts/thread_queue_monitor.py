@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Observe BB queues across projects; alert only, never send/retry/stop turns.
 
-One `bb thread queue list` per run; schedule it every 5 minutes, not every minute.
+One `bb thread queue list` per run; every 15 minutes is enough (BB 0.52 shows
+its own "Not delivered · Resend" / "Turn failed · Continue" bar in the thread).
+A failed_exhausted message is reported once; a plugin note that by design only
+joins a running turn is never reported.
 """
 import json
 import os
@@ -18,8 +21,15 @@ def bb(*args):
     return json.loads(p.stdout)
 
 
+# Failure reasons that mean "by design, nothing to do": the note is dropped
+# unless a turn is already running (telegram-projects promise note).
+BY_DESIGN = {'promise_note_only_joins_active_turn'}
+
+
 def suspicion(row, now):
     if row.get('sendAt') or row.get('state') == 'claimed':
+        return None
+    if row.get('failureReason') in BY_DESIGN:
         return None
     reason = (row.get('waitingOn') or {}).get('kind')
     age = now - row['createdAt']
@@ -59,7 +69,10 @@ def main():
             records.append({'at': now, 'thread': thread_id, **snapshot})
             previous.update(snapshot=snapshot, recordedAt=now)
         suspects = [(q, suspicion(q, now)) for q in queue]
-        suspects = [(q, why) for q, why in suspects if why]
+        # BB keeps a Resend bar on a failed message: tell about each one once.
+        told = set(previous.get('toldFailed', []))
+        suspects = [(q, why) for q, why in suspects
+                    if why and not (why == 'failed_exhausted' and q['id'] in told)]
         if suspects and now - previous.get('notifiedAt', 0) >= 1800000:
             thread = bb('thread', 'show', thread_id)['thread']
             if thread.get('archivedAt') or thread.get('deletedAt'):
@@ -72,6 +85,8 @@ def main():
             result = bb('push-notifications', 'send', '--title', 'BB: проверь очередь треда',
                         '--body', body, '--thread', thread_id)
             previous['notifiedAt'] = now
+            previous['toldFailed'] = sorted({q['id'] for q, w in suspects if w == 'failed_exhausted'}
+                                            | (told & {q['id'] for q in queue}))
             records.append({'at': now, 'thread': thread_id, 'alert': why, 'status': status,
                             'ageMinutes': minutes, 'channels': result.get('channels', [])})
             print(json.dumps({'thread': thread_id, 'alert': why, 'ageMinutes': minutes}))

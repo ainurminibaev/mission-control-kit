@@ -10,6 +10,8 @@ export const PROJECT_MEMORY = `[project memory]
 
 // inline-vis (BB 0.51.0) loads a file page's neighbours from a sandboxed frame
 // without the remote login cookie; the skill packs them into the page.
+// BB 0.52.0 embeds them itself when the experiment below is on: no block then.
+export const EMBED_EXPERIMENT = "inlineVisEmbedAssets";
 export const INLINE_VIS = `[inline-vis files]
 HTML-файл с соседними картинками, CSS или JS показывай в inline-vis только упакованным — навык inline-vis-pack: при удалённом BB соседние файлы иначе не грузятся.
 [/inline-vis files]`;
@@ -27,13 +29,24 @@ export function infrastructureMap({ mapProject, mapLocation }: MapSettings): str
 [/infrastructure map]`;
 }
 
-export function instructions(settings: MapSettings): string {
+export function instructions(settings: MapSettings, embedsAssets = false): string {
+  const blocks = [PROJECT_MEMORY];
+  if (!embedsAssets) blocks.push(INLINE_VIS);
   const map = infrastructureMap(settings);
-  const base = `${PROJECT_MEMORY}\n\n${INLINE_VIS}`;
-  return map ? `${base}\n\n${map}` : base;
+  if (map) blocks.push(map);
+  return blocks.join("\n\n");
+}
+
+// BB older than 0.52.0 has no experiment API: keep the block there.
+export function embedsAssets(bb: unknown): boolean {
+  const read = (bb as { experimental_experiment?: (key: string) => boolean }).experimental_experiment;
+  if (typeof read !== "function") return false;
+  try { return read.call(bb, EMBED_EXPERIMENT) === true; } catch { return false; }
 }
 
 export default async function sharedGuides(bb: BbPluginApi) {
+  // Read in the factory: BB reloads the plugin when this experiment changes.
+  const embed = embedsAssets(bb);
   const settings = bb.settings.define({
     mapProject: { type: "string", label: "Карта инфраструктуры: название проекта BB (пусто — блок [infrastructure map] не добавляется)", default: "" },
     mapLocation: { type: "string", label: "Карта инфраструктуры: где лежит проект (машина и папка, необязательно)", default: "" },
@@ -42,5 +55,5 @@ export default async function sharedGuides(bb: BbPluginApi) {
   let current: MapSettings = { mapProject: "", mapLocation: "" };
   try { current = await settings.get(); } catch { /* keep project memory only */ }
   settings.onChange((next) => { current = next; });
-  bb.agents.contributeInstructions(() => instructions(current));
+  bb.agents.contributeInstructions(() => instructions(current, embed));
 }
