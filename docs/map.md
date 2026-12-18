@@ -10,7 +10,7 @@ bb-config — единая точка входа во всю кастомиза�
 
 | Слой | Что туда входит | Где задаётся |
 |---|---|---|
-| **Видит всегда** (каждый тред, каждый ход) | Custom instructions — 8 коротких блоков, лимит поля 4096 знаков; блоки от плагинов (`contributeInstructions` и статические инструкции плагина) — без общего лимита; `AGENTS.md` проекта (BB читает `.bb/AGENTS.md`, Codex — `AGENTS.md`, Claude — `CLAUDE.md` с `@AGENTS.md`) | поле настроек BB (приватный снимок); код плагинов; репозиторий проекта |
+| **Видит всегда** (каждый тред, каждый ход) | Custom instructions — 9 коротких блоков, лимит поля 4096 знаков; блоки от плагинов (`contributeInstructions` и статические инструкции плагина) — без общего лимита; `AGENTS.md` проекта (BB читает `.bb/AGENTS.md`, Codex — `AGENTS.md`, Claude — `CLAUDE.md` с `@AGENTS.md`) | поле настроек BB (приватный снимок); код плагинов; репозиторий проекта |
 | **Достаёт сам**, когда нужно | навыки (skills), инструменты плагинов и MCP, каталог инструментов, база знаний, карта инфраструктуры, каталог проектов | BB сам объявляет навыки и инструменты установленных плагинов — отдельно описывать их не нужно |
 | **Где хранится и как восстановить** | исходники своих плагинов — `plugins/<id>/`; обезличенные настройки — `config/`; личные — приватный снимок `.local/config/` (`scripts/snapshot.py`); личные заметки — `.local/docs/` (`.local` может быть ссылкой на `private/` приватного репозитория инфраструктуры); зашифрованная копия личного — `scripts/private_backup.py` | восстановление — `scripts/restore.py`, обновление — `scripts/updates.py apply` |
 
@@ -30,6 +30,7 @@ bb-config — единая точка входа во всю кастомиза�
 | `[codex delegation]` | Custom instructions | поручение Codex — строго по навыку `codex-delegation` (плагин `codex-delegation-watch`, свой репозиторий) |
 | `[agent compatibility]` | Custom instructions (текст — `config/agent-compat-instructions.txt`) | правила для Claude и Codex одновременно; навык `agent-compat` |
 | `[browser relay]` | Custom instructions | Chrome пользователя только через `bb browser-relay` |
+| `[after Mac]` | Custom instructions | после работы на Mac закрыть открытые самим вкладки, окна, приложения и диалоги; чужое не трогать (18.12.2026, ≈190 знаков; поле занято на 3970 из 4096) |
 | `[subthreads]` | Custom instructions + навык `subthreads` (Shared Guides) | подтреды через каскад, форма задания, архивирование; подробности — навык |
 | `[tool choice]` | Custom instructions | четыре ступени выбора инструмента |
 | `[project memory]` | `shared-guides` («Общие правила для агентов») | индекс «Память проекта» в `AGENTS.md`, заметки в `docs/memory/`, шаблон и правила в навыке `project-memory` |
