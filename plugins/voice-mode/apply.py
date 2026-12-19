@@ -20,9 +20,17 @@ def verify_fork(plugin):
     policy = json.loads(policy_file.read_text())
     prefix = 'git:' + policy['repository'] + '@'
     # Explicitly pinned test releases of the fork (e.g. 0.3.0-beta) carry the same edits.
+    # An entry ending in '.*' (e.g. '0.3.0-beta.*') accepts that prerelease line:
+    # 0.3.0-beta, 0.3.0-beta.2, 0.3.0-beta.3 ... pinned exactly from the fork.
     for pinned in policy.get('experimentalRanges', []):
         if plugin['source'] in (prefix + pinned, prefix + 'semver:' + pinned):
             return True
+        if pinned.endswith('.*'):
+            base = pinned[:-2]
+            pattern = re.escape(base) + r'(\.\d+)?'
+            for candidate in (plugin['source'][len(prefix):], plugin['source'][len(prefix + 'semver:'):]):
+                if plugin['source'].startswith(prefix) and re.fullmatch(pattern, candidate) and candidate == plugin.get('version'):
+                    return True
     if plugin['source'] not in (prefix + policy['range'], prefix + 'semver:' + policy['range']):
         return False
     # BB resolves signed-in source intent, compatible release tags and engines.

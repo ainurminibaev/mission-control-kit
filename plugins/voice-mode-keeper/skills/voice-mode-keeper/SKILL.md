@@ -40,6 +40,8 @@ ends the current voice session). The model's spoken wording still needs a live c
 The personal fork uses native BB release updates: its repository and compatible
 range are in `plugins/voice-mode/fork.json`. Keeper skips source patching for that
 channel and accepts newer stable versions in range. It does not pin file hashes.
+Exact fork test releases are accepted through `experimentalRanges`; an entry like
+`0.3.0-beta.*` covers 0.3.0-beta and every 0.3.0-beta.N pinned from the fork.
 Other kept plugins continue normally. Use `switch_to_fork.py --check` / `--apply`
 for the one-time migration; configured Voice Mode secrets cause a safe refusal.
 Subsequent fork updates use BB's Plugins updates or `bb plugin update voice-mode`.
