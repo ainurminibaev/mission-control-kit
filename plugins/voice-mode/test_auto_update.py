@@ -75,6 +75,20 @@ class UpdateTests(unittest.TestCase):
             fork['source'] = 'git:' + policy['repository'] + '@main'
             self.assertFalse(updater.patcher.verify_fork(fork))
 
+    def test_fork_prerelease_line_is_accepted(self):
+        policy = {'repository': 'https://github.com/example/voice.git', 'range': '^0.2.0', 'experimentalRanges': ['0.3.0-beta.*']}
+        (updater.patcher.HERE / 'fork.json').write_text(json.dumps(policy))
+        prefix = 'git:' + policy['repository'] + '@'
+        for version in ['0.3.0-beta', '0.3.0-beta.2', '0.3.0-beta.3', '0.3.0-beta.17']:
+            for source in (prefix + 'semver:' + version, prefix + version):
+                self.assertTrue(updater.patcher.verify_fork({**self.plugin, 'source': source, 'version': version}), source)
+        for source, version in [(prefix + 'semver:0.3.0-beta.3', '0.3.0-beta.4'),
+                                (prefix + 'semver:0.3.0-betax', '0.3.0-betax'),
+                                (prefix + 'semver:0.3.0-rc.1', '0.3.0-rc.1'),
+                                (prefix + 'semver:0.3.0-beta.3.1', '0.3.0-beta.3.1'),
+                                ('git:https://github.com/other/voice.git@semver:0.3.0-beta.3', '0.3.0-beta.3')]:
+            self.assertFalse(updater.patcher.verify_fork({**self.plugin, 'source': source, 'version': version}), source)
+
     def test_compatible_update_is_staged_and_next_check_is_a_no_op(self):
         with patch.object(updater, 'inventory', return_value=self.plugin), patch.object(updater, 'run', side_effect=self.validate) as run:
             self.assertEqual(updater.sync()['state'], 'ready')

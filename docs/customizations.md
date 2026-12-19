@@ -2995,6 +2995,7 @@ settings and restoration. The old patch is retained only for catalog recovery.
 Keeper 0.2.3 skips source patching for the fork release channel without checking
 fixed commit/file hashes, and continues protecting the other catalog plugins.
 `fork.json` retains the old pin solely as an allowed migration origin.
+`experimentalRanges` в `fork.json` принимает точные тестовые сборки форка; запись `0.3.0-beta.*` покрывает 0.3.0-beta и все 0.3.0-beta.N (иначе каждая новая бета давала ложное «правки не прошли проверку»). Проверка — `test_fork_prerelease_line_is_accepted` в `plugins/voice-mode/test_auto_update.py`.
 
 A fresh restore installs the fork directly from its Git release channel.
 Older private snapshots can contain both the fork source and a catalog alias.
