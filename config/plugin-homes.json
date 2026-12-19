@@ -79,5 +79,9 @@
   },
   "thread-description": {
     "home": "bb-config"
+  },
+  "design-studio": {
+    "home": "bb-config",
+    "note": "own plugin: one design-studio router skill for all agents + pinned vendored design skills"
   }
 }

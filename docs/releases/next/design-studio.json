@@ -1,0 +1,11 @@
+{
+  "id": "design-studio",
+  "title": "Design Studio 0.1.0: один дизайн-навык для всех агентов с закреплёнными копиями Impeccable, Hallmark, Taste, UI UX Pro Max, Frontend Slides и др.",
+  "component": "design-studio",
+  "where": "server",
+  "kind": "local-plugin",
+  "plugin": "design-studio",
+  "introduces": true,
+  "rerun": "Безопасно: при совпадении версии и источника шаг только проверяется; настроек у плагина нет.",
+  "rollback": "bb plugin remove design-studio — агенты вернутся к дизайн-навыкам, установленным у них отдельно."
+}

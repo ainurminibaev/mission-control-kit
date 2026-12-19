@@ -1,0 +1,158 @@
+{
+  "comment": "Pinned third-party design skills, vendored into vendor/<name>/. Change a commit only together with a plugin version bump and a CHANGELOG entry; then run scripts/vendor.py --apply and commit vendor/.",
+  "maxFileBytes": 1048576,
+  "excludeExtensions": [
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".avif",
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".mp3",
+    ".wav",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".pdf",
+    ".zip",
+    ".psd",
+    ".fig"
+  ],
+  "skills": [
+    {
+      "name": "impeccable",
+      "repo": "https://github.com/pbakaus/impeccable",
+      "commit": "46fe6de8d5e75961bf8c950f2b6126ca9044c7a6",
+      "path": "plugin/skills/impeccable",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "hallmark",
+      "repo": "https://github.com/Nutlope/hallmark",
+      "commit": "04977e15f3dfd6ee4b74c887dac3eb52665d6c92",
+      "path": "skills/hallmark",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "keepExtensions": [
+        ".jpg"
+      ]
+    },
+    {
+      "name": "taste-skill",
+      "repo": "https://github.com/Leonxlnx/taste-skill",
+      "commit": "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb",
+      "path": "skills/taste-skill",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "exclude": [
+        "assets/"
+      ],
+      "needsHydrate": true
+    },
+    {
+      "name": "taste-copywriting",
+      "repo": "https://github.com/Leonxlnx/taste-skill",
+      "commit": "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb",
+      "path": "skills/taste-copywriting",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "ui-ux-pro-max",
+      "repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "commit": "0e3b53b6ee21e4c5e7c2b8a0a2daf55238f98eb2",
+      "path": ".claude/skills/ui-ux-pro-max",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "frontend-slides",
+      "repo": "https://github.com/zarazhangrui/frontend-slides",
+      "commit": "9906a34d640d2111f724544cbc50f7f130569ae1",
+      "path": "plugins/frontend-slides/skills/frontend-slides",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "frontend-design",
+      "repo": "https://github.com/anthropics/skills",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "path": "skills/frontend-design",
+      "license": "Apache-2.0",
+      "licenseFile": "skills/frontend-design/LICENSE.txt"
+    },
+    {
+      "name": "better-ui",
+      "repo": "https://github.com/jakubkrehel/skills",
+      "commit": "f8457b0f6c786ae1342d20ecd85ef8e332d652a2",
+      "path": "skills/better-ui",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "interface-review",
+      "repo": "https://github.com/jakubkrehel/skills",
+      "commit": "f8457b0f6c786ae1342d20ecd85ef8e332d652a2",
+      "path": "skills/interface-review",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "improve-animations",
+      "repo": "https://github.com/emilkowalski/skills",
+      "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "path": "skills/improve-animations",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "review-animations",
+      "repo": "https://github.com/emilkowalski/skills",
+      "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "path": "skills/review-animations",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "avoid-ai-design",
+      "repo": "https://github.com/funboy322/avoid-ai-design",
+      "commit": "2cac8120da96b10101b38b4a3941ae3d781e6326",
+      "path": "",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
+    },
+    {
+      "name": "web-design-guidelines",
+      "repo": "https://github.com/vercel-labs/agent-skills",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "path": "skills/web-design-guidelines",
+      "license": "MIT",
+      "licenseFile": null
+    },
+    {
+      "name": "motionmaxxing",
+      "repo": "https://github.com/Tejashmakwana/motionmaxxing",
+      "commit": "8c8ec0f2a6f6c9a0da15cd24f7b1298ab298368c",
+      "path": "",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE",
+      "exclude": [
+        "docs/"
+      ],
+      "needsHydrate": true
+    },
+    {
+      "name": "unslop",
+      "repo": "https://github.com/heydamir/unslop",
+      "commit": "7b01aa91a3f0074dadc00d6d4b3d098ab12dcbfd",
+      "path": "skills/unslop",
+      "license": "CC-BY-4.0",
+      "licenseFile": "LICENSE"
+    }
+  ]
+}

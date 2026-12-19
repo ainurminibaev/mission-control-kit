@@ -36,8 +36,13 @@
 
 ## Инструменты
 
-нет (`.mcp.json` и `.codex/config.toml` в проекте нет; внешние инструменты —
-через каталог инструментов BB, `bb tools sources`)
+- `bb-config/21st` — удалённый MCP 21st.dev (`https://21st.dev/api/mcp`, готовые
+  UI-компоненты, варианты, проверка вёрстки), описан в `.bb/tool-sources.json`.
+  Ключ: заголовок `x-api-key` из `.bb/21st.env` на Tru (gitignored, записан
+  `bb secret request`; выпуск — 21st.dev → Settings → Security). Подробно — раздел
+  «Design Studio» в docs/customizations.md.
+- `.mcp.json` и `.codex/config.toml` в проекте нет; остальные внешние
+  инструменты — через каталог инструментов BB, `bb tools sources`.
 
 ## Память проекта
 

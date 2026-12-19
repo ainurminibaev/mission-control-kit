@@ -1,0 +1,23 @@
+{
+  "name": "bb-plugin-design-studio",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "One design entry point for every BB agent: a router skill plus pinned copies of third-party design skills.",
+  "engines": {
+    "bb": ">=0.49"
+  },
+  "bb": {
+    "name": "Design Studio",
+    "description": "Навык design-studio для всех агентов и машин: сайт, интерфейс, презентация, картинки, моушн. Бриф → база знаний → выбор закреплённых навыков (Impeccable, Hallmark, Taste, UI UX Pro Max, Frontend Slides, unslop, Motionmaxxing и др.) → варианты → самопроверка → сдача.",
+    "branding": {
+      "icon": "Palette"
+    },
+    "skills": [
+      "skills"
+    ],
+    "server": "./server.ts"
+  },
+  "scripts": {
+    "test": "python3 -m unittest discover -s tests -v"
+  }
+}

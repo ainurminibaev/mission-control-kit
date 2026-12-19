@@ -4868,3 +4868,56 @@ python3 scripts/apply_core_queue_collapsed.py --check
 Шаблон задания хранится в `patches/core-queue-collapsed/repair-task.md`.
 Текущий результат можно проверить командой
 `bb plugin rpc call voice-mode-keeper queueStatus --json`.
+
+## Design Studio — общий дизайн-навык для всех агентов (19 декабря 2026)
+
+Плагин `plugins/design-studio` (0.1.0, свой, дом — bb-config) отдаёт всем
+агентам BB (Claude Code, Codex) на всех машинах **один** навык `design-studio`:
+маршрутизатор для сайтов, интерфейсов, презентаций, картинок и моушна. Порядок:
+бриф → база знаний (`kb_search tag:design`) и проект → выбор навыков по
+`references/routes.md` → 2–3 варианта (1440/390) → сборка → самопроверка
+(`references/checks.md`) → сдача и запись стиля в `DESIGN.md` проекта.
+Уроки прошлых работ владельца — `references/lessons.md` (обезличено).
+
+- **Закреплённые копии сторонних навыков** — `skills/design-studio/vendor/<имя>/`,
+  коммиты в `skills/design-studio/vendor.lock.json`, сводка с sha256 —
+  `vendor/MANIFEST.json`: impeccable, hallmark, taste-skill, taste-copywriting,
+  ui-ux-pro-max, frontend-slides, frontend-design, better-ui, interface-review,
+  improve-animations, review-animations, avoid-ai-design, web-design-guidelines,
+  motionmaxxing, unslop (MIT / Apache-2.0 / CC-BY-4.0, лицензии в папках).
+  Копии лежат **внутри** папки навыка: BB копирует на машины только её. Как
+  отдельные навыки не регистрируются (BB регистрирует только `skills/<имя>/SKILL.md`),
+  поэтому не срабатывают наперебой. Тяжёлые медиа (картинки, видео, шрифты, PDF,
+  файлы > 1 МБ) и `taste-skill/assets/` не хранятся (~26 МБ вместо ~400);
+  полная копия того же коммита — `scripts/vendor.py --hydrate <имя>` в
+  `~/.cache/design-studio/`.
+- **Обновление стороннего навыка:** новый коммит в lock → `python3
+  skills/design-studio/scripts/vendor.py --apply` → версия в `package.json` +
+  CHANGELOG → `npm test` (unittest: vendor совпадает с lock, у каждой копии есть
+  SKILL.md и лицензия, зарегистрирован один навык, ссылки маршрутизатора живые).
+  Само ничего не обновляется.
+- **Дубли убраны** (копии — в хранилище треда, где делали): на Tru
+  пользовательский навык BB `ui-ux-pro-max` (и симлинк `~/.claude/skills/ui-ux-pro-max`),
+  `~/.agents/skills/impeccable`. Проектные навыки со своим стилем (например,
+  слайды агентства в проекте Маруси) и копии в проектах не трогаются — навык
+  ставит фирменный стиль проекта выше себя.
+- **База знаний** — каталог всего найденного, набор — проверенная часть.
+  Новые карточки: hallmark-design-skill, impeccable-design-skill,
+  unslop-design-skill, pen-dev-agent-design-canvas, design-studio-bb-skill; тег
+  `design` добавлен дизайн- и моушн-карточкам. Новое — `kb_add` с тегом `design`;
+  в `vendor/` — только решением владельца и новой версией плагина.
+- **21st.dev MCP** — источник каталога `bb-config/21st` в `.bb/tool-sources.json`:
+  `https://21st.dev/api/mcp`, заголовок `x-api-key: ${API_KEY_21ST}` из
+  `.bb/21st.env` (gitignored, записан `bb secret request`; ключ — 21st.dev →
+  Settings → Security → Your API key). Инструменты: find, show, check (чтение),
+  create, more (запись). Общим для всех проектов делает только
+  проект-администратор каталога: `bb tools share bb-config/21st` и
+  `bb tools grant bb-config/21st --project '*' --all`. Проверка: `bb tools call
+  bb-config/21st.find --args '{"query":"saas pricing section","type":"component"}'`
+  (19 декабря — 8 результатов). Старый MCP `magic` в `~/.claude.json` на Mac
+  (ключи Magic сброшены 21st.dev) больше не нужен.
+- **Установка:** `bb plugin install --yes path:plugins/design-studio` (у автора —
+  из checkout на Tru); после публикации — из Git-тега `design-studio/vX.Y.Z`.
+  Проверка: `bb skill list` показывает `design-studio` (plugin) и не показывает
+  `impeccable`/`hallmark`/`ui-ux-pro-max` отдельно; `vendor.py --check` — ok.
+  Откат: `bb plugin remove design-studio`.

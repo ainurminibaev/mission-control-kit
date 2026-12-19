@@ -15,3 +15,6 @@ auth.json
 /.local
 secrets/
 /.bb-cascade-sync.md
+
+# Secrets of tool-catalog sources (bb secret request)
+/.bb/*.env

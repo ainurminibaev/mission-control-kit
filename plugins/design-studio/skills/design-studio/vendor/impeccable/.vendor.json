@@ -1,0 +1,9 @@
+{
+  "repo": "https://github.com/pbakaus/impeccable",
+  "commit": "46fe6de8d5e75961bf8c950f2b6126ca9044c7a6",
+  "path": "plugin/skills/impeccable",
+  "license": "Apache-2.0",
+  "sha256": "6732432ff3eb186fab6f94691126b033eb7df630d0b20dfa7c99ae8193e948d8",
+  "files": 62,
+  "omittedFiles": 1
+}
