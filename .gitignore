@@ -16,3 +16,6 @@ auth.json
 secrets/
 /.bb-cascade-sync.md
 /.cascade-smoke/
+
+# Secrets of tool-catalog sources (bb secret request)
+/.bb/*.env

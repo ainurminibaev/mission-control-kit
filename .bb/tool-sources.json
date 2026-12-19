@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "21st": {
+      "type": "http",
+      "description": "21st.dev MCP: поиск и установка 12 000+ React/Tailwind-компонентов, генерация вариантов UI (21st AI), проверка вёрстки. Используется навыком design-studio для готовых блоков. Ключ — API_KEY_21ST в .bb/21st.env на Tru (bb secret request).",
+      "url": "https://21st.dev/api/mcp",
+      "headers": {
+        "x-api-key": "${API_KEY_21ST}"
+      },
+      "envFile": ".bb/21st.env",
+      "policy": {
+        "shareable": true,
+        "strict": false
+      }
+    }
+  }
+}

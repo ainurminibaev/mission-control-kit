@@ -1,0 +1,139 @@
+{
+  "skills": {
+    "impeccable": {
+      "repo": "https://github.com/pbakaus/impeccable",
+      "commit": "46fe6de8d5e75961bf8c950f2b6126ca9044c7a6",
+      "path": "plugin/skills/impeccable",
+      "license": "Apache-2.0",
+      "sha256": "6732432ff3eb186fab6f94691126b033eb7df630d0b20dfa7c99ae8193e948d8",
+      "files": 62,
+      "omittedFiles": 1
+    },
+    "hallmark": {
+      "repo": "https://github.com/Nutlope/hallmark",
+      "commit": "04977e15f3dfd6ee4b74c887dac3eb52665d6c92",
+      "path": "skills/hallmark",
+      "license": "MIT",
+      "sha256": "a4322f4a45935db0ccf74ead52abc01ce1e86e890504f1d326b5a2ac74bb4059",
+      "files": 187,
+      "omittedFiles": 0
+    },
+    "taste-skill": {
+      "repo": "https://github.com/Leonxlnx/taste-skill",
+      "commit": "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb",
+      "path": "skills/taste-skill",
+      "license": "MIT",
+      "sha256": "85a36736c3c7abb2f5f06507c165d1e33c07f032d13bf43649208f9f09a0ace4",
+      "files": 357,
+      "omittedFiles": 3175
+    },
+    "taste-copywriting": {
+      "repo": "https://github.com/Leonxlnx/taste-skill",
+      "commit": "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb",
+      "path": "skills/taste-copywriting",
+      "license": "MIT",
+      "sha256": "b8bfc5b30c1adbb1483db76989bc8a18d89b0aae2e5710ed4807261ba60af22d",
+      "files": 2,
+      "omittedFiles": 0
+    },
+    "ui-ux-pro-max": {
+      "repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "commit": "0e3b53b6ee21e4c5e7c2b8a0a2daf55238f98eb2",
+      "path": ".claude/skills/ui-ux-pro-max",
+      "license": "MIT",
+      "sha256": "99d7e84d32ed2e2f9f1961abded9c275a38ad6836db276a6bb39c4778fb9b40c",
+      "files": 91,
+      "omittedFiles": 0
+    },
+    "frontend-slides": {
+      "repo": "https://github.com/zarazhangrui/frontend-slides",
+      "commit": "9906a34d640d2111f724544cbc50f7f130569ae1",
+      "path": "plugins/frontend-slides/skills/frontend-slides",
+      "license": "MIT",
+      "sha256": "d15bb976ac8346affc657a9e66d38f2706503947e77f02b4ec9c053ce522dbd8",
+      "files": 80,
+      "omittedFiles": 0
+    },
+    "frontend-design": {
+      "repo": "https://github.com/anthropics/skills",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "path": "skills/frontend-design",
+      "license": "Apache-2.0",
+      "sha256": "64cebb2cd03e6ee34d9215c5afdc0a699a4e88e1dc4330f1de23482543916ba7",
+      "files": 2,
+      "omittedFiles": 0
+    },
+    "better-ui": {
+      "repo": "https://github.com/jakubkrehel/skills",
+      "commit": "f8457b0f6c786ae1342d20ecd85ef8e332d652a2",
+      "path": "skills/better-ui",
+      "license": "MIT",
+      "sha256": "f74919acb1e60740dcab96d4bb91fa2f4cbf6629b9ec5f2f9ce86f1aac5e6967",
+      "files": 6,
+      "omittedFiles": 0
+    },
+    "interface-review": {
+      "repo": "https://github.com/jakubkrehel/skills",
+      "commit": "f8457b0f6c786ae1342d20ecd85ef8e332d652a2",
+      "path": "skills/interface-review",
+      "license": "MIT",
+      "sha256": "c5662727a4ddd314ffe7fef5ad0b22b54c8ed5d0b3d2f046c747d24eed0552aa",
+      "files": 5,
+      "omittedFiles": 0
+    },
+    "improve-animations": {
+      "repo": "https://github.com/emilkowalski/skills",
+      "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "path": "skills/improve-animations",
+      "license": "MIT",
+      "sha256": "21d867360b4c36334a047572f21f209f3e7a8693ee4280dfbefa4dc365b84bed",
+      "files": 4,
+      "omittedFiles": 0
+    },
+    "review-animations": {
+      "repo": "https://github.com/emilkowalski/skills",
+      "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "path": "skills/review-animations",
+      "license": "MIT",
+      "sha256": "0c3683d39d1b7b305d95441e6f2384d00b99eb53563d14928ead0706a77e6bb9",
+      "files": 3,
+      "omittedFiles": 0
+    },
+    "avoid-ai-design": {
+      "repo": "https://github.com/funboy322/avoid-ai-design",
+      "commit": "2cac8120da96b10101b38b4a3941ae3d781e6326",
+      "path": "",
+      "license": "MIT",
+      "sha256": "fb04fcf951eb019776f6c252355bc420997beb0e32ca87452150e292b58e267f",
+      "files": 29,
+      "omittedFiles": 74
+    },
+    "web-design-guidelines": {
+      "repo": "https://github.com/vercel-labs/agent-skills",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "path": "skills/web-design-guidelines",
+      "license": "MIT",
+      "sha256": "38c4cb63645cb455246a4079ecae12dacfef30a05893563b8194a62f1a2e5791",
+      "files": 2,
+      "omittedFiles": 0
+    },
+    "motionmaxxing": {
+      "repo": "https://github.com/Tejashmakwana/motionmaxxing",
+      "commit": "8c8ec0f2a6f6c9a0da15cd24f7b1298ab298368c",
+      "path": "",
+      "license": "Apache-2.0",
+      "sha256": "b2153fbfe8f026659a641c563d2bae1993952f84ce75d6dd198c94f413cb4576",
+      "files": 81,
+      "omittedFiles": 49
+    },
+    "unslop": {
+      "repo": "https://github.com/heydamir/unslop",
+      "commit": "7b01aa91a3f0074dadc00d6d4b3d098ab12dcbfd",
+      "path": "skills/unslop",
+      "license": "CC-BY-4.0",
+      "sha256": "fea131aa6a4a8813e401c112a10371737c3de8674cc5c00a731159f5e5ade90e",
+      "files": 13,
+      "omittedFiles": 5
+    }
+  }
+}

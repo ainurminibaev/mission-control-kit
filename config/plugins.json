@@ -602,5 +602,12 @@
     "enabled": false,
     "name": "Каскад подписок [Experimental]",
     "source": "path:plugins/agentcli-subscriptions-cascade"
+  },
+  {
+    "id": "design-studio",
+    "version": "0.1.0",
+    "enabled": true,
+    "name": "Design Studio",
+    "source": "path:plugins/design-studio"
   }
 ]

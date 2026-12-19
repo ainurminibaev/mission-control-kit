@@ -1,0 +1,9 @@
+{
+  "repo": "https://github.com/anthropics/skills",
+  "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+  "path": "skills/frontend-design",
+  "license": "Apache-2.0",
+  "sha256": "64cebb2cd03e6ee34d9215c5afdc0a699a4e88e1dc4330f1de23482543916ba7",
+  "files": 2,
+  "omittedFiles": 0
+}
