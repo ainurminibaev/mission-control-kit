@@ -413,6 +413,12 @@
      "text": "На каждой машине-ступени нужен свой вход Claude Code или Codex; токены между машинами не переносятся."
     }
    ]
+  },
+  {
+   "id": "design-studio",
+   "kind": "local",
+   "name": "Design Studio",
+   "description": "Один дизайн-навык для всех агентов: сайт, интерфейс, презентация, картинки, моушн; закреплённые копии Impeccable, Hallmark, Taste, UI UX Pro Max, Frontend Slides и др."
   }
  ],
  "repository": "https://github.com/ainurminibaev/mission-control-kit"
