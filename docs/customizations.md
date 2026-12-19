@@ -5466,8 +5466,15 @@ Telegram» (проект bb-config, `17 10 */3 * *` Europe/Moscow — раз в 
   bb-config/21st.find --args '{"query":"saas pricing section","type":"component"}'`
   (19 декабря — 8 результатов). Старый MCP `magic` в `~/.claude.json` на Mac
   (ключи Magic сброшены 21st.dev) больше не нужен.
-- **Установка:** `bb plugin install --yes path:plugins/design-studio` (у автора —
-  из checkout на Tru); после публикации — из Git-тега `design-studio/vX.Y.Z`.
+- **Установка:** из Git-тега, как плагины из списка «Обновления плагинов штатно
+  через BB»: `bb plugin install 'git:https://github.com/ainurminibaev/mission-control-kit.git@^0.1.0'
+  --subdirectory plugins/design-studio --tag-prefix design-studio/ --yes` (у автора с
+  19.12.2026; первый тег `design-studio/v0.1.0` = коммит выпуска v1.69.0). Новая
+  версия — тег `design-studio/vX.Y.Z` на коммите main с той же версией в
+  `package.json` (проверка `updates.py plugin-check design-studio`); BB сам
+  предлагает `bb plugin update design-studio`. В наборе (`config/bundle.json`)
+  компонент `local`: чужая установка без Git-источника получает его из папки выпуска.
+  Платформа Vallis ставит его своим компонентом (закреплён на 1.69.0).
   Проверка: `bb skill list` показывает `design-studio` (plugin) и не показывает
   `impeccable`/`hallmark`/`ui-ux-pro-max` отдельно; `vendor.py --check` — ok.
   Откат: `bb plugin remove design-studio`.
