@@ -55,10 +55,25 @@ export function parseKeyOutput(output: string): KeyInfo | null {
   return pub && fp ? { publicKey: pub, fingerprint: fp } : null;
 }
 
-/** Добавить ключ в authorized_keys пользователя опоры — без дублей (по телу ключа). */
-export function authorizeCommand(key: KeyInfo, hostId: string): string {
+function keyBody(key: KeyInfo): string {
   const body = key.publicKey.split(' ').slice(0, 2).join(' ');
   if (!/^ssh-ed25519 [A-Za-z0-9+/=]+$/u.test(body)) throw new Error('неожиданная форма ключа');
+  return body;
+}
+
+/** 0.6.25: только чтение — стоит ли ключ уже в authorized_keys опоры (печатает key-present / key-absent). */
+export function keyPresentCommand(key: KeyInfo): string {
+  return `f="$HOME/.ssh/authorized_keys"; if [ -f "$f" ] && grep -qF ${shQuote(keyBody(key))} "$f"; then echo key-present; else echo key-absent; fi`;
+}
+
+/** 0.6.25: вывод ssh, по которому видно, что не установилось само соединение (а не отказ во входе). */
+export const SSH_UNREACHABLE_OUTPUT = /timed out|Connection refused|No route to host|Network is unreachable|Could not resolve hostname|Connection closed by|Connection reset|banner exchange|kex_exchange_identification/iu;
+/** 0.6.25: метка сообщения мастера «ключ на месте, соединения нет» — ход считает это «нет связи». */
+export const SSH_NO_LINK = 'нет связи по SSH';
+
+/** Добавить ключ в authorized_keys пользователя опоры — без дублей (по телу ключа). */
+export function authorizeCommand(key: KeyInfo, hostId: string): string {
+  const body = keyBody(key);
   const line = `${body} ${keyComment(hostId)}`;
   return [
     'set -e', 'umask 077', 'mkdir -p "$HOME/.ssh"', 'touch "$HOME/.ssh/authorized_keys"',

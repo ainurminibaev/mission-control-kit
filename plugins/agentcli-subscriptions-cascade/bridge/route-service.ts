@@ -270,7 +270,7 @@ export interface RouteDeps {
    */
   /** Пометить ячейку модели × машина недоступной (видно в таблице моделей). */
   blockModel?(hostId: string, modelId: string, reason: string, kind?: 'plan' | 'quota'): Promise<void>;
-  ensureMachine?(hostId: string): Promise<{ ok: boolean; message: string; consent: string | null }>;
+  ensureMachine?(hostId: string): Promise<{ ok: boolean; message: string; consent: string | null; /** 0.6.25: ключ на опоре есть, соединения нет */ unreachable?: boolean }>;
   /** Постоянные правила «навсегда» проекта (карточка подтверждения). Нет порта — правил нет. */
   projectConsents?(projectId: string): Promise<Consent[]>;
   saveProjectConsents?(projectId: string, consents: Consent[]): Promise<void>;
@@ -1664,6 +1664,7 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
           return { action: 'refuse', retryable: false, message, notes: [...notes, { kind: 'problem', message: message.slice(0, 300), stage: to, stepId: decision.stepId, note: REFUSAL_ACTIONS }] };
         }
         let consentNeeded: { machine: string; hostId: string; text: string } | null = null;
+        let sshUnreachable: string | null = null;
         // Строка подготовки в ленте: запускатель опрашивает turnProgress, пока ждёт решения.
         // Та же ступень, что в прошлом ходе (подъём CLI после простоя), — строка
         // обычного хода «Ход на Mac · …», а не перехода «Сбой на Mac → Mac» (S9, 0.2.13).
@@ -1728,11 +1729,15 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         // Машина не настроена (нет SSH, Mutagen, папки) — недостающие шаги мастера сейчас, затем ещё раз.
         if (!outcome.ok && (outcome.reason === 'not-configured' || outcome.reason === 'error') && !isConnectivityFailure(outcome) && deps.ensureMachine) {
           prep.attempt(input.threadId, `настройка ${to.machine}: мастер`);
-          const ensured = await deps.ensureMachine(decision.hostId).catch((error: unknown) => ({ ok: false, message: String(error), consent: null as string | null }));
+          const ensured = await deps.ensureMachine(decision.hostId).catch((error: unknown) => ({ ok: false, message: String(error), consent: null as string | null, unreachable: false }));
           if (ensured.ok) outcome = await prepare();
           else if (ensured.consent) {
             outcome = { ok: false, reason: 'not-configured', message: `Нужно разрешение: ${ensured.consent}`, conflicts: [], timings: [], notices: [] };
             consentNeeded = { machine: to.machine, hostId: decision.hostId, text: ensured.consent };
+          } else if (ensured.unreachable) {
+            // 0.6.25: машина на связи с BB, но до опоры по SSH не достучаться (ключ стоит) — как «нет связи».
+            sshUnreachable = `${to.machine}: ${ensured.message.replace(/^ssh: /u, '')}`.slice(0, 600);
+            outcome = { ...outcome, reason: 'error', message: sshUnreachable };
           } else outcome = { ...outcome, message: `${outcome.message} · мастер: ${ensured.message}`.slice(0, 600) };
         }
         // Папку пишет другой живой тред: ждём его конца с таймаутом, а не роняем ход.
@@ -1764,18 +1769,24 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
           const message = refusalText(`синхронизация ${to.machine}`, `${outcome.message}; на опоре ступеней нет`);
           return { action: 'refuse', retryable: false, message, notes: [...notes, line, { kind: 'problem', message: message.slice(0, 300), stage: to, stepId: decision.stepId, note: REFUSAL_ACTIONS }] };
         }
-        if (isConnectivityFailure(outcome) && skipped.length < config.steps.length) {
+        if ((isConnectivityFailure(outcome) || sshUnreachable) && skipped.length < config.steps.length) {
           // 0.4.14: машина не вернулась за повторы — её ступени вне выбора UNREACHABLE_HOLD_MS
           // (для всех тредов), ход идёт заново по обычным правилам: run, карточка или ожидание.
           const at = deps.now();
           unreachable.set(decision.hostId, { until: at + UNREACHABLE_HOLD_MS, since: at - lostMs, waitedMs: lostMs });
           persistUnreachable();
-          const why = `${to.machine}: нет связи с машиной — ждал ${waitedText(lostMs)} (${lostTries} повт.); ступени ${to.machine} пропускаю ${Math.round(UNREACHABLE_HOLD_MS / 60_000)} мин`;
+          const hold = `ступени ${to.machine} пропускаю ${Math.round(UNREACHABLE_HOLD_MS / 60_000)} мин`;
+          const why = sshUnreachable
+            ? `${sshUnreachable.slice(0, 200)}; ${hold}`
+            : `${to.machine}: нет связи с машиной — ждал ${waitedText(lostMs)} (${lostTries} повт.); ${hold}`;
           const line: RouteNote = { kind: 'problem', message: why.slice(0, 300), stage: to, stepId: decision.stepId };
           prep.attempt(input.threadId, `${to.machine} без связи → следующая ступень`);
           const next = await routeOnce(input, [...skipped, decision.stepId]);
           if (next.action !== 'refuse') return { ...next, notes: [...notes, line, ...next.notes] };
-          const message = refusalText(`связь с ${to.machine}`, `нет связи с машиной (ждал ${waitedText(lostMs)}); другие ступени: ${next.message.replace(/^Ход не запущен: Каскад подписок → /u, '')}`);
+          const others = next.message.replace(/^Ход не запущен: Каскад подписок → /u, '');
+          const message = sshUnreachable
+            ? refusalText(`связь с ${to.machine}`, `${sshUnreachable.replace(`${to.machine}: `, '').slice(0, 240)}; другие ступени: ${others}`)
+            : refusalText(`связь с ${to.machine}`, `нет связи с машиной (ждал ${waitedText(lostMs)}); другие ступени: ${others}`);
           return { ...next, message, notes: [...notes, line, ...next.notes] };
         }
         if (!outcome.ok) {

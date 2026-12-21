@@ -14,6 +14,7 @@ import { formatThreadTestQuota, parseTestQuotaSpec, withThreadTestQuota } from '
 import type { CascadeConfig, DiscoveredAccount, Step, TestQuotaEntry, WizardMachineState } from '../contract.ts';
 import type { HealthLookup } from '../engine.ts';
 import { catalogMissing } from '../discovery.ts';
+import { SSH_NO_LINK } from '../sync/ssh-setup.ts';
 import { formatAdopt, parseAdoptArgs, runAdopt, type AdoptPorts, type AdoptThread } from './adopt.ts';
 import { formatResolve, lastReasoningLevel, parentSpawn, resolveRequest } from '../resolve.ts';
 import { profileName } from '../pins.ts';
@@ -416,7 +417,9 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
       if (!state) return { ok: false, message: 'машина выключена в каскаде', consent: null };
       if (state.pendingConsent) return { ok: false, message: 'нужно разрешение', consent: state.pendingConsent.text };
       const bad = Object.entries(state.steps).find(([, st]) => st.status !== 'done' && st.status !== 'skipped');
-      return bad ? { ok: false, message: `${bad[0]}: ${bad[1].message ?? bad[1].status}`, consent: null } : { ok: true, message: '', consent: null };
+      // 0.6.25: ключ на опоре стоит, а соединения нет — «нет связи», не разрешение и не поломка настройки.
+      const unreachable = bad?.[0] === 'ssh' && (bad[1].message ?? '').startsWith(SSH_NO_LINK);
+      return bad ? { ok: false, message: `${bad[0]}: ${bad[1].message ?? bad[1].status}`, consent: null, ...(unreachable ? { unreachable: true } : {}) } : { ok: true, message: '', consent: null };
     } : undefined,
     now: Date.now,
     // 0.4.14: проверка связи перед повтором подготовки — свежий список машин BB.

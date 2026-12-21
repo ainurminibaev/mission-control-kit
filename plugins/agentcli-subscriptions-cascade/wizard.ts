@@ -4,7 +4,8 @@
 import type { Machine, Platform, WizardMachineState, WizardPlanStep, WizardStepId } from './contract.ts';
 import { setupPlan } from './sync/setup.ts';
 import {
-  anchorAlias, authorizeCommand, consentText, ensureKeyCommand, isSafeSshHost, parseKeyOutput, removeLocalCommand, revokeCommand, sshCheckCommand, writeConfigCommand,
+  anchorAlias, authorizeCommand, consentText, ensureKeyCommand, isSafeSshHost, keyPresentCommand, parseKeyOutput, removeLocalCommand, revokeCommand,
+  SSH_NO_LINK, SSH_UNREACHABLE_OUTPUT, sshCheckCommand, writeConfigCommand,
 } from './sync/ssh-setup.ts';
 
 /** Закреплённая версия Mutagen для Linux; на macOS — Homebrew-тап проекта. */
@@ -181,8 +182,10 @@ async function runSshStep(machine: Machine, probe: ProbeResult, state: WizardMac
   const alias = anchorAlias(anchor.label);
   const exec = (m: Machine, command: string, ms = 60_000) => deps.exec(m, m === machine ? probe.platform : anchor.platform, command, ms).catch(error => ({ exitCode: null, output: message(error) }));
   // 1. Уже работает (свой алиас владельца или алиас каскада)?
+  const failedChecks: ExecResult[] = [];
   for (const target of [machine.anchorSsh, alias].filter((t, i, a): t is string => !!t && a.indexOf(t) === i)) {
     const checked = await exec(machine, sshCheckCommand(target), 30_000);
+    failedChecks.push(checked);
     if (checked.exitCode === 0 && /ssh-ok/u.test(checked.output)) {
       state.pendingConsent = null;
       if (machine.anchorSsh !== target) await deps.setAnchorSsh?.(machine.hostId, target);
@@ -197,6 +200,18 @@ async function runSshStep(machine: Machine, probe: ProbeResult, state: WizardMac
   const keyOut = await exec(machine, ensureKeyCommand(machine.hostId));
   const key = keyOut.exitCode === 0 ? parseKeyOutput(keyOut.output) : null;
   if (!key) return { status: 'failed', message: `Ключ на ${machine.label} не создан: ${tail(keyOut.output)}` };
+  // 2а (0.6.25). Ключ уже стоит на опоре, а вход не прошёл — разрешение тут не поможет:
+  // не просим его повторно. Соединение не устанавливается — «нет связи» (ход пропускает
+  // ступень и повторяет позже); иначе — понятная ошибка входа. Проверка на опоре только читает.
+  const present = await exec(anchor, keyPresentCommand(key), 30_000);
+  if (present.exitCode === 0 && /key-present/u.test(present.output)) {
+    state.pendingConsent = null;
+    const last = failedChecks[failedChecks.length - 1] ?? { exitCode: null, output: '' };
+    const noLink = failedChecks.length > 0 && failedChecks.every(c => c.exitCode === null || SSH_UNREACHABLE_OUTPUT.test(c.output));
+    return noLink
+      ? { status: 'failed', message: `${SSH_NO_LINK}: ${machine.label} → ${anchor.label} — ключ каскада уже стоит на ${anchor.label}, но соединение не устанавливается (${tail(last.output)})` }
+      : { status: 'failed', message: `Вход ${machine.label} → ${anchor.label} не прошёл, хотя ключ каскада уже стоит на ${anchor.label}: ${tail(last.output)}` };
+  }
   // 3. Согласие владельца на вход по ключу.
   const anchorUser = (await deps.probe(anchor).catch(() => null))?.user ?? null;
   if (!options.allowSsh?.has(machine.hostId)) {

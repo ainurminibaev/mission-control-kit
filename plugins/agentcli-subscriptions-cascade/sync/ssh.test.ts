@@ -18,14 +18,18 @@ const PUB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOk0bbcascadetestkey00000000000
 /** Фейковые машины: UA (исполнитель) и Tru (опора); ssh проходит, когда ключ и алиас на месте. */
 function world() {
   const ran: { host: string; command: string }[] = [];
-  const state = { key: false, authorized: false, alias: false };
+  const state: { key: boolean; authorized: boolean; alias: boolean; network: 'up' | 'down' } = { key: false, authorized: false, alias: false, network: 'up' };
   const deps: WizardDeps & { anchorSshSet: string[] } = {
     anchorSshSet: [],
     anchor: TRU,
     probe: async m => ({ platform: 'linux', isRoot: true, user: m.hostId === TRU.hostId ? 'root' : 'root', sharedPathExists: true, sharedPathWritable: true, mutagenVersion: '0.18.1' }),
     exec: async (m, _p, command) => {
       ran.push({ host: m.hostId, command });
-      if (command.startsWith('ssh -o BatchMode=yes')) return state.authorized && state.alias && command.includes("'bb-tru'") ? { exitCode: 0, output: 'ssh-ok' } : { exitCode: 255, output: 'Permission denied (publickey)' };
+      if (command.startsWith('ssh -o BatchMode=yes')) {
+        if (state.network === 'down') return { exitCode: 255, output: 'ssh: connect to host 203.0.113.7 port 22: Connection timed out' };
+        return state.authorized && state.alias && command.includes("'bb-tru'") ? { exitCode: 0, output: 'ssh-ok' } : { exitCode: 255, output: 'Permission denied (publickey)' };
+      }
+      if (command.includes('key-present')) return { exitCode: 0, output: state.authorized ? 'key-present' : 'key-absent' };
       if (command.includes('ssh-keygen')) { state.key = true; return { exitCode: 0, output: `pub: ${PUB}\nfp: SHA256:abcDEF123` }; }
       if (command.includes('authorized_keys') && command.includes('echo authorized')) { state.authorized = true; return { exitCode: 0, output: 'authorized' }; }
       if (command.includes('echo configured')) { state.alias = true; return { exitCode: 0, output: 'configured' }; }
@@ -48,7 +52,9 @@ test('SSH одной кнопкой: без разрешения — ключ с
   assert.equal(ssh(first!).status, 'manual');
   assert.match(first!.pendingConsent!.text, /Разрешить машине UA входить на Tru по ключу SHA256:abcDEF123 .*authorized_keys пользователя root на Tru/u);
   assert.equal(w.state.key, true, 'ключ на исполнителе создан');
-  assert.equal(w.ran.some(r => r.host === TRU.hostId), false, 'на опору без согласия ничего не выполнялось');
+  const onAnchor = w.ran.filter(r => r.host === TRU.hostId);
+  assert.ok(onAnchor.every(r => r.command.includes('key-present') && !r.command.includes('>>')), 'на опоре без согласия — только чтение (стоит ли ключ)');
+  assert.equal(w.state.authorized, false, 'на опору без согласия ключ не добавлен');
   assert.equal(first!.steps.verify!.status, 'pending', 'дальше не идём');
 
   const [second] = await runWizard([UA], new Map([[UA.hostId, first!]]), w.deps, { dryRun: false, allowSsh: new Set([UA.hostId]) });
@@ -69,6 +75,32 @@ test('SSH одной кнопкой: без разрешения — ключ с
   assert.equal(w.state.authorized, false);
   assert.equal(w.state.alias, false);
   assert.match(notes.join(' '), /ключ UA снят с Tru/u);
+});
+
+test('0.6.25: ключ уже стоит на опоре, а соединение не устанавливается — «нет связи по SSH», разрешение не просится', async () => {
+  const w = world();
+  const [ok] = await runWizard([UA], new Map(), w.deps, { dryRun: false, allowSsh: new Set([UA.hostId]) });
+  assert.equal(ssh(ok!).status, 'done');
+  w.state.network = 'down';
+  const [down] = await runWizard([{ ...UA, anchorSsh: 'bb-tru' }], new Map([[UA.hostId, ok!]]), w.deps, { dryRun: false, recheck: true });
+  assert.equal(ssh(down!).status, 'failed');
+  assert.equal(down!.pendingConsent, null, 'разрешение не просится');
+  assert.match(ssh(down!).message!, /^нет связи по SSH: UA → Tru — ключ каскада уже стоит на Tru.*Connection timed out/u);
+
+  // Ключ стоит, сеть есть, но вход отклонён (например, ключ на исполнителе подменили) — ошибка входа, не «нет связи».
+  w.state.network = 'up';
+  w.state.alias = false;
+  const [denied] = await runWizard([UA], new Map([[UA.hostId, ok!]]), w.deps, { dryRun: false, recheck: true });
+  assert.equal(ssh(denied!).status, 'failed');
+  assert.equal(denied!.pendingConsent, null);
+  assert.match(ssh(denied!).message!, /^Вход UA → Tru не прошёл, хотя ключ каскада уже стоит на Tru: Permission denied/u);
+
+  // Ключа на опоре нет и соединения нет — прежнее поведение: просим разрешение.
+  const fresh = world();
+  fresh.state.network = 'down';
+  const [ask] = await runWizard([UA], new Map(), fresh.deps, { dryRun: false });
+  assert.equal(ssh(ask!).status, 'manual');
+  assert.ok(ask!.pendingConsent);
 });
 
 test('SSH: без адреса опоры — понятный ручной шаг', async () => {

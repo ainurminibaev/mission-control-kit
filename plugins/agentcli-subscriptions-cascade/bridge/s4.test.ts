@@ -115,7 +115,7 @@ test('S11: подтред с профилем «Opus → Авто» — толь
 
 test('ленивая настройка: машина не настроена — мастер при ходе, затем ход; нужно разрешение — ступень пропущена со строкой «Нужно разрешение»', async () => {
   const cfg: CascadeConfig = { ...baseConfig(), policies: { ...baseConfig().policies, executionMode: 'provider' } };
-  const make = (ensure: { ok: boolean; message: string; consent: string | null }) => {
+  const make = (ensure: { ok: boolean; message: string; consent: string | null; unreachable?: boolean }) => {
     const calls: string[] = [];
     let configured = false;
     const routes = createRouteService({
@@ -139,6 +139,32 @@ test('ленивая настройка: машина не настроена �
   const next = await consent.routes.routeTurn(turn);
   assert.equal(stepOf(next), 'host_ua:claude-code:*', 'следующая ступень');
   assert.ok(next.action === 'run' && next.notes.some(n => n.kind === 'problem' && /Нужно разрешение для Mac/u.test(n.message) && /--allow-ssh/u.test(n.note ?? '')));
+});
+
+test('0.6.25: ключ на опоре стоит, а SSH до неё не проходит — ступень пропускается как «нет связи», без «Нужно разрешение»', async () => {
+  const cfg: CascadeConfig = { ...baseConfig(), policies: { ...baseConfig().policies, executionMode: 'provider' } };
+  const calls: string[] = [];
+  let saved: unknown = null;
+  const deps = {
+    loadConfig: async () => cfg, accounts: () => ACCOUNTS, health: () => (id: string) => (id === TRU_MAX ? exhausted(T0 + 3_600_000) : ok),
+    refreshLimits: async () => {}, observeLimit: () => {},
+    threadInfo: async () => ({ projectId: 'p', hostId: TRU, parentThreadId: null, providerId: 'subscriptions-cascade', isolatedWorkspace: true }),
+    load: async () => undefined, save: async () => {}, now: () => T0, sleep: async () => {},
+    sync: {
+      prepareTurn: async (_t: unknown, step: { hostId: string }) => { calls.push(`prepare:${step.hostId}`); return step.hostId !== 'host_mac' ? sync.prepareTurn() : { ok: false as const, reason: 'error' as const, message: 'mutagen: ssh: connect to host port 22: Connection timed out', conflicts: [], timings: [], notices: [] }; },
+      finishTurn: sync.finishTurn,
+    },
+    ensureMachine: async (hostId: string) => { calls.push(`ensure:${hostId}`); return { ok: false, message: 'ssh: нет связи по SSH: Mac → Tru — ключ каскада уже стоит на Tru, но соединение не устанавливается (Connection timed out)', consent: null, unreachable: true }; },
+    saveUnreachable: async (v: unknown) => { saved = v; },
+  };
+  const routes = createRouteService(deps as Parameters<typeof createRouteService>[0]);
+  const next = await routes.routeTurn(turn);
+  assert.equal(stepOf(next), 'host_ua:claude-code:*', 'следующая ступень');
+  assert.ok(next.action === 'run');
+  const problems = next.action === 'run' ? next.notes.filter(n => n.kind === 'problem') : [];
+  assert.ok(problems.some(n => /^Mac: нет связи по SSH: Mac → Tru.*пропускаю \d+ мин/u.test(n.message)), JSON.stringify(problems));
+  assert.ok(!problems.some(n => /Нужно разрешение/u.test(n.message)), 'не «Нужно разрешение»');
+  assert.ok(saved && typeof saved === 'object' && 'host_mac' in (saved as object), 'Mac временно вне выбора для всех тредов');
 });
 
 test('S3: согласие «на этот ход» переживает автоповтор (новый turnKey) — повтор на Codex без второй карточки', async () => {
