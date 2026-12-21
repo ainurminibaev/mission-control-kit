@@ -340,3 +340,21 @@ test('0.4.24: поздняя ошибка раннего (зависшего) з
   assert.equal(monitor.current(stage)?.kind, 'sample', 'свежее показание осталось');
   assert.equal(n, 2);
 });
+
+test('0.6.25: свежее прямое чтение BB снимает исчерпание Codex из старого события хода', () => {
+  const codex: Stage = { ...stage, provider: 'codex' };
+  const event = codexEventReading(codex, { method: 'account/rateLimits/updated', params: { rateLimits: {
+    primary: { usedPercent: 99, windowDurationMins: 300, resetsAt: Math.floor((NOW + 5 * 3_600_000) / 1000) } } } }, NOW)!;
+  const weekly = [{ kind: 'weekly', label: 'Weekly limit', usedPercent: 26, resetsAt: iso(NOW + 5 * 86_400_000) }];
+  // Снимок из кэша BB (не прямое чтение) событие не снимает — исчерпание держится.
+  const cached = mergeReading(event, readingFromUsageLimits(usage(weekly), codex, NOW + 60_000, false), NOW + 60_000);
+  assert.equal(healthFromReading(cached, null, { connected: true, now: NOW + 60_000, policies }).exhausted, true);
+  // Прямое чтение новее события — ступень снова доступна.
+  const direct = mergeReading(event, readingFromUsageLimits(usage(weekly), codex, NOW + 60_000, true), NOW + 60_000);
+  assert.equal(healthFromReading(direct, null, { connected: true, now: NOW + 60_000, policies }).exhausted, false);
+  // Событие новее прямого чтения остаётся.
+  const later = codexEventReading(codex, { method: 'account/rateLimits/updated', params: { rateLimits: {
+    primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Math.floor((NOW + 5 * 3_600_000) / 1000) } } } }, NOW + 120_000)!;
+  const both = mergeReading(direct, later, NOW + 120_000);
+  assert.equal(healthFromReading(both, null, { connected: true, now: NOW + 120_000, policies }).exhausted, true);
+});

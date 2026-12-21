@@ -130,6 +130,21 @@ function exhaustedAt(w: WindowSample, threshold: number, now?: Instant): boolean
 }
 
 /**
+ * 0.6.25: окна из событий хода Codex (`rpc:primary`/`rpc:secondary`) описывают те же лимиты, что и
+ * прямое чтение BB (`usageLimits` с refresh), но под другими ключами. Исчерпание из события держалось
+ * «до сброса», даже когда свежее прямое чтение показывало запас: живой случай 21.12.2026 — после
+ * переавторизации Tru «primary 99%» старого окна блокировало Codex до 23:01 при реальных 26% в неделю,
+ * а новых ходов, которые бы его заменили, не было. Прямой снимок BB новее события — событие снимается.
+ */
+function staleCodexEventsDropped(prev: Extract<Reading, { kind: 'sample' }>, next: Reading): Extract<Reading, { kind: 'sample' }> {
+  if (next.kind !== 'sample' || next.coverage !== 'snapshot' || next.windows.length === 0) return prev;
+  if (!next.windows.every(w => w.origin === 'bb' && w.timeBasis === 'direct-read')) return prev;
+  const fresh = Math.min(...next.windows.map(w => w.observedAt ?? next.receivedAt));
+  const windows = prev.windows.filter(w => !(w.origin === 'codex-event' && (w.observedAt ?? -1) < fresh));
+  return windows.length === prev.windows.length ? prev : { ...prev, windows };
+}
+
+/**
  * Слияние показаний: более новое окно заменяет старое; известное исчерпание
  * держится до сброса, даже если новый частичный ответ его не содержит.
  * Показание другого bindingEpoch отбрасывает старое целиком.
@@ -137,6 +152,7 @@ function exhaustedAt(w: WindowSample, threshold: number, now?: Instant): boolean
 export function mergeReading(prev: Reading | undefined, next: Reading, now: Instant, threshold = 99): Reading {
   if (!prev || prev.kind !== 'sample') return next;
   if (next.kind === 'sample' && next.bindingEpoch !== prev.bindingEpoch) return next;
+  prev = staleCodexEventsDropped(prev, next);
   const held = prev.windows.filter(w => exhaustedAt(w, threshold) && (w.resetsAt === null || w.resetsAt > now));
   // 0.5.3: отказ по стране важнее старых окон — ступень недоступна, а не «исчерпана до сброса».
   if (next.kind === 'unknown' && next.reason === 'region') return next;
