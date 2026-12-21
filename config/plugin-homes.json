@@ -36,8 +36,8 @@
     "home": "project",
     "project": "ai_agents",
     "source": "https://github.com/ainurminibaev/bb-personal-assistant",
-    "install": "bb plugin install git:https://github.com/ainurminibaev/bb-personal-assistant.git@^0.2.0 --subdirectory plugins/knowledge-base --yes",
-    "note": "Since 2026-11-20 in the assistant repository, plugins/knowledge-base (v0.2.8)"
+    "install": "bb plugin install git:https://github.com/ainurminibaev/bb-personal-assistant.git@^0.2.8 --subdirectory plugins/knowledge-base --tag-prefix knowledge-base/ --yes",
+    "note": "Since 2026-11-20 in the assistant repository, plugins/knowledge-base; own tags knowledge-base/vX.Y.Z since 2026-12-21"
   },
   "codex-delegation-watch": {
     "home": "bb-config",

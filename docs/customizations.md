@@ -3955,8 +3955,16 @@ Realtime 2.1 по подписке) и голос Codex Live `codexLiveVoice = "
 `/srv/projects/knowledge-base` (сама база — отдельный репозиторий).
 
 Установка/восстановление:
-`bb plugin install 'git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.2.0-rc.1' --subdirectory plugins/knowledge-base --yes`,
+`bb plugin install 'git:https://github.com/ainurminibaev/bb-personal-assistant.git@^0.2.8' --subdirectory plugins/knowledge-base --tag-prefix knowledge-base/ --yes`,
 затем `bb plugin config knowledge-base set root /srv/projects/knowledge-base`.
+С 21.12.2026 плагин отслеживает свои теги `knowledge-base/vX.Y.Z`, а не
+общие выпуски помощника `vX.Y.Z`: раньше каждый выпуск помощника BB предлагал
+как обновление базы знаний («0.2.8 → 0.4.46»), хотя код не менялся. Новая
+версия плагина — подъём `version` в его `package.json` и тег
+`knowledge-base/vX.Y.Z` в репозитории помощника. Сменить источник у
+установленного плагина можно только удалением и повторной установкой — после
+неё верни `root`. Thread cleanup из того же репозитория (был выключен) удалён
+21.12.2026 по той же причине; у него теперь тоже свои теги `thread-cleanup/v*`.
 Обновление — штатно через «Настройки → Обновления». Удаление: `bb plugin remove knowledge-base`
 (удаляет и настройку `root`, база не меняется).
 Проверка: `bb kb search claude` и `kb_search` из треда другого проекта.

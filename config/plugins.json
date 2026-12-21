@@ -288,7 +288,7 @@
     "version": "0.2.8",
     "enabled": true,
     "name": "Knowledge Base",
-    "source": "git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.2.0-rc.1",
+    "source": "git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:knowledge-base/:^0.2.8",
     "subdirectory": "plugins/knowledge-base"
   },
   {
