@@ -1,8 +1,8 @@
+import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { open, opendir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { ConversionRate, VClaudeComparison } from './vclaude-contract';
 
@@ -128,18 +128,33 @@ export function estimateComparison(samples: readonly LimitSample[], events: read
   };
 }
 
-export function readWeeklySamples(dbPath: string, resetsAt: number): LimitSample[] {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    db.exec('PRAGMA busy_timeout=1500');
-    const filters = "provider_id = 'claude-code' AND label = 'Weekly limit' AND ABS(resets_at - ?) < 120000 AND sampled_at BETWEEN ? AND ?";
-    const range = [resetsAt, resetsAt - windowLength, resetsAt];
-    const keys = db.prepare(`SELECT DISTINCT account_key FROM limit_samples WHERE ${filters}`).all(...range);
-    if (keys.length !== 1 || typeof keys[0].account_key !== 'string') return [];
-    return z.array(rowSchema).parse(db.prepare(
-      `SELECT sampled_at, used_percent FROM limit_samples WHERE ${filters} AND account_key = ? ORDER BY sampled_at`,
-    ).all(...range, keys[0].account_key));
-  } finally { db.close(); }
+/**
+ * База Tokenomics открыта сервером BB через better-sqlite3. Открыть её здесь же через node:sqlite
+ * нельзя: закрытие второго подключения снимает POSIX-блокировки всего процесса, SQLite может обрезать
+ * живой -shm, и сервер падает с SIGBUS (22.12.2026). Поэтому читает отдельный короткий процесс.
+ */
+const samplesScript = `
+const { DatabaseSync } = require('node:sqlite');
+const [file, reset, length] = [process.argv[1], Number(process.argv[2]), Number(process.argv[3])];
+const db = new DatabaseSync(file, { readOnly: true });
+db.exec('PRAGMA busy_timeout=1500');
+const filters = "provider_id = 'claude-code' AND label = 'Weekly limit' AND ABS(resets_at - ?) < 120000 AND sampled_at BETWEEN ? AND ?";
+const range = [reset, reset - length, reset];
+const keys = db.prepare('SELECT DISTINCT account_key FROM limit_samples WHERE ' + filters).all(...range);
+const rows = keys.length !== 1 || typeof keys[0].account_key !== 'string' ? [] : db.prepare(
+  'SELECT sampled_at, used_percent FROM limit_samples WHERE ' + filters + ' AND account_key = ? ORDER BY sampled_at').all(...range, keys[0].account_key);
+db.close();
+process.stdout.write(JSON.stringify(rows));
+`;
+export function readWeeklySamples(dbPath: string, resetsAt: number): Promise<LimitSample[]> {
+  const { NODE_OPTIONS: _options, ...env } = process.env;
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, ['-e', samplesScript, dbPath, String(resetsAt), String(windowLength)],
+      { timeout: 15_000, maxBuffer: 16 * 1024 * 1024, env }, (error, stdout) => {
+        if (error) { reject(error); return; }
+        try { resolve(z.array(rowSchema).parse(JSON.parse(stdout))); } catch (cause) { reject(cause as Error); }
+      });
+  });
 }
 
 function createHistory(projects: string) {
@@ -254,7 +269,7 @@ export function createComparisonReader(projects: string, database: () => string,
       const [reset, rates] = await Promise.all([resolveWeek(), conversionRates()]);
       if (!reset || !Object.keys(rates).length) throw new Error('Inputs unavailable');
       const now = Date.now();
-      const samples = readWeeklySamples(database(), reset);
+      const samples = await readWeeklySamples(database(), reset);
       const last = samples.at(-1);
       if (!last || now - last.sampled_at > 3 * 60 * 60_000) throw new Error('No current samples');
       const events = await history(Math.min(reset - windowLength, now - day));

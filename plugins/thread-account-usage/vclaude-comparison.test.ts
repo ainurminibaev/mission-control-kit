@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -51,11 +51,17 @@ test('Tokenomics samples from distinct account keys are never combined', async (
       const add = db.prepare("insert into limit_samples values('claude-code', 'Weekly limit', ?, ?, ?, ?)");
       add.run(end, start+10, 3, 'first');
       add.run(end-dayForTest(), start+20, 12, 'other');
-      assert.equal(readWeeklySamples(file, end).length, 1);
+      assert.equal((await readWeeklySamples(file, end)).length, 1);
       add.run(end, start+30, 5, 'other');
-      assert.deepEqual(readWeeklySamples(file, end), []);
+      assert.deepEqual(await readWeeklySamples(file, end), []);
+      await assert.rejects(readWeeklySamples(join(directory, 'absent.db'), end));
     } finally { db.close(); }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 function dayForTest() { return 24 * hour; }
+
+test('сервер не открывает базы других плагинов в своём процессе (SIGBUS 22.12.2026)', async () => {
+  for (const name of ['server.ts', 'vclaude-comparison.ts', 'volumes.ts', 'token-meter.ts'])
+    assert.doesNotMatch(await readFile(new URL(name, import.meta.url), 'utf8'), /from 'node:sqlite'|import\('node:sqlite'\)/, name);
+});
