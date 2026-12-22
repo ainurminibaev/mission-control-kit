@@ -10,12 +10,14 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# An sk- match made only of lowercase words ("disk-based-...") is prose, not a key.
+# /Users/example, /Users/name and /Users/me are documentation placeholders.
 PATTERNS = {
     'private key': re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|AGE-SECRET-KEY-[A-Z0-9]{20,}'),
-    'access token': re.compile(rb'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{20,}'),
+    'access token': re.compile(rb'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-(?![a-z-]+(?![A-Za-z0-9_-]))(?:proj-|ant-)?[A-Za-z0-9_-]{24,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{20,}'),
     'personal BB address': re.compile(rb'(?<![\w-])(?!example\.getbb\.app)[a-z0-9-]+\.getbb\.app'),
     'installation identifier': re.compile(rb'\b(?:host|thr|proj|env|auto)_[a-z0-9]{10,}\b'),
-    'personal home directory': re.compile(rb'/[U]sers/(?!example(?:/|\b))[^/\s"\x27]+'),
+    'personal home directory': re.compile(rb'/[U]sers/(?!example(?:/|\b)|(?:name|me)(?![\w.-]))[^/\s"\x27]+'),
     'credential URL': re.compile(rb'\bhttps?://[^\s/<>"\x27:]+:[^\s/<>"\x27@]+@'),
 }
 
