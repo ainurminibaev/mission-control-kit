@@ -60,10 +60,20 @@ export function newestReading(...readings: (ClaudeReading | null | undefined)[])
     r && r.windows.length && (!best || Date.parse(r.fetchedAt) > Date.parse(best.fetchedAt)) ? r : best, null);
 }
 
-export function claudeDeniedMessage(fetchedAt: string | null, now: number): string {
-  const reason = 'Anthropic временно не отдаёт лимиты';
-  if (!fetchedAt) return `${reason}. Кнопка обновления запросит их через ответ модели.`;
-  const minutes = Math.max(0, Math.round((now - Date.parse(fetchedAt)) / 60_000));
-  const age = minutes < 1 ? 'только что' : minutes < 60 ? `${minutes} мин назад` : `${Math.floor(minutes / 60)} ч ${minutes % 60} мин назад`;
-  return `Данные получены ${age}: ${reason}.`;
+/** 0.4.3: чтение не старше этого — действующие данные, строка не серая. */
+export const CLAUDE_FRESH_MS = 30 * 60_000;
+/** Пока Anthropic отказывает, запрос к модели без нажатия кнопки — не чаще этого. */
+export const CLAUDE_AUTO_PROBE_MS = 25 * 60_000;
+export const claudeFresh = (fetchedAt: string | null | undefined, now: number): boolean =>
+  !!fetchedAt && now - Date.parse(fetchedAt) < CLAUDE_FRESH_MS;
+
+/** `modelsAt` — время последних данных о моделях (Fable), если они старше остальных окон. */
+export function claudeDeniedMessage(fetchedAt: string | null, now: number, modelsAt: string | null = null): string {
+  if (!fetchedAt) return 'Anthropic временно не отдаёт лимиты';
+  const age = (at: string) => {
+    const minutes = Math.max(0, Math.round((now - Date.parse(at)) / 60_000));
+    return minutes < 1 ? 'только что' : minutes < 60 ? `${minutes} мин назад` : `${Math.floor(minutes / 60)} ч назад`;
+  };
+  const models = modelsAt && Date.parse(fetchedAt) - Date.parse(modelsAt) > 60_000 ? `, Fable — ${age(modelsAt)}` : '';
+  return `Обновлено ${age(fetchedAt)}${models}${claudeFresh(fetchedAt, now) ? '' : ' · Anthropic не отдаёт лимиты'}`;
 }

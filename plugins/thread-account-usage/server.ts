@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { rpcContract, type Account, type QuotaWindow, type Snapshot } from './contract';
 import { antigravityLabel, appliesToModel, carryModelWindows, withoutDisabledProviders, claudeProfilePlan, dedupeAccounts, codexAppServerWindows, usageWindows, vclaudeUsedPercent, riskyOverride, vclaudeNote, vclaudeRouted, vclaudeThreadSnapshot } from './logic';
 import { hostContract } from './host-contract';
-import { claudeDeniedMessage, claudeQuotaDenied, newestReading, CLAUDE_PAUSE_MS } from './claude-fallback';
+import { claudeDeniedMessage, claudeFresh, claudeQuotaDenied, newestReading, CLAUDE_AUTO_PROBE_MS, CLAUDE_PAUSE_MS } from './claude-fallback';
 import { createVClaudeReader, origin as vclaudeOrigin } from './vclaude';
 import { createComparisonReader } from './vclaude-comparison';
 import { parseVClaudeLabels, validVClaudeLabels, vclaudeAccountOf, vclaudeGroups, type VClaudeRoute } from './vclaude-accounts';
@@ -108,6 +108,8 @@ export default function plugin(bb: BbPluginApi) {
   const pending = new Map<string, Promise<Account[]>>();
   // 0.4.2: Anthropic отказал в квоте Claude — до этого времени автоматические чтения её не запрашивают.
   const claudePause = new Map<string, { until: number; usage: unknown }>();
+  // 0.4.3: последний запрос к модели по машине (и неудачный тоже): автоматические — раз в 25 минут.
+  const claudeProbeAt = new Map<string, number>();
   async function readUsage(hostId: string, refresh: boolean): Promise<Record<string, unknown>> {
     const pause = claudePause.get(hostId);
     if (!refresh && pause && Date.now() < pause.until) {
@@ -157,7 +159,9 @@ export default function plugin(bb: BbPluginApi) {
         const at = new Date().toISOString();
         const denied = claudeQuotaDenied(raw['claude-code']);
         // Older host bundles lack this method: the last known windows stay.
-        const fallback = denied ? await hostClient.call('claudeFallback', { probe: refresh }, { hostId, signal: AbortSignal.timeout(40_000) }).catch(() => null) : null;
+        const probe = denied && (refresh || Date.now() - (claudeProbeAt.get(hostId) ?? 0) >= CLAUDE_AUTO_PROBE_MS);
+        if (probe) claudeProbeAt.set(hostId, Date.now());
+        const fallback = denied ? await hostClient.call('claudeFallback', { probe }, { hostId, signal: AbortSignal.timeout(40_000) }).catch(() => null) : null;
         const accounts: Account[] = providers.map(provider => {
           const usage = record(raw[provider.id]);
           const old = saved?.accounts.find(a => a.providerId === provider.id);
@@ -168,6 +172,8 @@ export default function plugin(bb: BbPluginApi) {
           const ok = parsed.ok;
           const claudeDenied = provider.id === 'claude-code' && denied;
           const reading = claudeDenied ? newestReading(old?.fetchedAt ? { fetchedAt: old.fetchedAt, windows: old.windows } : null, fallback?.cached, fallback?.live) : null;
+          const fresh = claudeFresh(reading?.fetchedAt, Date.now());
+          const modelsAt = fallback?.cached?.windows.some(w => w.kind === 'model') ? fallback.cached.fetchedAt : null;
           const accountEmail = string(usage.accountEmail) ?? (fromCodex.length > 0 ? resets.email : null);
           const email = accountEmail?.toLowerCase() ?? null;
           const windows = ok ? carryModelWindows(parsed.windows, email ? modelWindows.get(`${provider.id}:${email}`) : undefined, Date.now()) : reading ? carryModelWindows(carryModelWindows(reading.windows, fallback?.cached?.windows, Date.now()), old?.windows, Date.now()) : old?.windows ?? [];
@@ -180,8 +186,8 @@ export default function plugin(bb: BbPluginApi) {
             key: `${provider.id}:${hostId}`, providerId: provider.id, providerName: provider.name,
             hostIds: [hostId], hostNames: [hostName], email: accountEmail ?? (!ok ? old?.email ?? null : null),
             plan: (provider.id === 'claude-code' && profile?.email && profile.email.toLowerCase() === string(usage.accountEmail)?.toLowerCase()
-              ? claudeProfilePlan(profile.organizationType, profile.rateLimitTier) : null) ?? string(usage.planLabel) ?? (fromCodex.length > 0 ? string(record(resets.rateLimits).planType) : null), status: ok ? 'ok' : windows.length ? 'stale' : 'unavailable',
-            message: ok ? null : claudeDenied ? claudeDeniedMessage(reading?.fetchedAt ?? null, Date.now()) : string(usage.message) ?? `Нет данных: ${String(usage.status ?? 'unknown')}`,
+              ? claudeProfilePlan(profile.organizationType, profile.rateLimitTier) : null) ?? string(usage.planLabel) ?? (fromCodex.length > 0 ? string(record(resets.rateLimits).planType) : null), status: ok || fresh ? 'ok' : windows.length ? 'stale' : 'unavailable',
+            message: ok ? null : claudeDenied ? claudeDeniedMessage(reading?.fetchedAt ?? null, Date.now(), modelsAt) : string(usage.message) ?? `Нет данных: ${String(usage.status ?? 'unknown')}`,
             fetchedAt: ok ? at : reading?.fetchedAt ?? old?.fetchedAt ?? null, windows,
             resetCount: provider.id === 'codex' && resets.email?.toLowerCase() === accountEmail?.toLowerCase() ? resets.count : null,
           } satisfies Account;

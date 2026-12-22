@@ -19,7 +19,9 @@ age: the last answer Claude Code saved in `~/.claude.json`, or the plugin's own.
 Automatic reads then skip the Claude quota request for 15 minutes. The refresh
 button also sends one tiny Haiku request (about 1k tokens, at most once per
 2 minutes per machine) and takes the 5-hour and weekly percentages from its
-`rate_limit_event`; it is never sent automatically or through a gateway route.
+`rate_limit_event`. Since 0.4.3 the same request also runs by itself, at most once
+per 25 minutes while Anthropic refuses; never through a gateway route. A reading
+younger than 30 minutes is shown as current (not greyed).
 The Fable window cannot be refreshed this way and stays at its last known value.
 These are account quotas, separate from the adjacent Tokenomics thread spend.
 

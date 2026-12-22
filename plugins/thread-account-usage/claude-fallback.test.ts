@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { claudeCachedReading, claudeDeniedMessage, claudeEventWindows, claudeQuotaDenied, newestReading } from './claude-fallback.ts';
+import { claudeCachedReading, claudeDeniedMessage, claudeEventWindows, claudeFresh, claudeQuotaDenied, newestReading } from './claude-fallback.ts';
 
 const profile = (over: object = {}) => ({ oauthAccount: { accountUuid: 'a' }, cachedUsageUtilization: { fetchedAtMs: 1797909612359, accountUuid: 'a', utilization: {
   five_hour: { utilization: 2, resets_at: '2026-12-22T04:10:00+00:00' }, seven_day: { utilization: 93, resets_at: '2026-12-22T21:00:00+00:00' },
@@ -35,6 +35,11 @@ test('берётся самое свежее чтение, возраст наз
   const older = { fetchedAt: '2026-12-22T03:00:00.000Z', windows }, newer = { fetchedAt: '2026-12-22T08:00:00.000Z', windows };
   assert.equal(newestReading(older, null, newer), newer);
   assert.equal(newestReading(null, undefined), null);
-  assert.match(claudeDeniedMessage(older.fetchedAt, Date.parse('2026-12-22T08:10:00Z')), /5 ч 10 мин назад/);
+  assert.match(claudeDeniedMessage(older.fetchedAt, Date.parse('2026-12-22T08:10:00Z')), /Обновлено 5 ч назад · Anthropic не отдаёт лимиты/);
+  const now = Date.parse('2026-12-22T08:10:00Z');
+  assert.equal(claudeDeniedMessage(newer.fetchedAt, now, older.fetchedAt), 'Обновлено 10 мин назад, Fable — 5 ч назад');
+  assert.equal(claudeFresh(newer.fetchedAt, now), true);
+  assert.equal(claudeFresh(older.fetchedAt, now), false);
+  assert.equal(claudeFresh(null, now), false);
   assert.match(claudeDeniedMessage(null, 0), /не отдаёт лимиты/);
 });
