@@ -62,8 +62,11 @@ export function newestReading(...readings: (ClaudeReading | null | undefined)[])
 
 /** 0.4.3: чтение не старше этого — действующие данные, строка не серая. */
 export const CLAUDE_FRESH_MS = 30 * 60_000;
-/** Пока Anthropic отказывает, запрос к модели без нажатия кнопки — не чаще этого. */
-export const CLAUDE_AUTO_PROBE_MS = 25 * 60_000;
+/**
+ * Пока Anthropic отказывает, запрос к модели без нажатия кнопки — не чаще этого. 0.5.0: 12 минут —
+ * каскад считает квоту известной, пока показание не старше 15 минут (`staleOkMinutes`).
+ */
+export const CLAUDE_AUTO_PROBE_MS = 12 * 60_000;
 export const claudeFresh = (fetchedAt: string | null | undefined, now: number): boolean =>
   !!fetchedAt && now - Date.parse(fetchedAt) < CLAUDE_FRESH_MS;
 

@@ -53,6 +53,8 @@ export const rpcContract = defineRpcContract({
   vclaude: { input: z.object({ refresh: z.boolean().default(false) }), output: z.object({ usage: vclaudeUsageSchema.nullable(), error: z.string().nullable() }) },
   thread: { input: z.object({ threadId: z.string().min(1), refresh: z.boolean().default(false) }), output: snapshotSchema },
   accounts: { input: z.object({ refresh: z.boolean().default(false) }), output: z.object({ accounts: z.array(accountSchema) }) },
+  // 0.5.0: квота Claude машины в форме `system.usageLimits()['claude-code']` плюс `observedAt` (когда прочитана).
+  claudeUsage: { input: z.object({ hostId: z.string().min(1) }), output: z.object({ claude: z.unknown() }) },
   // 0.4.0: окна Antigravity машины для каскада подписок (ступень Neon) — те же, что на карточке.
   antigravity: { input: z.object({ hostId: z.string().min(1), refresh: z.boolean().default(false) }), output: z.object({
     account: z.object({ plan: z.string().nullable(), status: z.enum(['ok', 'stale', 'unavailable']), message: z.string().nullable(),

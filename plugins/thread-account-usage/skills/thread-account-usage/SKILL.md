@@ -20,8 +20,12 @@ Automatic reads then skip the Claude quota request for 15 minutes. The refresh
 button also sends one tiny Haiku request (about 1k tokens, at most once per
 2 minutes per machine) and takes the 5-hour and weekly percentages from its
 `rate_limit_event`. Since 0.4.3 the same request also runs by itself, at most once
-per 25 minutes while Anthropic refuses; never through a gateway route. A reading
+per 12 minutes while Anthropic refuses; never through a gateway route. A reading
 younger than 30 minutes is shown as current (not greyed).
+Since 0.5.0 this plugin is the only one that asks Anthropic for the Claude quota (at most
+every 5 minutes per machine). Subscriptions Cascade and Limit Guard take the same reading
+through RPC `claudeUsage({ hostId })`: the shape of BB's `usageLimits()['claude-code']` plus
+`observedAt`; without this plugin they ask BB themselves.
 The Fable window cannot be refreshed this way and stays at its last known value.
 These are account quotas, separate from the adjacent Tokenomics thread spend.
 
