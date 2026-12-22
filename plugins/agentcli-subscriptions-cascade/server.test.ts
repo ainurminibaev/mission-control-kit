@@ -218,3 +218,23 @@ test('0.3.7: экземпляр, чей handle отозван («stale API handl
     globalThis.clearInterval = realClear;
   }
 });
+
+test('0.6.27: машина подключилась после снятия списка — ход её перепроверяет, а не отказывает', async t => {
+  let online = false; let lists = 0;
+  const fake = setup(undefined, { hostsList: async () => { lists += 1; return hostsFound().map(h => ({ ...h, status: online ? 'connected' : 'disconnected' }) as typeof h); } });
+  t.after(() => fake.harness.dispose());
+  await fake.started;
+  await fake.harness.callRpc('state', { refresh: true });
+  const turn = (threadId: string) => fake.harness.callRpc('routeTurn', { threadId, projectId: 'proj_1', provider: 'claude-code', requestedModel: 'pin:host_tru:claude-code:*', cwd: '/srv/p' }) as Promise<{ action: string; hostId?: string; reason?: string; message?: string }>;
+  const offline = await turn('thr_a');
+  assert.match(JSON.stringify(offline), /не на связи/, 'машина правда не на связи — ход не идёт');
+  online = true;
+  await new Promise(resolve => setTimeout(resolve, 3_100));
+  const back = await turn('thr_b');
+  // Дальше выбора ступени тестовый стенд не идёт: у треда нет окружения с рабочей папкой.
+  assert.doesNotMatch(JSON.stringify(back), /не на связи/);
+  assert.match(JSON.stringify(back), /"machine":"Tru"/);
+  const before = lists;
+  await turn('thr_b');
+  assert.ok(lists - before <= 1, 'все машины хода на связи — лишних запросов списка нет');
+});

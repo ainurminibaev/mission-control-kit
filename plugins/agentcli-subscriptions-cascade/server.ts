@@ -165,6 +165,8 @@ export default async function plugin(bb: BbPluginApi) {
       return { failed };
     },
     refreshLimits: async (config, steps) => {
+      // 0.6.27: «не на связи» по старому списку машин — не повод отклонять ход.
+      await recheckOffline(steps.map(s => s.hostId)).catch(() => undefined);
       // Неготовые ступени перепроверяются в фоне не чаще раза в 10 минут: починили — ступень вернётся сама.
       const stale = steps.filter(s => {
         const mark = readiness[s.id];
@@ -338,6 +340,37 @@ export default async function plugin(bb: BbPluginApi) {
     if (discovering) return discovering;
     discovering = discoverOnce(refresh || retryCatalog).finally(() => { discovering = null; });
     return discovering;
+  }
+  /**
+   * 0.6.27: список машин живёт до 2 минут. После перезапуска BB он снимается раньше, чем машины
+   * подключатся, и ходы получали «Машина ступени не на связи» при живой машине (22.12.2026). Перед
+   * решением хода отключённые по списку машины сверяются с BB (не чаще раза в 3 с); подключилась —
+   * обнаружение повторяется, ход ждёт его не дольше 15 с.
+   */
+  const RECHECK_MS = 3_000;
+  let recheckedAt = 0;
+  let rechecking: Promise<void> | null = null;
+  function recheckOffline(hostIds: readonly string[]): Promise<void> {
+    if (!alive || hostIds.every(id => connected.has(id))) return Promise.resolve();
+    if (rechecking) return rechecking;
+    if (Date.now() - recheckedAt < RECHECK_MS) return Promise.resolve();
+    recheckedAt = Date.now();
+    rechecking = (async () => {
+      const list = await bb.sdk.hosts.list({ signal: AbortSignal.timeout(5_000) });
+      const back = list.filter(h => h.status === 'connected' && !connected.has(h.id)).map(h => h.id);
+      if (back.length === 0) return;
+      for (const id of back) connected.add(id);
+      hosts = hosts.map(h => back.includes(h.hostId) ? { ...h, connected: true } : h);
+      // Идущее обнаружение могло начаться до подключения — дожидаемся его и читаем заново.
+      const again = (async () => {
+        await discovering?.catch(() => undefined);
+        discoveredAt = 0;
+        await discover(false);
+      })().catch(() => undefined);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([again, new Promise<void>(resolve => { timer = setTimeout(resolve, 15_000); })]).finally(() => clearTimeout(timer));
+    })().finally(() => { rechecking = null; });
+    return rechecking;
   }
   async function discoverOnce(refresh: boolean): Promise<void> {
     const list = await bb.sdk.hosts.list({ signal: AbortSignal.timeout(10_000) });
