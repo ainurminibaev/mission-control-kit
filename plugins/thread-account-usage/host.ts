@@ -1,13 +1,14 @@
 import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { hostContract } from './host-contract';
 import { createAntigravityReader } from './antigravity';
 import { createCodexVolumeReader } from './codex-volume';
 import { claudeBaseHost } from './logic';
+import { claudeCachedReading, claudeEventWindows, CLAUDE_PROBE_GAP_MS, type ClaudeReading } from './claude-fallback';
 import { vclaudeKeyId } from './vclaude-accounts';
 const readCodexVolume = createCodexVolumeReader();
 
@@ -75,8 +76,45 @@ async function readClaudeRoute(): Promise<{ baseHost: string | null; keyId: stri
   const baseHost = claudeBaseHost(settings, process.env.ANTHROPIC_BASE_URL);
   return { baseHost, keyId: baseHost ? vclaudeKeyId(settings, process.env) : null };
 }
+// 0.4.2: проценты из обычного ответа модели. Настройки пользователя остаются (маршрут тот же);
+// без инструментов, MCP, хуков и записи сессии. Процесс завершается сразу после события лимита.
+let probe: { at: number; job: Promise<ClaudeReading | null> } | null = null;
+function probeClaude(): Promise<ClaudeReading | null> {
+  if (probe && Date.now() - probe.at < CLAUDE_PROBE_GAP_MS) return probe.job;
+  const job = new Promise<ClaudeReading | null>(resolve => {
+    const child = spawn('claude', ['-p', 'ok', '--model', 'haiku', '--output-format', 'stream-json', '--verbose',
+      '--system-prompt', 'Reply with: ok', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
+      '--no-session-persistence', '--settings', '{"disableAllHooks":true}'], { cwd: tmpdir(), stdio: ['ignore', 'pipe', 'ignore'] });
+    const lines = createInterface({ input: child.stdout });
+    let done = false;
+    const finish = (value: ClaudeReading | null) => {
+      if (done) return; done = true; clearTimeout(timer); lines.close();
+      child.kill('SIGTERM');
+      const kill = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 2_000); kill.unref();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), 30_000); timer.unref();
+    child.once('error', () => finish(null));
+    lines.on('line', line => {
+      const windows = claudeEventWindows(line);
+      if (windows.length) finish({ fetchedAt: new Date().toISOString(), windows });
+    });
+    lines.once('close', () => finish(null));
+  });
+  probe = { at: Date.now(), job };
+  return job;
+}
+async function readClaudeFallback(live: boolean): Promise<{ cached: ClaudeReading | null; live: ClaudeReading | null }> {
+  const file = join(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json');
+  const cached = await readFile(file, 'utf8').then(text => claudeCachedReading(JSON.parse(text))).catch(() => null);
+  // Шлюз (VClaude и другие) — другой счёт: его ответ не говорит о квоте подписки.
+  const { baseHost } = await readClaudeRoute();
+  const direct = baseHost === null || baseHost === 'api.anthropic.com';
+  return { cached, live: live && direct ? await probeClaude() : null };
+}
 export default experimental_defineHostEntry({ contract: hostContract, handlers: {
   codexResets: readCodexResets, claudeProfile: readClaudeProfile, claudeRoute: readClaudeRoute,
+  claudeFallback: ({ probe: live }) => readClaudeFallback(live),
   antigravity: ({ refresh }) => readAntigravity(refresh),
   codexVolume: () => readCodexVolume().catch(() => []),
 } });

@@ -871,6 +871,17 @@ Thread Account Usage 0.4.1 и Каскад подписок 0.5.3 (6 декаб�
 
 Тесты: `antigravity-card.test.ts`, `antigravity.test.ts`, `neon.test.ts`. Обе версии ставятся штатным обновлением плагина (дорожка A). Откат — 0.4.0 и 0.5.2.
 
+Thread Account Usage 0.4.2 (22 декабря 2026): карточка Claude не застывает, когда Anthropic
+отвечает 429 на запрос квоты. Показываются последние известные окна и их возраст;
+автоматический опрос квоты Claude ждёт 15 минут; кнопка обновления берёт 5 часов и неделю
+из одного запроса к Haiku (автоматически и через шлюз не отправляется).
+Опирается на BB 0.52.0 (текст «could not read this account's plan usage», параметр
+`providerId` у `usageLimits`) и Claude Code 2.1.355 (`cachedUsageUtilization` в
+`~/.claude.json`, `rate_limit_event.rate_limit_info.unifiedWindows`). Незнакомая форма —
+остаются прежние данные. Тест — `claude-fallback.test.ts`. Каскад, limit-guard и строка
+меню Mac опрашивают квоту сами и этой паузы не знают. Установка — штатное обновление
+плагина; откат — тег `thread-account-usage/v0.4.1`.
+
 ## Каскад подписок 0.6.0 — названия профилей, старые ID, «Model not found» (6 декабря 2026)
 
 Причина «Model 'ch-opus-neon-codex' not found» (iTAB, тред с обрезанным pin и тред

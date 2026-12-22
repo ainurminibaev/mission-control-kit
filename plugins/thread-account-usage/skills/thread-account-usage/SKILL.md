@@ -13,6 +13,14 @@ Only reported windows appear; a provider may report one or two.
 When Claude's usage endpoint is rate limited, BB returns only the five-hour
 and weekly windows; the plugin keeps the last known per-model window (Fable)
 of the same login until its reset time.
+When BB gets no Claude windows at all ("could not read this account's plan usage",
+HTTP 429 from Anthropic; 0.4.2), the card shows the newest known reading with its
+age: the last answer Claude Code saved in `~/.claude.json`, or the plugin's own.
+Automatic reads then skip the Claude quota request for 15 minutes. The refresh
+button also sends one tiny Haiku request (about 1k tokens, at most once per
+2 minutes per machine) and takes the 5-hour and weekly percentages from its
+`rate_limit_event`; it is never sent automatically or through a gateway route.
+The Fable window cannot be refreshed this way and stays at its last known value.
 These are account quotas, separate from the adjacent Tokenomics thread spend.
 
 `+N` means confirmed available reset credits. Codex credits are read through

@@ -19,6 +19,8 @@ const codexWindowVolume = z.object({
   plan: z.string().nullable(), resetsAt: z.string(), samples: z.number(), percentSpan: z.number(),
   input: z.number(), cached: z.number(), output: z.number(),
 });
+const claudeReading = z.object({ fetchedAt: z.string(), windows: z.array(z.object({
+  label: z.string(), kind: z.enum(['five-hour', 'weekly', 'model', 'other']), usedPercent: z.number().finite(), resetsAt: z.string().nullable() })) });
 export const hostContract = defineRpcContract({
   // 0.3.5: `rateLimits` — сырой ответ account/rateLimits/read (квота Codex от самого Codex, когда
   // usageLimits BB отвечает 403). Старые хост-сборки поля не отдают.
@@ -28,5 +30,8 @@ export const hostContract = defineRpcContract({
   // Host name of Claude Code's ANTHROPIC_BASE_URL on this machine (no tokens): which package it spends.
   // keyId — sha256 ключа шлюза, первые 8 hex (аккаунт VClaude машины); сам ключ не передаётся.
   claudeRoute: { input: z.null(), output: z.object({ baseHost: z.string().nullable(), keyId: z.string().nullable().optional() }) },
+  // 0.4.2: квота Claude без запроса квоты: сохранённый ответ Claude Code; probe — один короткий запрос к модели.
+  claudeFallback: { input: z.object({ probe: z.boolean() }), output: z.object({
+    cached: claudeReading.nullable(), live: claudeReading.nullable() }) },
   claudeProfile: { input: z.null(), output: z.object({ email: z.string().nullable(), organizationType: z.string().nullable(), rateLimitTier: z.string().nullable() }) },
 });
