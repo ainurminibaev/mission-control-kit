@@ -496,6 +496,9 @@ Claude (Linux, macOS, Windows), затем Codex с подтверждением
   `onUnknown: skip` у ступени. Лимит каскад узнаёт из самого хода
   (`account/rateLimits/updated` app-server, с 0.3.5): если окно исчерпано, ступень
   помечается исчерпанной, и следующий ход идёт на другую ступень Codex.
+- Квота Claude (0.6.26): общее чтение `thread-account-usage.claudeUsage` со временем данных; плагина
+  нет или он не ответил — прямой `usageLimits`. Показание старше 15 минут — квота неизвестна;
+  отказ, пришедший в ходе, снимает только более новое показание или сброс окна.
 - Квота Codex до хода: каскад читает `bb.sdk.system.usageLimits({ hostId, refresh: true }).codex`.
   Это тот же источник, что у Thread Account Usage и у `bb settings usage --machine <машина> --refresh`.
   Ответ кладётся в монитор при обнаружении машин и перед ходом. Если там

@@ -13,7 +13,7 @@ Mac через шлюз vclaude → Claude Pro на UA → Codex с подтве
   «Авто · без Codex», «Opus → Авто», «Fable → Авто», «Только Opus 5.5», «Только Fable 5.2»);
 - движок выбора ступени по профилю и схема «i»;
 - тестовый источник квоты для приёмочных сценариев;
-- модуль лимитов (usageLimits BB и пакет vclaude из `thread-account-usage`);
+- модуль лимитов (квота Claude и пакет vclaude из `thread-account-usage`, Codex — usageLimits BB);
 - мастер «Настроить» (папка `/opt/bbfs`, Mutagen, проверка).
 
 Исполнитель хода не подключён.

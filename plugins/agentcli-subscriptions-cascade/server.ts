@@ -4,6 +4,7 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { defaultRegistry } from './adapters.ts';
+import { readUsage, SHARED_USAGE_METHOD, SHARED_USAGE_PLUGIN } from './shared-usage.ts';
 import { neonLaunchFrom, neonWorks, offerNeonStep } from './neon.ts';
 import { NEON_PROVIDER_ID } from './chain.ts';
 import { normalizeConfig, seedConfig, sharedPathFor, stageOf, stepId } from './config.ts';
@@ -65,7 +66,12 @@ export default async function plugin(bb: BbPluginApi) {
     if (!alive) return Promise.reject(new Error('экземпляр плагина отозван'));
     const running = usageInFlight.get(hostId);
     if (running) return running;
-    const job = bb.sdk.system.usageLimits({ hostId, refresh: true, signal }).then(r => r as Record<string, unknown>)
+    // 0.6.26: Claude — общее чтение thread-account-usage, запасной путь — прямой запрос; Codex — напрямую.
+    const job = readUsage({
+      shared: id => bb.sdk.plugins.callRpc({ pluginId: SHARED_USAGE_PLUGIN, method: SHARED_USAGE_METHOD, input: { hostId: id },
+        outputSchema: z.object({ claude: z.unknown() }), signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) }),
+      direct: (id, providerId) => bb.sdk.system.usageLimits({ hostId: id, providerId, refresh: true, signal }),
+    }, hostId)
       .catch(error => { if (RETIRED.test(String(error))) retire(); throw error; })
       .finally(() => usageInFlight.delete(hostId));
     usageInFlight.set(hostId, job);

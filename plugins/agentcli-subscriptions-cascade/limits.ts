@@ -46,6 +46,8 @@ export function readingFromUsageLimits(raw: unknown, stage: Stage, receivedAt: I
   // а не «не поддерживается (шлюз?)»: подписка ChatGPT, просто квоту не отдали.
   if (status === 'error') return { kind: 'unknown', reason: 'source-error', checkedAt: receivedAt, ...(str(data.message) ? { detail: str(data.message)!.slice(0, 160) } : {}) };
   if (status !== 'ok') return { kind: 'unknown', reason: status ? 'unsupported' : 'malformed', checkedAt: receivedAt };
+  // 0.6.26: общее чтение thread-account-usage называет время данных (у окна модели — своё).
+  const observedAt = toInstant(data.observedAt);
   const list = Array.isArray(data.windows) ? data.windows : [];
   const windows: WindowSample[] = list.flatMap(item => {
     const w = rec(item);
@@ -57,8 +59,8 @@ export function readingFromUsageLimits(raw: unknown, stage: Stage, receivedAt: I
       meter: stage.provider, windowId: `${str(w.kind) ?? 'window'}:${label}`, period: periodOf(label, w.kind),
       scope: model ? { kind: 'model', id: model } : { kind: 'account' },
       usedPercent: used === null ? null : Math.max(0, used), resetsAt: toInstant(w.resetsAt),
-      observedAt: refreshed ? receivedAt : null, receivedAt,
-      timeBasis: refreshed ? 'direct-read' : 'unknown-cache', origin: 'bb',
+      observedAt: toInstant(w.observedAt) ?? observedAt ?? (refreshed ? receivedAt : null), receivedAt,
+      timeBasis: observedAt !== null ? 'source' : refreshed ? 'direct-read' : 'unknown-cache', origin: 'bb',
     } satisfies WindowSample];
   });
   if (windows.length === 0) return { kind: 'unknown', reason: 'empty', checkedAt: receivedAt };
@@ -160,6 +162,12 @@ export function mergeReading(prev: Reading | undefined, next: Reading, now: Inst
     // Отказ источника не обнуляет подтверждённое исчерпание.
     return held.length > 0 ? { ...prev, windows: held, coverage: 'partial' } : next;
   }
+  // 0.6.26: снимок со своим временем (общее чтение, до 15 минут давности) не отменяет отказ, который
+  // провайдер прислал в ходе позже этого снимка.
+  const refusal = prev.admission?.state === 'rejected' && !next.admission && next.coverage === 'snapshot'
+    && (prev.admission.retryAt === undefined || prev.admission.retryAt > now)
+    && next.windows.length > 0 && next.windows.every(w => w.timeBasis === 'source' && w.origin === 'bb')
+    && Math.max(...next.windows.map(w => w.observedAt ?? 0)) < (prev.admission.observedAt ?? prev.receivedAt) ? prev.admission : null;
   const byKey = new Map(next.windows.map(w => [windowKey(w), w]));
   // 0.4.24: частичное показание (событие CLI: rate_limit_event «allowed» без процента, строка
   // статуса) говорит только о своих окнах. Прочие окна снимка остаются, и квота не становится
@@ -171,7 +179,7 @@ export function mergeReading(prev: Reading | undefined, next: Reading, now: Inst
     if (fresh && stamp(fresh) < stamp(w) && w.timeBasis !== 'unknown-cache') byKey.set(windowKey(w), w);  // запоздалое не заменяет новое
     if (!fresh && (held.includes(w) || partial)) byKey.set(windowKey(w), w);
   }
-  return { ...next, ...(partial ? { coverage: prev.coverage, ...(prev.subjectRef && !next.subjectRef ? { subjectRef: prev.subjectRef } : {}) } : {}), windows: [...byKey.values()] };
+  return { ...next, ...(refusal ? { admission: refusal } : {}), ...(partial ? { coverage: prev.coverage, ...(prev.subjectRef && !next.subjectRef ? { subjectRef: prev.subjectRef } : {}) } : {}), windows: [...byKey.values()] };
 }
 
 /** Относится ли окно к модели: окна аккаунта и пакета — ко всем; модельное — к своей модели. */

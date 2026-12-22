@@ -358,3 +358,23 @@ test('0.6.25: свежее прямое чтение BB снимает исче�
   const both = mergeReading(direct, later, NOW + 120_000);
   assert.equal(healthFromReading(both, null, { connected: true, now: NOW + 120_000, policies }).exhausted, true);
 });
+
+test('0.6.26: общее чтение — своё время данных; старше 15 минут — квота неизвестна', () => {
+  const at = (min: number) => iso(NOW - min * 60_000);
+  const read = (min: number) => readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 93, resetsAt: iso(NOW + 3_600_000) },
+    { kind: 'model', label: 'Fable', usedPercent: 28, resetsAt: iso(NOW + 3_600_000), observedAt: at(300) }], { observedAt: at(min) }), stage, NOW, true);
+  const health = (r: Reading, model: string) => healthFromReading(r, model, { connected: true, now: NOW, policies });
+  assert.equal(health(read(12), 'claude-opus-5-5').unknown, false);
+  assert.equal(health(read(16), 'claude-opus-5-5').unknown, true);
+  assert.equal(health(read(1), 'claude-fable-5-2').unknown, true, 'окно Fable старое — не выдаётся за свежее');
+});
+
+test('0.6.26: отказ в ходе важнее снимка, снятого раньше; более новый снимок отказ снимает', () => {
+  const snap = (ms: number) => readingFromUsageLimits(usage([{ kind: 'weekly', label: 'Weekly limit', usedPercent: 93, resetsAt: iso(NOW + 3_600_000) }], { observedAt: iso(ms) }), stage, ms, true);
+  const refused = claudeEventReading(stage, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: (NOW + 1_800_000) / 1000, rateLimitType: 'five_hour' } }, NOW)!;
+  const held = mergeReading(mergeReading(snap(NOW - 600_000), refused, NOW), snap(NOW - 300_000), NOW + 1_000);
+  const health = (r: Reading, now: number) => healthFromReading(r, 'claude-opus-5-5', { connected: true, now, policies });
+  assert.equal(health(held, NOW + 1_000).exhausted, true, 'старый снимок отказ не снимает');
+  assert.equal(health(mergeReading(held, snap(NOW + 60_000), NOW + 61_000), NOW + 61_000).exhausted, false, 'новый снимок снимает');
+  assert.equal(health(mergeReading(held, snap(NOW - 300_000), NOW + 1_801_000), NOW + 1_801_000).exhausted, false, 'после сброса отказ не держится');
+});
