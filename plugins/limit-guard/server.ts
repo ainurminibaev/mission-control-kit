@@ -10,6 +10,7 @@ import {
 import { snapshotMessage, snapshotRef } from './snapshot-logic.ts';
 import { staleNoteDecision } from './note-dispatch.ts';
 import { CASCADE_PLUGIN_ID, CASCADE_STATUS_METHOD, isCascadeProvider, passportCache } from './cascade-passport.ts';
+import { readUsage, SHARED_USAGE_METHOD, SHARED_USAGE_PLUGIN } from './shared-usage.ts';
 import { forCascade, runtimeOf, type Runtime } from './cascade-logic.ts';
 import { accountPlan, claudeProfilePlan, DEFAULT_ACCOUNT_RULES, parseAccountRules, policiesForAccount, ruleFor, thresholdsFor, type AccountInfo, type AccountRule } from './account-logic.ts';
 import {
@@ -128,9 +129,13 @@ export default function plugin(bb: BbPluginApi) {
         if (typeof w.label !== 'string' || typeof w.usedPercent !== 'number') continue;
         const used = w.usedPercent;
         const key = `${hostId}|${providerId}|${w.label}`;
+        // A shared reading carries its own time: the same reading seen again is not a new sample of the pace.
+        const observed = Date.parse(text(w.observedAt) ?? text(entry.observedAt) ?? '');
+        const when = Number.isFinite(observed) ? Math.min(observed, at) : at;
+        if ((samples.get(key) ?? []).some(s => s.at >= when)) continue;
         // A drop means the window was reset: start the pace over.
         const list = (samples.get(key) ?? []).filter(s => at - s.at < 60 * 60_000 && s.used <= used);
-        list.push({ at, used });
+        list.push({ at: when, used });
         samples.set(key, list.slice(-40));
       }
     }
@@ -142,7 +147,11 @@ export default function plugin(bb: BbPluginApi) {
     if (running) return running;
     const job = (async () => {
       try {
-        const raw = record(await bb.sdk.system.usageLimits({ hostId, refresh: true, signal: AbortSignal.timeout(20_000) }));
+        const raw = await readUsage({
+          shared: id => bb.sdk.plugins.callRpc({ pluginId: SHARED_USAGE_PLUGIN, method: SHARED_USAGE_METHOD, input: { hostId: id },
+            outputSchema: z.object({ claude: z.unknown() }), signal: AbortSignal.timeout(20_000) }),
+          direct: (id, providerId) => bb.sdk.system.usageLimits({ hostId: id, providerId, refresh: true, signal: AbortSignal.timeout(20_000) }),
+        }, hostId);
         const value = { at: Date.now(), fetchedAt: new Date().toISOString(), raw };
         cache.set(hostId, value);
         remember(hostId, raw, value.at);
@@ -244,7 +253,7 @@ export default function plugin(bb: BbPluginApi) {
     let usage: HostUsage;
     try { usage = await hostUsage(hostId, refresh); }
     catch (error) { return unknown(`машина не ответила: ${message(error)}`); }
-    base.fetchedAt = usage.fetchedAt;
+    base.fetchedAt = text(record(usage.raw[base.providerId]).observedAt) ?? usage.fetchedAt;
     const { windows, error } = windowsOf(usage, hostId, providerId);
     if (error) return unknown(error);
     const account = await accountOf(usage, hostId, providerId);
