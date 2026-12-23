@@ -18,6 +18,7 @@
 // - Запускатель шлёт в локальный сокет моста события ленты и запросы карточки
 //   подтверждения; карточка уходит в runtime как `interaction/request`, ответ —
 //   строкой обратно в сокет.
+import { machineHealth } from './machine-visibility.ts';
 import { appendFileSync, chmodSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -1257,6 +1258,10 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       reply(id, { models: catalogFrom(options), selectedOnlyModels: selectedOnlyFrom(options) });
       return;
     }
+    if (method === 'provider/health') {
+      reply(id, machineHealth(message.params));
+      return;
+    }
     if (method === 'initialized' && id === undefined) {
       for (const inner of inners.values()) inner.loaded.entry.handleLine(line);
       return;
@@ -1266,7 +1271,7 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       await routeThreadCommand(message, line);
       return;
     }
-    // Прочие запросы (provider/health, commands/list, skills/configure …) — мосту Claude.
+    // Прочие запросы (commands/list, skills/configure …) — мосту Claude.
     const inner = inners.get('claude-code');
     if (inner) { inner.loaded.entry.handleLine(line); return; }
     if (id !== undefined) fail(id, loadError ? nativeLoadHint(loadError) : `Каскад подписок: штатный мост не загружен (${method})`);

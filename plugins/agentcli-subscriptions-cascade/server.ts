@@ -18,6 +18,8 @@ import { registerExecutor } from './bridge/server-register.ts';
 import { describeReading, healthFromReading, LimitMonitor, PollGate, readForReturn, readingFromUsageLimits, readingStale } from './limits.ts';
 import { RETIRED } from './bridge/route-service.ts';
 import { checkStep, isAcpStep, limitsReport, tauStateOf, withReadiness, type StepCheck } from './readiness.ts';
+import { foreignMachineRefusal } from './bridge/route-service.ts';
+import { FOREIGN_MACHINE_ENV } from './bridge/machine-visibility.ts';
 import { applyAutoMatches, resolveCell, suggestRows } from './models.ts';
 import { PROVIDER_MODELS_MAX, providerModels, quotaLookupFor, selectedOnlyModels } from './profiles.ts';
 import { revokeSsh, runWizard, wizardPlan, type ExecResult, type ProbeResult, type WizardDeps } from './wizard.ts';
@@ -444,6 +446,14 @@ export default async function plugin(bb: BbPluginApi) {
   function catalogIds(catalog: ProviderCatalog): string {
     return JSON.stringify([catalog.models.map(m => m.id).sort(), catalog.selectedOnly.map(m => m.id).sort()]);
   }
+  // 0.6.29: мост узнаёт, что его машины нет в списке каскада, и BB убирает каскад из выбора на ней.
+  bb.providers.experimental_contributeEnv(PROVIDER_ID, async ({ hostId, threadId }) => {
+    if (threadId !== null) return [];
+    const { config, seeded } = await loadConfig();
+    return !seeded && foreignMachineRefusal(config, hostId)
+      ? [{ name: FOREIGN_MACHINE_ENV, value: '1', reason: 'Машины нет в списке каскада — каскад на ней не предлагается' }] : [];
+  });
+
   function registerCatalog({ models, selectedOnly }: ProviderCatalog) {
     const bridgeModels = (values: typeof models) => values.map(m => ({ ...m, reasoningDiscovery: 'known' }));
     return bb.providers.register({
@@ -464,7 +474,8 @@ export default async function plugin(bb: BbPluginApi) {
       composerActions: ['plan'],
       env: { passthrough: ['CLAUDE_CODE_OAUTH_TOKEN'] },
       extensionKinds: timelineExtensionKinds,
-      maintenance: { health: false, usage: false, installation: false },
+      experimental_visibility: 'installed',
+      maintenance: { health: true, usage: false, installation: false },
       models: { scope: 'host', fallback: models.slice(0, PROVIDER_MODELS_MAX).map(m => ({ id: m.id, displayName: m.displayName, description: m.description, supportedReasoningEfforts: m.supportedReasoningEfforts, defaultReasoningEffort: m.defaultReasoningEffort, isDefault: m.isDefault })) },
       experimental_bridgeOptions: { catalog: bridgeModels(models), selectedOnlyModels: bridgeModels(selectedOnly) },
       deriveProviderOptions: ctx => executor.deriveProviderOptions(ctx) as never,

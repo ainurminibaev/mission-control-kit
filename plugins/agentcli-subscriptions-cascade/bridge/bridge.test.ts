@@ -1,6 +1,7 @@
 // Мост и маршрутизатор: импорт штатного моста (digest, форма), обёртка
 // (initialize, model/list, маршрут по треду, providerId в лимитах, сокет ленты),
 // решение хода с синхронизацией, паспорт треда, перевод тредов в каскад.
+import { providerHealthResultSchema } from '@get-bb/plugin-sdk/provider-bridge';
 import assert from 'node:assert/strict';
 import { BUILTIN_CHAIN_IDS } from '../chain.ts';
 import { createHash } from 'node:crypto';
@@ -464,6 +465,16 @@ test('маршрут: следующая ступень другого пров�
   assert.equal(r.action, 'refuse');
   if (r.action === 'refuse') { assert.match(r.message, /ход повторится автоматически уже на Codex/u); assert.equal(r.retryAs, 'limit'); }
   void fx;
+});
+
+test('0.6.29: provider/health — каскад отвечает сам: чужая машина «не установлен», остальные «готов»', async () => {
+  const { bridge, out } = wrapperFixture({ missing: true });
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'provider/health', params: {} }));
+  bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'provider/health', params: { envVars: { BB_CASCADE_FOREIGN_MACHINE: '1' } } }));
+  await bridge.close();
+  const health = (id: number) => providerHealthResultSchema.parse(out.find(m => m.id === id)!.result) as { health: { status: string } };
+  assert.equal(health(1).health.status, 'ready', 'без Claude на машине каскад виден: ступени могут быть на других');
+  assert.equal(health(2).health.status, 'not_installed');
 });
 
 test('обёртка: model/list без каталога от сервера — профили каскада по умолчанию, а не пустой список', async () => {

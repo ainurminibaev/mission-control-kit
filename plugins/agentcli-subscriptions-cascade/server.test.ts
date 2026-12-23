@@ -238,3 +238,26 @@ test('0.6.27: машина подключилась после снятия сп
   await turn('thr_b');
   assert.ok(lists - before <= 1, 'все машины хода на связи — лишних запросов списка нет');
 });
+
+test('0.6.29: каскад скрывается только на машине вне сохранённого списка', async t => {
+  type Resolve = Parameters<BbPluginApi['providers']['experimental_contributeEnv']>[1];
+  const make = async (saved: boolean) => {
+    let resolve: Resolve | undefined;
+    const fake = setup(undefined, { seed: async bb => {
+      (bb.providers as { experimental_contributeEnv: unknown }).experimental_contributeEnv = (id: string, fn: Resolve) => { if (id === 'subscriptions-cascade') resolve = fn; };
+    } });
+    await fake.started;
+    t.after(() => fake.harness.dispose());
+    if (saved) {
+      const state = await fake.harness.callRpc('state', { refresh: true }) as { config: unknown };
+      await fake.harness.callRpc('saveConfig', { config: state.config });
+    }
+    return async (hostId: string, threadId: string | null = null) => (await resolve!({ hostId, threadId, projectId: null } as never)).map(e => e.name);
+  };
+  const names = await make(true);
+  assert.deepEqual(await names('host_other'), ['BB_CASCADE_FOREIGN_MACHINE']);
+  assert.deepEqual(await names('host_tru'), []);
+  assert.deepEqual(await names('host_mac'), []);
+  assert.deepEqual(await names('host_other', 'thr_1'), [], 'в ход треда признак не попадает');
+  assert.deepEqual(await (await make(false))('host_other'), [], 'настроек ещё нет — не скрываем');
+});

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { CascadeConfig } from './contract.ts';
 import { ACCOUNTS, MAC, TRU, TRU_MAX, config as baseConfig, ok } from './fixtures.ts';
+import { eventsFromOutput } from './failures.ts';
 import { createRouteService, foreignMachineRefusal, type RouteDeps } from './bridge/route-service.ts';
 
 const cfg = (anchor = true): CascadeConfig => {
@@ -38,6 +39,9 @@ test('машины треда нет в каскаде — отказ с под�
   const s = await w.routes.syncTurn({ threadId: 'thr_1', stepId: TRU_MAX, hostId: TRU, phase: 'prepare' });
   assert.equal(s.ok, false);
   assert.match(s.message, /этой машины нет в каскаде/u);
+  // Намеренный отказ не запускает «Фиксер сбоев».
+  assert.deepEqual(eventsFromOutput('routeTurn', r, 'thr_1', 0), []);
+  assert.deepEqual(eventsFromOutput('syncTurn', s, 'thr_1', 0), []);
   assert.deepEqual(w.prepared, []);
 });
 

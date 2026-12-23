@@ -304,6 +304,8 @@ const problemNotes = (notes: unknown): { message: string; machine: string | null
   .map(n => ({ message: n.message as string, machine: typeof n.stage?.machine === 'string' ? n.stage.machine : null }));
 /** Отказы по лимитам — не поломка: каскад ждёт сброса или спрашивает владельца. */
 const LIMIT_REFUSAL = /Каскад подписок → лимиты:/u;
+/** Тред на машине вне каскада — намеренный отказ (foreignMachineRefusal), чинить нечего. */
+const FOREIGN_MACHINE_REFUSAL = /Каскад подписок → машина треда:/u;
 /** Строка ленты об отказе выравнивания реплики после хода (route-service, finishTurn). */
 const REPLICA_NOTE = /^Файлы на .+ не обновлены после хода:/u;
 
@@ -317,10 +319,11 @@ export function eventsFromOutput(method: 'routeTurn' | 'syncTurn' | 'finishTurn'
   if (method === 'routeTurn') {
     if (out.action !== 'refuse' || problems.length === 0) return [];
     const text = typeof out.message === 'string' && out.message ? out.message : problems[0].message;
-    if (LIMIT_REFUSAL.test(text)) return [];
+    if (LIMIT_REFUSAL.test(text) || FOREIGN_MACHINE_REFUSAL.test(text)) return [];
     return [{ kind: 'refusal', text, hostId, threadId, machine: problems.find(p => p.machine)?.machine ?? null, blocking: out.retryable === false, at }];
   }
   if (method === 'syncTurn') {
+    if (typeof out.message === 'string' && FOREIGN_MACHINE_REFUSAL.test(out.message)) return [];
     if (out.ok === false && typeof out.message === 'string' && out.message) return [{ kind: 'sync-error', text: out.message, hostId, threadId, machine: problems.find(p => p.machine)?.machine ?? null, at }];
     return problems.map(p => ({ kind: 'sync-error' as const, text: p.message, hostId, threadId, machine: p.machine, at }));
   }
