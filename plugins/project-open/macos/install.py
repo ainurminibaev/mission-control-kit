@@ -9,11 +9,33 @@ import subprocess
 import sys
 import tempfile
 
+VERSION, BUILD = '0.4.2', '6'
+
+
+def installed_version():
+    """Version of the handler on this Mac; None when there is none (or this is not a Mac)."""
+    info = Path.home() / 'Applications/BB Project Folder.app/Contents/Info.plist'
+    if sys.platform != 'darwin' or not info.is_file():
+        return None
+    with info.open('rb') as stream:
+        plist = plistlib.load(stream)
+    return plist.get('CFBundleShortVersionString', '0') if plist.get('CFBundleIdentifier') == 'app.getbb.project-folder' else None
+
+
+def current(version):
+    return tuple(map(int, version.split('.'))) >= tuple(map(int, VERSION.split('.')))
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, help='optional manual records; without it the existing config.json is kept')
+    parser.add_argument('--applicable', action='store_true', help='exit 0 when this Mac already uses the handler')
+    parser.add_argument('--check', action='store_true', help='exit 0 when the installed handler is not older than this one')
     args = parser.parse_args()
+    if args.applicable or args.check:
+        version = installed_version()
+        print('Installed handler:', version or 'none', '/ this one:', VERSION)
+        return 0 if version and (args.applicable or current(version)) else 1
     if sys.platform != 'darwin':
         raise SystemExit('This installer is for macOS.')
     config = json.loads(args.config.read_text()) if args.config else None
@@ -36,7 +58,7 @@ def main():
         with info.open('rb') as stream:
             plist = plistlib.load(stream)
         plist.update(CFBundleIdentifier='app.getbb.project-folder', CFBundleName='BB Project Folder',
-                     CFBundleShortVersionString='0.4.1', CFBundleVersion='5',
+                     CFBundleShortVersionString=VERSION, CFBundleVersion=BUILD,
                      LSUIElement=True, CFBundleURLTypes=[{'CFBundleURLName': 'BB project folder',
                      'CFBundleURLSchemes': ['bb-project-folder'], 'CFBundleTypeRole': 'Viewer'}])
         folder_icon = Path('/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns')
@@ -66,4 +88,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

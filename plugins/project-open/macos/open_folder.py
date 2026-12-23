@@ -330,10 +330,15 @@ def find_rclone(settings):
     raise ValueError('Не найден установленный rclone.')
 
 
+def rclone_words(words):
+    """rclone splits this option as space-separated CSV: only double quotes group, single quotes do not."""
+    return ' '.join('"' + word.replace('"', '""') + '"' for word in words)
+
+
 def server_command(rclone, profile, port, prefix):
     command = [str(rclone), 'serve', 'webdav', ':sftp:' + str(PurePosixPath(profile['root'])),
                '--config', '/dev/null', '--addr', '127.0.0.1:' + str(port), '--baseurl', prefix,
-               '--sftp-ssh', shlex.join(['/bin/sh', str(ssh_wrapper(profile))]),
+               '--sftp-ssh', rclone_words(['/bin/sh', str(ssh_wrapper(profile))]),
                '--sftp-disable-hashcheck', '--sftp-shell-type', 'unix', '--low-level-retries', '1',
                '--dir-cache-time', '15s', '--vfs-cache-mode', 'writes']
     return command + ['--read-only'] if profile.get('readOnly', False) else command
