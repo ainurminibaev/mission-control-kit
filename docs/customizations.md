@@ -4451,6 +4451,11 @@ SSH-запись подбирается по ключу сервера и зак
 размыкатель на 15 секунд и одна попытка rclone; новые диски `nobrowse`. Без нужных полей
 BB действует прежний `config.json`. Обновление на Mac: `python3 install.py` без `--config`.
 Откат: тег project-open/v0.3.2 и прежняя копия `BB Project Folder.app`.
+Обработчик 0.4.2: rclone разбирает `--sftp-ssh` как CSV через пробел и понимает только двойные
+кавычки. До этого путь с пробелами передавался в одинарных, новое подключение диска всегда падало с
+«Машина недоступна по SSH» (в журнале — `unexpected EOF`), хотя SSH работал; уже подключённый диск
+продолжал открываться. Обновить на каждом Mac: `python3 macos/install.py`, проверить: `--check`.
+Зависимость: rclone (проверено на 1.73.3). Тест: `test_rclone_gets_a_script_path_with_spaces_whole`.
 Тесты: `directory.test.ts`, `macos/test_open_folder.py`.
 С 0.3.6 домашние папки целиком (`/root`, `/home/example`, `/Users/example`) не попадают в
 `machines.json`, даже если проект BB указывает на них (тест `directory.test.ts`).

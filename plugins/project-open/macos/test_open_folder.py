@@ -35,7 +35,7 @@ class FolderRequests(unittest.TestCase):
 
     def test_local_symlinks_cannot_escape_projects(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             root = base / 'projects'; root.mkdir()
             outside = base / 'outside'; outside.mkdir()
             (root / 'link').symlink_to(outside, target_is_directory=True)
@@ -225,6 +225,15 @@ class AutomaticMachines(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(subprocess.run(['/bin/sh', str(script), '-s', 'sftp']).returncode, 255)
         self.assertEqual((self.base / 'runs').read_text().count('run'), 1)
+
+    def test_rclone_gets_a_script_path_with_spaces_whole(self):
+        import csv
+        script = '/Volumes/Disk/Application Support/BB "Project" Folder/State/srv-1.ssh.sh'
+        with mock.patch.object(handler, 'ssh_wrapper', return_value=Path(script)):
+            command = handler.server_command('rclone', {'key': 'srv-1', 'root': '/srv/a'}, 1, 'p')
+        value = command[command.index('--sftp-ssh') + 1]
+        # rclone reads the option as CSV with a space for the separator.
+        self.assertEqual(next(csv.reader([value], delimiter=' ')), ['/bin/sh', script])
 
     def test_files_and_busy_machine_are_explained(self):
         file = self.base / 'a.txt'; file.write_text('x')

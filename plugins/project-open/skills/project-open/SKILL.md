@@ -60,6 +60,9 @@ and config order; the successful one is in `State/<host-id>.alias.json`. On «SS
 разных пользователей» add `"bindings": {"<host-id>":
 "<alias>"}`. Check `Status/*.json` and `State/*.log` in the handler's support folder; do
 not open Finder on the user's Mac as a probe.
+Handler 0.4.2 fixes the quoting of rclone's `--sftp-ssh`: «Машина недоступна по SSH» with
+`unexpected EOF` in the log while plain `ssh` works means an older handler; compare with
+`python3 macos/install.py --check` on that Mac.
 
 ## Каскад подписок
 
