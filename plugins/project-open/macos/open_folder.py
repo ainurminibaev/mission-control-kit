@@ -246,7 +246,8 @@ def candidates(keys, user=None, config=None):
         try:
             options = ssh_options(alias)
             if known_keys(options) & set(keys):
-                way = tuple(options.get(k, '') for k in ('hostname', 'port', 'user', 'proxyjump', 'proxycommand'))
+                way = tuple(options.get(k, '') for k in ('hostname', 'port', 'user', 'proxyjump', 'proxycommand',
+                                                           'bindinterface', 'bindaddress'))
                 # Another entry for the same address may carry another identity file.
                 ways.setdefault((*way, options.get('identityfile', '')), (alias, options.get('user', '')))
         except (OSError, subprocess.SubprocessError, ValueError):
