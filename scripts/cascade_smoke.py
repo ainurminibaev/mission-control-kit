@@ -265,6 +265,16 @@ def static_compat() -> tuple[bool, str]:
     return proc.returncode == 0, ' '.join(tail) or (proc.stdout + proc.stderr)[-300:]
 
 
+def cascade_machines(plugin_config: object) -> set[str]:
+    """Машины из настроек каскада; пусто — настройка по умолчанию или не читается."""
+    try:
+        raw = plugin_config['values']['config'] if isinstance(plugin_config, dict) else None
+        raw = raw.get('value') if isinstance(raw, dict) else raw
+        return {m['hostId'] for m in json.loads(raw)['machines']}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return set()
+
+
 def environment(env_id: str | None) -> dict:
     if not env_id:
         st = bb_json('status')
@@ -283,6 +293,10 @@ def environment(env_id: str | None) -> dict:
 def run_live(args) -> int:
     results: dict[int, tuple[str, list[str]]] = {}
     env = environment(args.environment)
+    machines = cascade_machines(bb_json('plugin', 'config', 'agentcli-subscriptions-cascade'))
+    if machines and env['host'] not in machines:
+        raise RuntimeError(f"машины треда {env['host']} нет в каскаде: с 0.6.28 ход на ней не запускается. "
+                           'Передайте --environment на машине из списка каскада')
     match = bb_json('subscriptions-cascade', 'resolve', args.step).get('match')
     if not match or not str(match.get('profileId', '')).startswith('pin:'):
         raise RuntimeError(f'resolve «{args.step}» не дал закреплённую ступень: {match}')

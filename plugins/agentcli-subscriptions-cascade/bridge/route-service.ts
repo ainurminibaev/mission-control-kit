@@ -514,6 +514,18 @@ export function descendantsEnv(profileId: string): Record<string, string> {
   return { BB_CASCADE_DESCENDANTS: profileId, ...(isSubthreadCodexId(profileId) ? { BB_CASCADE_BRIEF: '/goal + Контекст + Как делать + Критерии приёмки' } : {}) };
 }
 
+/**
+ * 0.6.28: тред открыт на машине, которой нет в списке каскада. Её папку проекта каскад не
+ * синхронизирует: ход молча шёл бы в папке опоры, а ссылки вели бы на пути машины треда.
+ * null — машина в списке (в том числе выключенная), неизвестна или опора не выбрана.
+ */
+export function foreignMachineRefusal(config: CascadeConfig, bridgeHostId: string | null | undefined): string | null {
+  const anchor = anchorHostId(config);
+  if (!anchor || !bridgeHostId || config.machines.some(m => m.hostId === bridgeHostId)) return null;
+  const where = machineLabel(config, anchor);
+  return refusalText('машина треда', `этой машины нет в каскаде — её файлы ход не увидит. Что сделать: создайте тред на ${where} или выберите здесь обычный Claude или Codex.`);
+}
+
 /** «Ход не запущен: Каскад подписок → <источник>: <причина>». */
 export function refusalText(source: string, reason: string): string {
   return `Ход не запущен: Каскад подписок → ${source}: ${reason}`;
@@ -1273,6 +1285,9 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
         return { action: 'refuse', retryable: false, message, notes: [{ kind: 'problem', message: message.slice(0, 300), note: REFUSAL_ACTIONS }] };
       }
 
+      const foreign = foreignMachineRefusal(config, info?.hostId);
+      if (foreign) return { action: 'refuse', retryable: false, message: foreign, notes: [{ kind: 'problem', message: foreign.slice(0, 300) }] };
+
       // 0.3.5: профиль — правило на дерево. Потомок без явного профиля идёт по
       // descendants ближайшего предка; явный выбор — только на этот тред. Деревья
       // без правила — как раньше, по своему профилю.
@@ -1899,6 +1914,8 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       const info = await deps.threadInfo(input.threadId).catch(() => null);
       const anchor = anchorHostId(config);
       const homeHost = info?.hostId ?? stored?.engine.homeHostId;
+      const foreign = input.phase === 'prepare' ? foreignMachineRefusal(config, info?.hostId) : null;
+      if (foreign) return { ok: false, message: foreign, cwd: null, notes: [{ kind: 'problem', message: foreign.slice(0, 300) }] };
       // 0.6.8: отдельная папка треда на машине моста, ступень на ней же — ход в этой папке, без реле.
       if (homeHost && input.hostId === homeHost && await separateFolder(config, input.threadId, info, stored?.workspace ?? info?.workspacePath)) {
         return { ok: true, message: '', cwd: null, notes: [] };
