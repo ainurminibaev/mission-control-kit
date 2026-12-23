@@ -4041,6 +4041,8 @@ BB действует прежний `config.json`. Обновление на Ma
 кавычки. До этого путь с пробелами передавался в одинарных, новое подключение диска всегда падало с
 «Машина недоступна по SSH» (в журнале — `unexpected EOF`), хотя SSH работал; уже подключённый диск
 продолжал открываться. Обновить на каждом Mac: `python3 macos/install.py`, проверить: `--check`.
+Подбор SSH-записи различает `BindInterface`/`BindAddress`: запись, привязанная к интерфейсу,
+больше не вытесняет обычную (`test_entry_bound_to_an_interface_is_another_way`).
 Зависимость: rclone (проверено на 1.73.3). Тест: `test_rclone_gets_a_script_path_with_spaces_whole`.
 Тесты: `directory.test.ts`, `macos/test_open_folder.py`.
 С 0.3.6 домашние папки целиком (`/root`, `/home/example`, `/Users/example`) не попадают в

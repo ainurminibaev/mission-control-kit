@@ -177,6 +177,14 @@ class AutomaticMachines(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'нет SSH'):
                 handler.candidates(['ssh-ed25519 AAAAnone'], None, config)
 
+    def test_entry_bound_to_an_interface_is_another_way(self):
+        # Such an entry may not reach the machine while the plain one does.
+        options = lambda alias: {'hostname': 'x', 'user': 'root', **({'bindinterface': 'en0'} if alias == 'bound' else {})}
+        with mock.patch.object(handler, 'ssh_aliases', return_value=['bound', 'plain', 'twin']), \
+                mock.patch.object(handler, 'ssh_options', side_effect=options), \
+                mock.patch.object(handler, 'known_keys', return_value={self.KEY}):
+            self.assertEqual(handler.candidates([self.KEY], 'root'), ['bound', 'plain'])
+
     def test_account_of_bb_decides_between_entries(self):
         users = {'a': 'admin', 'b': 'root', 'c': 'root'}
         options = lambda alias: {'hostname': alias, 'user': users[alias]}
