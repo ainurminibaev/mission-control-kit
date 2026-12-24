@@ -166,11 +166,38 @@ def profile_for(host, path, settings):
     keys = [k for k in machine.get('hostKeys', []) if isinstance(k, str) and re.fullmatch(r'[a-z0-9@.-]+ [A-Za-z0-9+/=]+', k)]
     if not keys:
         raise Unavailable('У этой машины нет SSH, который можно проверить.' + NO_SSH)
-    alias = settings.get('bindings', {}).get(host) or choose_alias(host, keys, machine.get('user') if isinstance(machine.get('user'), str) else None)
+    alias = settings.get('bindings', {}).get(host) or chosen_in_bb(bb, host) or choose_alias(host, keys, machine.get('user') if isinstance(machine.get('user'), str) else None)
     name = re.sub(r'[^\w .-]+', ' ', str(machine.get('name') or host)).strip(' .') or host
     label = (name[:40] + ' - ' + re.sub(r'[^\w .-]+', ' ', root.name))[:80].strip(' .')
     key = host + '-' + hashlib.sha256(str(root).encode()).hexdigest()[:10]
     return {'mode': 'sftp', 'sshProfile': alias, 'root': str(root), 'label': label, 'key': key, 'hostKeys': sorted(keys)}
+
+
+def chosen_in_bb(bb, host):
+    """The SSH entry picked in the settings of Project Open; nothing there means the automatic choice."""
+    alias = bb['bindings'].get(host) if isinstance(bb.get('bindings'), dict) else None
+    return alias if isinstance(alias, str) and ALIAS.fullmatch(alias) else None
+
+
+def ways(settings, config=None):
+    """For the settings of Project Open: the SSH entries leading to each machine, matched by its host key."""
+    entries = []
+    for alias in ssh_aliases(config or Path.home() / '.ssh/config'):
+        try:
+            options = ssh_options(alias)
+            entries.append((alias, options.get('user', ''), known_keys(options)))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+    found = {}
+    for host, machine in settings['bb'].get('machines', {}).items():
+        keys = set(machine.get('hostKeys', [])) if isinstance(machine, dict) else set()
+        fitting = [{'alias': alias, 'user': user} for alias, user, known in entries if known & keys]
+        try:
+            auto = json.loads(remembered_path(host).read_text())['alias']
+        except (OSError, ValueError, KeyError, TypeError):
+            auto = fitting[0]['alias'] if len(fitting) == 1 else None
+        found[host] = {'entries': fitting, 'auto': auto if any(e['alias'] == auto for e in fitting) else None}
+    return found
 
 
 def settled(host, path, config_path=None, seconds=6):
@@ -518,10 +545,15 @@ def open_folder(url, config_path=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--url', required=True)
+    wanted = parser.add_mutually_exclusive_group(required=True)
+    wanted.add_argument('--url')
+    wanted.add_argument('--ways', action='store_true', help='print the SSH entries of this Mac that lead to the machines of BB')
     parser.add_argument('--config', type=Path)
     parser.add_argument('--no-alert', action='store_true')
     args = parser.parse_args()
+    if args.ways:
+        print(json.dumps(ways(load_settings(args.config)), ensure_ascii=False))
+        return 0
     try:
         print(json.dumps(open_folder(args.url, args.config), ensure_ascii=False))
     except Exception as error:

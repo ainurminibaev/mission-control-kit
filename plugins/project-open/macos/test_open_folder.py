@@ -177,6 +177,29 @@ class AutomaticMachines(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'нет SSH'):
                 handler.candidates(['ssh-ed25519 AAAAnone'], None, config)
 
+    def test_entry_picked_in_bb_wins_over_the_automatic_choice(self):
+        machine = {'name': 'Srv', 'roots': ['/srv/a'], 'hostKeys': [self.KEY], 'user': 'root'}
+        def alias(bindings, manual=None):
+            settings = {'bb': {'self': 'mac', 'machines': {'srv-1': machine}, 'bindings': bindings}, 'bindings': manual or {}}
+            with mock.patch.object(handler, 'choose_alias', return_value='auto'):
+                return handler.profile_for('srv-1', '/srv/a', settings)['sshProfile']
+        self.assertEqual(alias({'srv-1': 'picked'}), 'picked')
+        self.assertEqual(alias({'srv-1': 'picked'}, {'srv-1': 'manual'}), 'manual')
+        for nothing in ({}, None, {'other': 'picked'}, {'srv-1': '-oProxyCommand=x'}, {'srv-1': 1}):
+            self.assertEqual(alias(nothing), 'auto')
+
+    def test_ways_are_listed_for_the_settings(self):
+        keys = {'a': {self.KEY}, 'b': {self.KEY}, 'c': {'ssh-ed25519 AAAAother'}}
+        settings = {'bb': {'machines': {'srv-1': {'hostKeys': [self.KEY]}, 'srv-2': {'hostKeys': ['ssh-ed25519 AAAAother']}, 'srv-3': {}}}}
+        with mock.patch.object(handler, 'ssh_aliases', return_value=list(keys)), \
+                mock.patch.object(handler, 'ssh_options', side_effect=lambda alias: {'user': 'root', 'alias': alias}), \
+                mock.patch.object(handler, 'known_keys', side_effect=lambda options: keys[options['alias']]):
+            found = handler.ways(settings)
+            self.assertEqual([e['alias'] for e in found['srv-1']['entries']], ['a', 'b'])
+            self.assertEqual([found[h]['auto'] for h in ('srv-1', 'srv-2', 'srv-3')], [None, 'c', None])
+            handler.write_json(handler.remembered_path('srv-1'), {'alias': 'b'})
+            self.assertEqual(handler.ways(settings)['srv-1']['auto'], 'b')
+
     def test_entry_bound_to_an_interface_is_another_way(self):
         # Such an entry may not reach the machine while the plain one does.
         options = lambda alias: {'hostname': 'x', 'user': 'root', **({'bindinterface': 'en0'} if alias == 'bound' else {})}

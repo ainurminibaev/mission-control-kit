@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION, BUILD = '0.4.2', '6'
+VERSION, BUILD = '0.4.3', '7'
 
 
 def installed_version():
