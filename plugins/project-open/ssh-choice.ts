@@ -21,5 +21,5 @@ export function withChoice(choices: Choices, mac: string, machine: string, alias
   const machines = alias ? { ...others, [machine]: alias } : others;
   const { [mac]: __, ...macs } = choices;
   const next = Object.keys(machines).length ? { ...macs, [mac]: machines } : macs;
-  return Object.keys(next).length ? JSON.stringify(next, null, 2) : '';
+  return Object.keys(next).length ? JSON.stringify(next) : '';
 }
