@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.70.0",
+  "title": "Project Open: выбор SSH-записи в настройках",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "project-open-handler-0-4-3",
+      "title": "Project Open: выбор SSH-записи в настройках (обработчик 0.4.3)",
+      "component": "project-open",
+      "where": "executors",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "plugins/project-open/macos/install.py",
+        "--applicable"
+      ],
+      "apply": [
+        "{python}",
+        "plugins/project-open/macos/install.py"
+      ],
+      "verify": [
+        "{python}",
+        "plugins/project-open/macos/install.py",
+        "--check"
+      ],
+      "rerun": "Безопасно: приложение заменяется той же версией, config.json сохраняется. На машинах без обработчика шаг не применяется.",
+      "rollback": "Выполнить на Mac plugins/project-open/macos/install.py из предыдущего тега набора."
+    }
+  ]
+}
