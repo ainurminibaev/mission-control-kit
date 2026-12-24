@@ -64,6 +64,11 @@ Handler 0.4.2 fixes the quoting of rclone's `--sftp-ssh`: «Машина нед�
 `unexpected EOF` in the log while plain `ssh` works means an older handler; compare with
 `python3 macos/install.py --check` on that Mac.
 
+The user picks an SSH entry per Mac and machine in the plugin's settings section «SSH-записи для
+Finder» (0.5.0, handler 0.4.3); default is automatic. It is stored in the `sshEntries` setting as
+JSON `{"<mac id>": {"<host id>": "<alias>"}}` and sent to the Mac in `machines.json`. Prefer it
+to editing `config.json` on the Mac. An already mounted disk keeps its connection.
+
 ## Каскад подписок
 
 Тред «Каскада подписок»: в режиме Finder кнопка папки открывает машину свежей копии и общий путь (RPC плагина `threadFolder`), папка добавляется в список обработчика. Режимы «Файлы», рабочее окно и пункт меню «…» штатные; каскад не ответил — как раньше.

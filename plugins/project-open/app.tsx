@@ -8,6 +8,7 @@ import { openNativeTerminal, openNativeWorkspace, openNativeFiles, waitFor } fro
 import { asThreadFolder, finderFolderUrl, folderClientMode } from './folder-target';
 import { addFinderItem, EXPLORER_MENU_EVENT } from './explorer-menu';
 import type { rpcContract } from './server';
+import { SshEntries } from './ssh-entries';
 
 /** Hands the Finder handler on the Mac fresh machines and folders; opening never waits for it. */
 let prepareFinder = () => {};
@@ -307,6 +308,7 @@ export default definePluginApp(app => {
     });
   }
   app.slots.experimental_appOverlay({ id: 'project-controls', component: ProjectControls });
+  app.slots.settingsSection({ id: 'ssh-entries', title: 'SSH-записи для Finder', description: 'Через какую запись ~/.ssh/config Mac подключает папки машины. «Авто» находит её по ключу сервера и проверяет входом.', component: SshEntries });
   app.slots.experimental_appOverlay({ id: 'explorer-menu', component: ExplorerMenu });
   app.composer.customize({ id: 'header-bridge', scopes: ['thread'], banners: [{ id: 'header-bridge', chrome: 'bare', component: HeaderBridge }] });
 });

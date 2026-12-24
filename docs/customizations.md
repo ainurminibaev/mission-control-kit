@@ -4457,6 +4457,12 @@ BB действует прежний `config.json`. Обновление на Ma
 продолжал открываться. Обновить на каждом Mac: `python3 macos/install.py`, проверить: `--check`.
 Подбор SSH-записи различает `BindInterface`/`BindAddress`: запись, привязанная к интерфейсу,
 больше не вытесняет обычную (`test_entry_bound_to_an_interface_is_another_way`).
+Project Open 0.5.0 и обработчик 0.4.3: в настройках плагина есть список «SSH-записи для Finder» — для каждого
+Mac и машины «Авто» или запись из `~/.ssh/config` этого Mac (показаны только записи с ключом этой машины).
+Выбор хранится в настройке `sshEntries` (JSON «Mac → машина → запись», пусто — всё само) и уходит на Mac
+в `machines.json`, поле `bindings`; `config.json` на Mac для этого не нужен, но его `bindings` важнее.
+Действует со следующего подключения диска. Старый обработчик поле не читает и подбирает запись сам.
+Тесты: `ssh-choice.test.ts`, `test_entry_picked_in_bb_wins_over_the_automatic_choice`, `test_ways_are_listed_for_the_settings`.
 Зависимость: rclone (проверено на 1.73.3). Тест: `test_rclone_gets_a_script_path_with_spaces_whole`.
 Тесты: `directory.test.ts`, `macos/test_open_folder.py`.
 С 0.3.6 домашние папки целиком (`/root`, `/home/example`, `/Users/example`) не попадают в
