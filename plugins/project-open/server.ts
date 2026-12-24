@@ -14,7 +14,7 @@ export default function projectOpen(bb: BbPluginApi) {
     placement: { type: 'select', label: 'Где показывать папку и терминал треда', default: 'row', options: ['row', 'menu'],
       experimental_optionLabels: { row: 'Кнопки в строке треда при наведении', menu: 'В меню «…» треда' },
       description: 'В меню «…» кнопки из строк убираются; отдельные действия можно вернуть в строку через Customize actions. В заголовке открытого треда кнопки есть всегда.' },
-    sshEntries: { type: 'string', label: 'SSH-записи, выбранные вручную', default: '', experimental_multiline: true,
+    sshEntries: { type: 'string', label: 'SSH-записи, выбранные вручную', default: '',
       experimental_schema: z.string().refine(text => parseChoices(text) !== null, 'Нужен JSON вида {"<ID Mac>": {"<ID машины>": "<SSH-запись>"}} или пустое поле'),
       description: 'Пусто — всё определяется само. Удобнее менять списком «SSH-записи для Finder» на этой странице.' },
   });
