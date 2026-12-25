@@ -42,6 +42,9 @@
   Ключ: заголовок `x-api-key` из `.bb/21st.env` на Tru (gitignored, записан
   `bb secret request`; выпуск — 21st.dev → Settings → Security). Подробно — раздел
   «Design Studio» в docs/customizations.md.
+  Ключ хранится только на Tru, источник Tru открыт всем проектам и работает с любой
+  машины через каталог; копии ключа на других машинах не нужны. У 21st.dev один
+  ключ на всё: после перевыпуска обновить его на Tru.
 - `.mcp.json` и `.codex/config.toml` в проекте нет; остальные внешние
   инструменты — через каталог инструментов BB, `bb tools sources`.
 
