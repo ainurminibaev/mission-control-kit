@@ -96,9 +96,13 @@ class GitSourceTests(unittest.TestCase):
         if command == 'install':
             if self.source and not self.allow_replace:
                 raise migration.SourceConflict('source conflict')
-            if self.abort_install and args[0] == self.target:
+            # BB 0.52: an explicit "semver:" spec next to --tag-prefix is an error.
+            if '--tag-prefix' in args and '@semver:' in args[0]:
+                raise migration.MigrationError('Use --tag-prefix or an explicit "semver:" spec, not both.')
+            bare = self.target.replace('@semver:', '@', 1)
+            if self.abort_install and args[0] == bare:
                 raise migration.MigrationError('git build failed')
-            self.source = self.git if args[0] == self.target else self.path
+            self.source = self.git if args[0] == bare else self.path
             self.version = '0.1.0'
             return
         self.fail(f'Unexpected BB command {command}')

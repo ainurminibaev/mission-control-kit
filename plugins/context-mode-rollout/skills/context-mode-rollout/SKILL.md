@@ -97,6 +97,9 @@ app-server (`bb thread stop`).
 - Куда: тред из настройки `notifyThread`; пусто — действующий разговор личного
   помощника (Telegram-мост BB); моста нет — уведомление BB. Выключить:
   `bb plugin config context-mode-rollout set notify false`.
+- Не сообщать об отдельных машинах (0.5.1): `bb plugin config context-mode-rollout set
+  quietMachines "Имя1, Имя2"` (имена или ID). Попытки обновления и строка в списке
+  версий остаются.
 - Отключённая машина со старой версией — не проблема: обновится, когда
   подключится. Последняя известная версия при этом сохраняется.
 - Хуки Codex: состояние отвечает сам Codex (`codex app-server`, `hooks/list`,

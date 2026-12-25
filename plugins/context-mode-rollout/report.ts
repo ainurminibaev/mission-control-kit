@@ -50,6 +50,12 @@ export function describe(hostId: string, s: StoredHost | undefined, host: { name
 /** Sent marks: `<host>:<kind>` → when. */
 export type Sent = Record<string, number>;
 
+/** Machines the owner does not want to hear about: names or IDs separated by commas or new lines. */
+export function quietList(text: unknown): (m: Pick<Machine, 'hostId' | 'name'>) => boolean {
+  const names = new Set((typeof text === 'string' ? text : '').split(/[,;\n]/u).map(s => s.trim().toLowerCase()).filter(Boolean));
+  return m => names.has(m.hostId.toLowerCase()) || names.has(m.name.trim().toLowerCase());
+}
+
 /** Problems to tell now, and the marks to keep: one message per problem, a reminder in a week, forgotten when solved. */
 export function dueAlerts(machines: readonly Machine[], sent: Sent, now: number): { due: Machine[]; keep: Sent; next: Sent } {
   const keep: Sent = {};

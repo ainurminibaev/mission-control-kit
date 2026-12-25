@@ -4,7 +4,7 @@ import { hostContract, rpcContract } from './contract.ts';
 import { bbAgentsFrom, type BbAgent } from './agents.ts';
 import { z } from 'zod';
 import { VERSION_RE, pickCandidates, shouldRun, type Candidate } from './logic.ts';
-import { alertText, describe, dueAlerts, isOffline, type Machine, type Sent, type StoredHost } from './report.ts';
+import { alertText, describe, dueAlerts, isOffline, quietList, type Machine, type Sent, type StoredHost } from './report.ts';
 
 const TICK_MS = 2 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30 * 60 * 1000;
@@ -28,6 +28,7 @@ export default function plugin(bb: BbPluginApi) {
     version: { type: 'string', label: 'Версия context-mode: latest — актуальная с npm (после выдержки), или конкретная X.Y.Z (более новую не откатываем)', default: 'latest' },
     minAgeDays: { type: 'number', label: 'Выдержка нового релиза перед раскаткой, дней (для latest)', default: 2 },
     notify: { type: 'boolean', label: 'Сообщать, если на машине context-mode не обновляется или хуки Codex ждут разрешения', default: true },
+    quietMachines: { type: 'string', label: 'О каких машинах не сообщать: имена или ID через запятую (в списке версий они остаются)', default: '' },
     notifyThread: { type: 'string', label: 'Тред для этих сообщений (thr_…). Пусто — личный помощник в Telegram, а без него уведомление BB', default: '' },
   });
   const host = bb.hosts.experimental_client({ contract: hostContract });
@@ -129,10 +130,12 @@ export default function plugin(bb: BbPluginApi) {
   }
 
   async function alertOwner(): Promise<void> {
-    if (((await settings.get()) as { notify?: unknown }).notify === false) return;
+    const { notify, quietMachines } = (await settings.get()) as { notify?: unknown; quietMachines?: unknown };
+    if (notify === false) return;
+    const quiet = quietList(quietMachines);
     const report = await machines();
     const sent = ((await kv.get(SENT_KEY)) as Sent | undefined) ?? {};
-    const { due, keep, next } = dueAlerts(report.machines, sent, Date.now());
+    const { due, keep, next } = dueAlerts(report.machines.filter(m => !quiet(m)), sent, Date.now());
     let marks = keep;
     if (due.length) {
       try { await deliver(alertText(due, report.target)); marks = next; } catch (error) { bb.log.warn(`сообщение владельцу не ушло: ${errText(error)}`); }

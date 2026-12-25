@@ -65,4 +65,6 @@ test('без Telegram-моста — уведомление BB; неотправ
   assert.ok(!failed.marks || Object.keys(failed.marks).length === 0);
   const off = await run({ settings: { notify: false } });
   assert.equal(off.sent.length + off.pushed.length, 0);
+  const quiet = await run({ settings: { quietMachines: 'Полная' } });
+  assert.equal(quiet.sent.length + quiet.pushed.length, 0);
 });

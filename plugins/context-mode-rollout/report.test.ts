@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GRACE_MS, REMIND_MS, alertText, describe, dueAlerts, explain, type StoredHost } from './report.ts';
+import { GRACE_MS, REMIND_MS, alertText, describe, dueAlerts, explain, quietList, type StoredHost } from './report.ts';
 import { shouldRun } from './logic.ts';
 
 const NOW = 1_800_000_000_000;
@@ -40,6 +40,12 @@ test('одно сообщение на проблему, напоминание 
   assert.equal(dueAlerts([m], first.next, NOW + HOUR).due.length, 0);
   assert.equal(dueAlerts([m], first.next, NOW + REMIND_MS).due.length, 1);
   assert.deepEqual(dueAlerts([at(host())], first.next, NOW).next, {});
+});
+
+test('машины, о которых не сообщать: имя без учёта регистра или ID, остальные не затронуты', () => {
+  const quiet = quietList(' windows, h_ua\n');
+  assert.deepEqual([{ hostId: 'h_w', name: 'Windows' }, { hostId: 'h_ua', name: 'UA' }, { hostId: 'h_t', name: 'Tru' }].map(quiet), [true, true, false]);
+  assert.equal(quietList(undefined)({ hostId: '', name: '' }), false);
 });
 
 test('пока хуки ждут, машина перепроверяется раз в час', () => {

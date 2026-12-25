@@ -368,6 +368,9 @@ def prebuild(plugin_id, version_range):
 
 
 def install(plugin_id, desired, previous, allow_remove, *options):
+    # BB 0.52 refuses an explicit "semver:" spec next to --tag-prefix; the bare range means the same.
+    if '--tag-prefix' in options:
+        desired = desired.replace('@semver:', '@', 1)
     start = time.monotonic()
     try:
         try:
