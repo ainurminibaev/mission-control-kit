@@ -107,12 +107,13 @@ const server = (() => {
   } catch { return null; }
 })();
 
-test('MCP probe calls ctx_execute: without --agent 2.x refuses calls, with it the call works', { skip: server ? false : 'context-mode не установлен' }, async () => {
+test('MCP probe calls ctx_execute: with --agent the call works; without it — an answer or a clear refusal', { skip: server ? false : 'context-mode не установлен' }, async () => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'cmr-probe-')));
   // Clean env as agy gives the server: an agent session's CLAUDE_PROJECT_DIR would stand in for --agent.
   const env = { PATH: process.env.PATH, HOME: process.env.HOME };
   try {
     assert.ok(await probeMcp({ command: process.execPath, args: [server!, '--agent', MCP_AGENT_ID] }, 'agy', env, cwd) > 0);
-    await assert.rejects(probeMcp({ command: process.execPath, args: [server!] }, 'agy', env, cwd), /ctx_execute: .*--agent/u);
+    // 2.2.x up to 2.2.7 refused a call without --agent, 2.2.24 answers it: either is fine, a hang or another error is not.
+    await probeMcp({ command: process.execPath, args: [server!] }, 'agy', env, cwd).catch(error => assert.match(String(error), /ctx_execute: .*--agent/u));
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });

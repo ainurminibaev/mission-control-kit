@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { buildPrompt, compareTags, newerThan, parseRepository, parseTag, stableReleases, type LocalStatus, type Release } from "./releases.ts";
+import { toolLines } from "./tools.ts";
 
 const run = promisify(execFile);
 const ReleaseSchema = z.object({ tag: z.string(), title: z.string(), notes: z.string(), url: z.string(), publishedAt: z.string() });
@@ -74,7 +75,14 @@ const StartSchema = z.object({ threadId: z.string(), existing: z.boolean(), tag:
 const ComposeSchema = z.object({ tag: z.string(), threadId: z.string().nullable(), projectId: z.string().nullable(),
   hostId: z.string().nullable(), prompt: z.string().nullable() });
 const FullStatusSchema = StatusSchema.extend({ job: JobSchema.nullable().default(null), untested: z.array(UntestedSchema).default([]) });
+/** Tools on the machines, as their own plugins report them. Read tolerantly: another version may add fields. */
+const MachineToolsSchema = z.object({ name: z.string(), target: z.string(), machines: z.array(z.object({
+  hostId: z.string(), name: z.string(), connected: z.boolean(), version: z.string().nullable(), checkedAt: z.number(),
+  state: z.string(), hooks: z.string().nullable(), problems: z.array(z.object({ text: z.string() })) })) });
+export type MachineTools = z.infer<typeof MachineToolsSchema>;
 export const rpcContract = defineRpcContract({
+  /** context-mode versions per machine; null without the context-mode-rollout plugin (or before its 0.5.0). */
+  tools: { input: z.null(), output: MachineToolsSchema.nullable() },
   status: { input: z.null(), output: FullStatusSchema },
   check: { input: z.null(), output: FullStatusSchema },
   compose: { input: z.null(), output: ComposeSchema },
@@ -515,7 +523,14 @@ export default async function configUpdates(bb: BbPluginApi) {
     }
   });
 
-  bb.rpc.register(rpcContract, { status: () => status, check, compose, plan, update });
+  async function tools(): Promise<MachineTools | null> {
+    try {
+      const summary = await bb.sdk.plugins.callRpc({ pluginId: "context-mode-rollout", method: "summary", input: null, outputSchema: MachineToolsSchema.omit({ name: true }) });
+      return { name: "context-mode", ...summary };
+    } catch { return null; }
+  }
+
+  bb.rpc.register(rpcContract, { status: () => status, check, compose, plan, update, tools });
   bb.background.schedule("check-releases", "17 */6 * * *", async () => { await check(); });
   bb.background.service("update-job", {
     async start(signal) {
@@ -561,6 +576,7 @@ export default async function configUpdates(bb: BbPluginApi) {
           : `Последнее обновление кнопкой до ${result.job.tag}: ${result.job.state === "done" ? "готово" : `не завершено — ${result.job.error ?? `осталось шагов ${result.job.remaining}`}`}.`] : []),
         target ? `Доступно: ${target.tag}${target.title === target.tag ? "" : ` — ${target.title}`}, опубликован ${target.publishedAt.slice(0, 10)} (${result.commit?.slice(0, 12)}); к применению: ${result.pending.map((r) => r.tag).join(", ")}`
           : result.okAt && !result.error ? "Новых стабильных релизов нет." : "",
+        ...toolLines(await tools()),
       ].filter(Boolean);
       return { exitCode: result.error ? 1 : 0, stdout: lines.join("\n") + "\n" };
     },

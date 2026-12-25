@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import type { rpcContract, UpdatePlan, UpdateStatus } from "./server";
+import type { MachineTools, rpcContract, UpdatePlan, UpdateStatus } from "./server";
+import { machineNote } from "./tools";
 import { announcedTag, steadyLine } from "./releases";
 
 const REMIND_MS = 24 * 3_600_000;
@@ -170,6 +171,22 @@ function Summary({ status }: { status: UpdateStatus }) {
 
 const button = "inline-flex h-8 items-center rounded-md border border-border px-3 text-sm font-medium hover:bg-muted disabled:opacity-50";
 
+/** context-mode on every machine: the version there and what needs attention. */
+function Tools() {
+  const rpc = useRpc<typeof rpcContract>();
+  const [tools, setTools] = useState<MachineTools | null>(null);
+  useEffect(() => { rpc.call("tools").then(setTools).catch(() => setTools(null)); }, [rpc]);
+  if (!tools || tools.machines.length === 0) return null;
+  return <div className="space-y-1 rounded-lg border border-border p-3 text-xs" data-config-updates-tools>
+    <p className="text-sm font-medium">{tools.name} на машинах <span className="font-normal text-muted-foreground">· актуальная {tools.target}, обновляется само</span></p>
+    <ul className="space-y-0.5">{tools.machines.map((machine) => {
+      const note = machineNote(machine, tools.target);
+      return <li key={machine.hostId} className={machine.problems.length ? "text-destructive" : ""}>
+        <b className="font-medium">{machine.name}</b>: {machine.version ?? "—"}{note && ` — ${note}`}</li>;
+    })}</ul>
+  </div>;
+}
+
 function Section() {
   const { status, busy, check, start } = useUpdates();
   if (!status) return <p className="text-sm text-muted-foreground">Загрузка…</p>;
@@ -178,6 +195,7 @@ function Section() {
     <Summary status={status} />
     {status.untested.length > 0 && <Untested items={status.untested} />}
     <Job status={status} start={() => { void start(); }} />
+    <Tools />
     {status.remaining > 0 && <p className="text-muted-foreground">Предыдущее обновление применено частично, осталось шагов: {status.remaining}.</p>}
     {status.repository && <p className="text-xs text-muted-foreground">Репозиторий: {status.repository}</p>}
     {status.error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-destructive">

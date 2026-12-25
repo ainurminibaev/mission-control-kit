@@ -128,6 +128,8 @@ export function chooseCandidate(candidates: Candidate[], nodeVersion: string): C
 export interface HostRecord {
   lastRunAt: number;
   ok: boolean;
+  /** 0.5.0: Codex hooks wait for the user: look again hourly, so an approval is noticed the same day. */
+  hooksWaiting?: boolean;
 }
 
 export const RECHECK_MS = 24 * 60 * 60 * 1000;
@@ -140,5 +142,5 @@ export function shouldRun(record: HostRecord | undefined, justConnected: boolean
   const age = now - record.lastRunAt;
   if (!record.ok) return age >= RETRY_MS || (justConnected && age >= RECONNECT_MIN_MS);
   if (justConnected) return age >= RECONNECT_MIN_MS;
-  return age >= RECHECK_MS;
+  return age >= (record.hooksWaiting ? RETRY_MS : RECHECK_MS);
 }

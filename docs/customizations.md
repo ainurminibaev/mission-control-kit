@@ -255,6 +255,20 @@ Context Mode подключается отдельно в пользовател
   Навык: `plugins/context-mode-rollout/skills/`.
 - Не проверено: Windows и машина с npm, у которого глобальный каталог не
   доступен на запись (ожидается `error` с просьбой ручной установки).
+- 0.5.0: сообщает владельцу о машине, где context-mode не обновляется дольше двух
+  часов, где старый Node держит старую версию или где хуки Codex ждут разрешения
+  (одно сообщение на проблему, напоминание через неделю). Адрес: настройка
+  `notifyThread`, иначе разговор помощника из RPC `status` плагина
+  `telegram-projects` (`chatBindings`, `topicId` 0), иначе `notifications.send`
+  плагина `push-notifications`. Доверие хуков — `hooks/list` из `codex
+  app-server` (поля `command`, `eventName`, `enabled`, `isManaged`,
+  `trustStatus`; проверено на Codex 0.180.0), только чтение; непонятный ответ —
+  «не удалось узнать», не «разрешены». Новых процессов `bb` нет: всё через SDK в
+  имеющемся цикле раз в 2 минуты; `codex app-server` — один запуск на проверку машины.
+- Config Updates 0.5.0 показывает версии context-mode по машинам в разделе
+  «Обновления доработок» и в `bb config-updates status` через RPC `summary`; нет
+  плагина или он старше 0.5.0 — блока просто нет. Тесты: `report.test.ts`,
+  `codex-hooks.test.ts`, `server.test.ts`, `config-updates/tools.test.ts`.
 
 Установка, обновление и восстановление:
 

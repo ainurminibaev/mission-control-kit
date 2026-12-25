@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
 import { BB_ENV_VARS, codexEnv } from './codex-env.ts';
+import { readCodexHooks } from './codex-hooks.ts';
 import { hostContract, type EnsureResult } from './contract.ts';
 import { AGY_RULES } from './agy-rules.ts';
 import { MCP_AGENT_ID, baseName, homeFromWrapper, parseSetupList, planAgent, type BbAgent } from './agents.ts';
@@ -201,6 +202,12 @@ export default experimental_defineHostEntry({
         if (step.status === 'FAIL') return fail(`Codex env_vars: ${step.message}`);
         if (step.status === 'WARN') result.message = `Codex env_vars: ${step.message}`;
         if (step.changed) result.state = 'installed';
+      }
+
+      // 0.5.0: Codex skips new or changed hooks until the user allows them; read-only.
+      if (setupClis.includes('codex')) {
+        const codexBin = await which('codex', env.PATH!);
+        result.codexHooks = codexBin ? await readCodexHooks(codexBin, { env, cwd: homedir(), signal, shell: WIN }) : null;
       }
 
       // MCP-only agents (Antigravity, Cursor): point their user-level MCP config at this install's

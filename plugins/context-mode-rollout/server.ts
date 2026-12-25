@@ -1,8 +1,10 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { PluginCliError, cliCommand, defineCli } from '@get-bb/plugin-sdk';
-import { hostContract, type EnsureResult } from './contract.ts';
+import { hostContract, rpcContract } from './contract.ts';
 import { bbAgentsFrom, type BbAgent } from './agents.ts';
-import { VERSION_RE, pickCandidates, shouldRun, type Candidate, type HostRecord } from './logic.ts';
+import { z } from 'zod';
+import { VERSION_RE, pickCandidates, shouldRun, type Candidate } from './logic.ts';
+import { alertText, describe, dueAlerts, isOffline, type Machine, type Sent, type StoredHost } from './report.ts';
 
 const TICK_MS = 2 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30 * 60 * 1000;
@@ -12,8 +14,11 @@ const REGISTRY_URL = 'https://registry.npmjs.org/context-mode';
 const REGISTRY_TTL_MS = 60 * 60 * 1000;
 const KEY = 'host:';
 const TARGET_KEY = 'target';
+const SENT_KEY = 'alerts-sent';
 
-interface Stored extends HostRecord { hostName: string; result: EnsureResult | null; error: string | null; /** Releases rolled back on this host. */ bad?: string[] }
+type Stored = StoredHost;
+const loose = z.object({}).passthrough();
+const bridgeStatus = z.object({ chatBindings: z.array(z.object({ topicId: z.number().optional(), threadId: z.string().nullish() }).passthrough()) }).passthrough();
 
 const errText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -22,6 +27,8 @@ export default function plugin(bb: BbPluginApi) {
     autoInstall: { type: 'boolean', label: 'Автоматически ставить и чинить context-mode на подключённых машинах', default: true },
     version: { type: 'string', label: 'Версия context-mode: latest — актуальная с npm (после выдержки), или конкретная X.Y.Z (более новую не откатываем)', default: 'latest' },
     minAgeDays: { type: 'number', label: 'Выдержка нового релиза перед раскаткой, дней (для latest)', default: 2 },
+    notify: { type: 'boolean', label: 'Сообщать, если на машине context-mode не обновляется или хуки Codex ждут разрешения', default: true },
+    notifyThread: { type: 'string', label: 'Тред для этих сообщений (thr_…). Пусто — личный помощник в Telegram, а без него уведомление BB', default: '' },
   });
   const host = bb.hosts.experimental_client({ contract: hostContract });
   const kv = bb.storage.kv;
@@ -90,6 +97,49 @@ export default function plugin(bb: BbPluginApi) {
     }
   }
 
+  /** When the current run of failures began (records before 0.5.0 have no mark: their last run). */
+  const failingSince = (prev: Stored | undefined) => prev?.failingSince ?? (prev && !prev.ok && !isOffline(prev.error) ? prev.lastRunAt : Date.now());
+
+  async function machines(): Promise<{ target: string; machines: Machine[] }> {
+    const [{ version }, hosts] = await Promise.all([target(), bb.sdk.hosts.list()]);
+    const now = Date.now();
+    return { target: version, machines: await Promise.all(hosts.map(async h =>
+      describe(h.id, (await kv.get(KEY + h.id)) as Stored | undefined, { name: h.name, connected: h.status === 'connected' }, version, now))) };
+  }
+
+  /** The assistant conversation that reaches the owner in Telegram, as the Telegram bridge reports it now; null without one. */
+  async function ownerThread(): Promise<string | null> {
+    const configured = String(((await settings.get()) as { notifyThread?: unknown }).notifyThread ?? '').trim();
+    if (configured) return configured;
+    try {
+      const status = await bb.sdk.plugins.callRpc({ pluginId: 'telegram-projects', method: 'status', input: null, outputSchema: bridgeStatus });
+      return status.chatBindings.find(b => b.topicId === 0 && b.threadId)?.threadId ?? null;
+    } catch { return null; }
+  }
+
+  async function deliver(text: string): Promise<void> {
+    const threadId = await ownerThread();
+    if (threadId) {
+      const message = `Владельцу в Telegram от BB / Context Mode Rollout (автоматическая проверка, отвечать треду не нужно)\n\n${text}`;
+      await bb.sdk.threads.send({ threadId, mode: 'auto', input: [{ type: 'text', text: message, mentions: [] }] });
+      return;
+    }
+    const [title = '', ...body] = text.split('\n');
+    await bb.sdk.plugins.callRpc({ pluginId: 'push-notifications', method: 'notifications.send', input: { title: title.slice(0, 80), body: body.join(' ').slice(0, 180) }, outputSchema: loose });
+  }
+
+  async function alertOwner(): Promise<void> {
+    if (((await settings.get()) as { notify?: unknown }).notify === false) return;
+    const report = await machines();
+    const sent = ((await kv.get(SENT_KEY)) as Sent | undefined) ?? {};
+    const { due, keep, next } = dueAlerts(report.machines, sent, Date.now());
+    let marks = keep;
+    if (due.length) {
+      try { await deliver(alertText(due, report.target)); marks = next; } catch (error) { bb.log.warn(`сообщение владельцу не ушло: ${errText(error)}`); }
+    }
+    if (JSON.stringify(marks) !== JSON.stringify(sent)) await kv.set(SENT_KEY, marks);
+  }
+
   async function ensure(hostId: string, hostName: string, apply: boolean, verify: boolean): Promise<Stored> {
     if (busy.has(hostId)) throw new PluginCliError(`на ${hostName} проверка уже идёт`, { code: 'busy' });
     busy.add(hostId);
@@ -104,13 +154,16 @@ export default function plugin(bb: BbPluginApi) {
       if (result.failedVersion) bad.add(result.failedVersion);
       // The server compares `offered` with the newest release; report the unfiltered one so a skipped bad release does not re-trigger.
       result.offered = all[0]!.version;
-      const stored: Stored = { hostName, lastRunAt: Date.now(), ok: result.state !== 'error', result, error: null, bad: [...bad] };
+      const failed = result.state === 'error';
+      const stored: Stored = { hostName, lastRunAt: Date.now(), ok: !failed, result, error: null, bad: [...bad], failingSince: failed ? failingSince(prev) : null };
       if (apply) await kv.set(KEY + hostId, stored);
       bb.log.info(`${hostName}: ${result.state} — ${result.message}`);
       return stored;
     } catch (error) {
       const prev = (await kv.get(KEY + hostId).catch(() => undefined)) as Stored | undefined;
-      const stored: Stored = { hostName, lastRunAt: Date.now(), ok: false, result: null, error: errText(error), bad: prev?.bad ?? [] };
+      // The last known result stays: a machine that went away still has the version it had.
+      const text = errText(error);
+      const stored: Stored = { hostName, lastRunAt: Date.now(), ok: false, result: prev?.result ?? null, error: text, bad: prev?.bad ?? [], failingSince: isOffline(text) ? prev?.failingSince ?? null : failingSince(prev) };
       if (apply) await kv.set(KEY + hostId, stored);
       bb.log.warn(`${hostName}: ${stored.error}`);
       return stored;
@@ -138,11 +191,12 @@ export default function plugin(bb: BbPluginApi) {
               const justConnected = !first && !online.has(h.id);
               // A new target version (release passed the quarantine) rolls out at once, not at the daily check.
               const newTarget = record?.ok === true && record.result !== null && record.result.offered !== version;
-              if (newTarget || shouldRun(record, justConnected, Date.now())) void ensure(h.id, h.name, true, false).catch(() => undefined);
+              if (newTarget || shouldRun(record && { ...record, hooksWaiting: record.result?.codexHooks?.status === 'waiting' }, justConnected, Date.now())) void ensure(h.id, h.name, true, false).catch(() => undefined);
             }
           }
           online = now;
           first = false;
+          await alertOwner();
         } catch (error) {
           bb.log.warn(`tick failed: ${errText(error)}`);
         }
@@ -154,13 +208,14 @@ export default function plugin(bb: BbPluginApi) {
     },
   });
 
+  const HOOKS = { trusted: 'разрешены', waiting: 'ждут разрешения', missing: 'не зарегистрированы', unknown: 'не удалось узнать' };
   const line = (s: Stored) => {
     const when = new Date(s.lastRunAt).toISOString().replace('T', ' ').slice(0, 16);
-    if (!s.result) return `${s.hostName}: ошибка вызова (${when}) — ${s.error}`;
+    if (s.error !== null || !s.result) return `${s.hostName}: ошибка вызова (${when}) — ${s.error}${s.result?.versionAfter ? `; раньше стоял context-mode ${s.result.versionAfter}` : ''}`;
     const r = s.result;
     const agents = r.agents.map(a => `${a.id}=${a.status}${a.detail ? ` (${a.detail})` : ''}`).join(' ');
     const skipped = s.bad?.length ? ` (пропущены после отката: ${s.bad.join(', ')})` : '';
-    return `${s.hostName}: ${r.state} (${when}) context-mode ${r.versionAfter ?? '—'}, Node ${r.nodeVersion ?? '—'} [${agents || r.clis.join(',') || 'нет CLI'}] — ${r.message}${skipped}`;
+    return `${s.hostName}: ${r.state} (${when}) context-mode ${r.versionAfter ?? '—'}, Node ${r.nodeVersion ?? '—'} [${agents || r.clis.join(',') || 'нет CLI'}] — ${r.message}${skipped}${r.codexHooks ? `; хуки Codex: ${HOOKS[r.codexHooks.status]}${r.codexHooks.waiting.length ? ` (${r.codexHooks.waiting.join(', ')})` : ''}` : ''}`;
   };
 
   const resolveHosts = async (machine: string | undefined) => {
@@ -173,6 +228,8 @@ export default function plugin(bb: BbPluginApi) {
 
   const machineOpt = { type: 'string', description: 'ID или имя машины (по умолчанию все подключённые)' } as const;
   const jsonOpt = { type: 'boolean', description: 'JSON' } as const;
+
+  bb.rpc.register(rpcContract, { summary: () => machines() });
 
   bb.cli.register(
     defineCli({

@@ -19,8 +19,22 @@ export const resultSchema = z.object({
   actions: z.array(z.string()),
   /** `detail` (0.4.3): home, rules, «не поддерживается», «нет на машине», «вне BB». */
   agents: z.array(z.object({ id: z.string(), status: z.string(), changes: z.number(), detail: z.string().optional() })),
+  /** 0.5.0: does Codex run context-mode's hooks here; absent — not asked (no Codex, or the check failed earlier). */
+  codexHooks: z.object({ status: z.enum(['trusted', 'waiting', 'missing', 'unknown']), waiting: z.array(z.string()), detail: z.string().nullable() }).nullable().optional(),
 });
 export type EnsureResult = z.infer<typeof resultSchema>;
+
+/** 0.5.0: versions per machine for other plugins (the update card of config-updates reads it). */
+export const summarySchema = z.object({
+  target: z.string(),
+  machines: z.array(z.object({
+    hostId: z.string(), name: z.string(), connected: z.boolean(), version: z.string().nullable(), checkedAt: z.number(),
+    state: z.enum(['ok', 'problem', 'no-agents', 'unknown']),
+    hooks: z.enum(['trusted', 'waiting', 'missing', 'unknown']).nullable(),
+    problems: z.array(z.object({ kind: z.enum(['failed', 'outdated', 'hooks']), text: z.string() })),
+  })),
+});
+export const rpcContract = defineRpcContract({ summary: { input: z.null(), output: summarySchema } });
 
 export const hostContract = defineRpcContract({
   ensure: {
