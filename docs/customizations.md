@@ -262,7 +262,8 @@ Context Mode подключается отдельно в пользовател
   `telegram-projects` (`chatBindings`, `topicId` 0), иначе `notifications.send`
   плагина `push-notifications`. Доверие хуков — `hooks/list` из `codex
   app-server` (поля `command`, `eventName`, `enabled`, `isManaged`,
-  `trustStatus`; проверено на Codex 0.180.0), только чтение; непонятный ответ —
+  `trustStatus`; проверено на Codex 0.180.0); доверие своим хукам ставит сам
+  `context-mode setup --yes`, проверка его только читает; непонятный ответ —
   «не удалось узнать», не «разрешены». Новых процессов `bb` нет: всё через SDK в
   имеющемся цикле раз в 2 минуты; `codex app-server` — один запуск на проверку машины.
 - Config Updates 0.5.0 показывает версии context-mode по машинам в разделе

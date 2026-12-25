@@ -1,6 +1,7 @@
 // 0.5.0: does Codex run context-mode's hooks here? Codex skips a new or changed hook silently until
 // the user allows it. Codex itself answers through `hooks/list` of its app-server (trustStatus);
-// this only reads: the decision to trust a hook stays with the user.
+// this only reads. context-mode's own `setup --yes` records trust for its hooks; what is still
+// untrusted after it is left to the user.
 import { spawn } from 'node:child_process';
 
 export interface CodexHooks {

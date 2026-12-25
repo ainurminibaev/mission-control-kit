@@ -163,7 +163,7 @@ export default experimental_defineHostEntry({
         const s = r.code === 0 && b ? (setupClis.length ? await run(b, ['setup', '--yes', '--no-input', '--agents', setupClis.join(','), '--json'], env, 15 * 60_000, signal) : { code: 0, stdout: '', stderr: '' }) : null;
         result.versionAfter = await version_();
         const back = s?.code === 0 && result.versionAfter === prev;
-        return fail(`${why}; ${back ? `откатил на ${prev}, она работает` : `откат на ${prev} не удался — нужна ручная проверка`}`);
+        return fail(`${why}; ${back ? `откатил на ${prev}; проверьте, что память сессий пишется (~/.context-mode/hook-errors.log): новая версия могла обновить базу` : `откат на ${prev} не удался — нужна ручная проверка`}`);
       };
 
       const bin = (await which('context-mode', env.PATH!))!;
