@@ -134,6 +134,15 @@
       "sha256": "fea131aa6a4a8813e401c112a10371737c3de8674cc5c00a731159f5e5ade90e",
       "files": 13,
       "omittedFiles": 5
+    },
+    "research-visuals": {
+      "repo": "https://github.com/google-gemini/demolab",
+      "commit": "19edd061dae1c4d792928177b7b8a16f0de8e7b6",
+      "path": "skills/research-visuals",
+      "license": "Apache-2.0",
+      "sha256": "a9ee11a632551e0352251ae363b2eb3fa83f290dfeefd6912806d87b9a848035",
+      "files": 2,
+      "omittedFiles": 2
     }
   }
 }

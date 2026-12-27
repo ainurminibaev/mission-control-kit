@@ -45,6 +45,17 @@ class DesignStudioTest(unittest.TestCase):
         for must in ("impeccable", "hallmark", "taste-skill", "ui-ux-pro-max", "frontend-slides", "unslop", "motionmaxxing"):
             self.assertIn(f"`{must}`", routes, must)
 
+    def test_research_visuals_uses_our_generator(self):
+        copy = SKILL / "vendor" / "research-visuals"
+        self.assertTrue((copy / "LICENSE").is_file())
+        # nothing in the pinned copy can call Google
+        self.assertEqual([p.name for p in copy.rglob("*.py")], [])
+        self.assertFalse((copy / "references").exists())
+        row = next(l for l in (SKILL / "references" / "routes.md").read_text().splitlines() if "`research-visuals`" in l)
+        self.assertIn("report-visuals.md", row)
+        self.assertIn("image_generate", row)
+        self.assertIn("HTML/SVG", row)
+
 
 if __name__ == "__main__":
     unittest.main()

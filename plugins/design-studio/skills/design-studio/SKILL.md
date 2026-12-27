@@ -3,13 +3,13 @@ name: design-studio
 description: >
   Единая точка входа для любой задачи про дизайн: сайт, лендинг, hero, интерфейс
   приложения или админки, мобильный экран, дашборд, HTML-презентация, слайды,
-  PPTX/Google Slides, баннер, обложка, лого и фирменный стиль, моушн-ролик, а также
+  PPTX/Google Slides, график, схема или иллюстрация к отчёту и исследованию, баннер, обложка, лого и фирменный стиль, моушн-ролик, а также
   «сделай красиво», «выглядит слишком ИИшно», «редизайн», «проверь вёрстку/дизайн».
   Ведёт агента по шагам: бриф → исследование (база знаний, проект) → выбор набора
   закреплённых навыков (Impeccable, Hallmark, Taste, UI UX Pro Max, Frontend Slides,
   unslop, Motionmaxxing и др.) → варианты → сборка → самопроверка → сдача.
   Use for any website, landing page, UI, app screen, dashboard, slides, deck,
-  presentation, banner, brand, logo, motion design, redesign or design review task.
+  presentation, report chart, diagram or research visual, banner, brand, logo, motion design, redesign or design review task.
 ---
 
 # Design Studio
@@ -51,7 +51,8 @@ description: >
    или картинками. Покажи владельцу (inline-vis или ссылка) и дождись выбора.
    Текст слайдов и лендинга согласуй до вёрстки. Точечная правка — без вариантов.
 5. **Сборка** по выбранному навыку. Картинки, фото, иллюстрации — плагин image-gen
-   (`image_generate`), не рисуй их SVG-кодом. Готовые блоки — 21st.dev MCP, если он
+   (`image_generate`), не рисуй их SVG-кодом. Графики и схемы по точным цифрам —
+   наоборот, HTML/SVG ([references/report-visuals.md](references/report-visuals.md)). Готовые блоки — 21st.dev MCP, если он
    есть в сессии, или shadcn/ui blocks.
 6. **Самопроверка до показа** — [references/checks.md](references/checks.md):
    скриншоты 1440 и 390, нет горизонтальной прокрутки и обрезанного текста,

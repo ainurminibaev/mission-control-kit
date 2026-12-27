@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-design-studio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "One design entry point for every BB agent: a router skill plus pinned copies of third-party design skills.",
   "engines": {

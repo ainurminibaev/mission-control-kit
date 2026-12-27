@@ -153,6 +153,18 @@
       "path": "skills/unslop",
       "license": "CC-BY-4.0",
       "licenseFile": "LICENSE"
+    },
+    {
+      "name": "research-visuals",
+      "repo": "https://github.com/google-gemini/demolab",
+      "commit": "19edd061dae1c4d792928177b7b8a16f0de8e7b6",
+      "path": "skills/research-visuals",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE",
+      "exclude": [
+        "scripts/",
+        "references/"
+      ]
     }
   ]
 }

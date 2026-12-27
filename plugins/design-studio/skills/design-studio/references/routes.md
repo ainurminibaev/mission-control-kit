@@ -12,6 +12,7 @@
 | PPTX / Google Slides | системный навык `pptx` или Google Slides с **редактируемым** текстом | стиль из HTML-версии или `DESIGN.md` | открыть файл и проверить, что текст — текст |
 | Направление стиля с нуля, нет бренда | `frontend-design` (эстетическое направление) | `taste-skill` (dials, `scripts/style.mjs`) | 2–3 варианта владельцу |
 | Картинки, обложки, иллюстрации, лого | плагин image-gen (`image_generate` / `image_edit`) | `taste-skill/subskills/` `image-direction`, `illustrate`, `brand-mark`, `mascot` — как бриф для промпта | смотреть результат глазами; без «ИИ-лоска» |
+| Картинки к отчёту или исследованию: график, схема, разрез, иллюстрация (не сайт и не слайды) | `research-visuals` вместе с [report-visuals.md](report-visuals.md) — он главнее | точные цифры, графики, схемы — HTML/SVG → PNG; иллюстрации — наш генератор (`image_generate`), **не Nano Banana**, ключ Gemini не нужен | открыть каждый PNG и сверить числа с источником |
 | Анимации в интерфейсе | `improve-animations` | правило: переходы < 300 мс, без анимации у частых и клавиатурных действий | `review-animations` |
 | Моушн-ролик, промо, трейлер | `motionmaxxing` (полные скрипты и медиа: `--hydrate motionmaxxing`) | карточки базы знаний по моушну (см. knowledge-base.md) | его проверки кадров |
 | Тексты на странице, в слайдах | `taste-copywriting` | Humanizer — по карточке базы знаний | без канцелярита и «ИИ-фраз» |
