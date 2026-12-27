@@ -26,6 +26,9 @@ export const accountSchema = z.object({
   status: z.enum(['ok', 'stale', 'unavailable']), message: z.string().nullable(),
   fetchedAt: z.string().nullable(), windows: z.array(windowSchema),
   resetCount: z.number().int().nonnegative().nullable().default(null),
+  // 0.6.0 (Claude): временная прибавка к лимитам («2x») и когда Claude Code последний раз узнавал о сбросах.
+  boost: z.object({ label: z.string(), until: z.string() }).nullable().optional(),
+  resetsCheckedAt: z.string().nullable().optional(),
   // One line in the provider's own units (Antig: hours left, at ×1.75/×2, today).
   note: z.string().nullable().optional(),
   // Packages: total and left in the provider's units (Antig seconds, VClaude units).

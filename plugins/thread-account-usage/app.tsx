@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { definePluginApp, experimental_useProviders, useBbContext, useBbNavigate, useRpc, useSettings, useSidebarSplitLayout } from '@get-bb/plugin-sdk/app';
 import type { rpcContract, Account, Snapshot, QuotaWindow } from './contract';
-import { accountExhausted, accountShort, accountTitle, ahead, vclaudeLabel, appliesToModel, isPackageAccount, pace, planLabel, rowLead, vclaudeHeadline, wasteRisk, windowRows, type WindowRow } from './logic';
+import { accountExhausted, accountShort, accountTitle, ahead, vclaudeLabel, appliesToModel, isPackageAccount, pace, planLabel, vclaudeHeadline, wasteRisk } from './logic';
 import { AccountsPage } from './accounts-page';
 import { accountMarks, inlineMarks, markOf, VClaudeIcon } from './provider-icons';
 import './app.css';
@@ -20,14 +20,14 @@ const filters: { id: Filter; label: string }[] = [
   { id: 'weekly', label: 'Неделя' }, { id: 'model', label: 'Fable / модели' },
   { id: 'package', label: 'Пакеты' },
 ];
-// Scoped windows (Antigravity groups) keep their own name: two 5-hour windows per account.
 // Two Antigravity rows share one Google CLI: name where the quota comes from.
 // ACP accounts carry their BB provider name (displayName), e.g. «Прямой Gemini».
 const tag: Record<string, true> = { 'acp-antigravity-acp': true, 'acp-gemini-antig': true };
 // Antig's mark is drawn inline (provider-icons.tsx), here and in BB's provider pickers.
 const withAliases = (logos: Record<string, string | null>): Record<string, string | null> => ({ ...logos, ...Object.fromEntries([...Object.keys(inlineMarks), ...Object.keys(accountMarks)].map(id => [id, `inline:${id}`])) });
-const scopeShort = (scope: string[]) => scope.includes('gemini') ? 'Gemini' : 'Claude';
-const short = (w: QuotaWindow) => w.scope?.length ? `${scopeShort(w.scope)} ${w.kind === 'five-hour' ? '5ч' : w.kind === 'weekly' ? '7д' : ''}`.trim() : w.kind === 'five-hour' ? '5ч' : w.kind === 'weekly' ? 'Нед' : w.label;
+const windowOrder = { 'five-hour': 0, weekly: 1, model: 2, other: 3 };
+// 0.6.0: Antigravity shows Gemini only, so its windows are named like everyone else's: 5ч, Нед.
+const short = (w: QuotaWindow) => w.kind === 'five-hour' ? '5ч' : w.kind === 'weekly' ? 'Нед' : w.label;
 const level = (percent: number) => percent >= 100 ? 'blocked' : percent >= 90 ? 'warning' : 'normal';
 const pct = (v: number) => `${Math.round(v)}%`;
 function compactReset(at: string | null, now: number) {
@@ -93,9 +93,9 @@ function WindowRows({ account, filter, model, now }: { account: Account; filter:
   </div>;
 }
 
-function InlineWindow({ w, a, now, name }: { w: QuotaWindow; a: Account; now: number; name?: string }) {
+function InlineWindow({ w, a, now }: { w: QuotaWindow; a: Account; now: number }) {
   if (w.unknown) return <div className="tau-inline-window" data-level="normal" title={`${w.label}: неизвестно — нет источника`}>
-    <div className="tau-bar" data-unknown="true" /><span className="tau-inline-type">{name ?? short(w)}</span><strong>?</strong><small>неизвестно</small>
+    <div className="tau-bar" data-unknown="true" /><span className="tau-inline-type">{short(w)}</span><strong>?</strong><small>неизвестно</small>
   </div>;
   const gone = pace(w, now);
   const fast = ahead(w, now);
@@ -104,49 +104,28 @@ function InlineWindow({ w, a, now, name }: { w: QuotaWindow; a: Account; now: nu
   const base = level(w.usedPercent);
   const until = w.endsAt ? new Date(w.endsAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : null;
   return <div className="tau-inline-window" data-level={base === 'normal' && fast ? 'warning' : base}
-    title={`${w.label}: ${pct(w.usedPercent)} использовано${gone !== null ? `, прошло ${pct(gone)} периода` : ''}${fast ? ' — расход опережает время' : ''}${waste ? ' — пакет может сгореть неиспользованным' : ''}. ${w.endsAt ? `Сгорает ${new Date(w.endsAt).toLocaleString('ru-RU')}` : `${reset.relative}. ${reset.exact}`}${a.note ? `\n${a.note}` : ''}`}>
+    title={`${w.label}: ${pct(w.usedPercent)} использовано${gone !== null ? `, прошло ${pct(gone)} периода` : ''}${fast ? ' — расход опережает время' : ''}${waste ? ' — пакет может сгореть неиспользованным' : ''}. ${w.endsAt ? `Сгорает ${new Date(w.endsAt).toLocaleString('ru-RU')}` : `${reset.relative}. ${reset.exact}`}${w.asOf ? ` По снимку agy usage от ${dayText(w.asOf)}.` : ''}${a.note ? `\n${a.note}` : ''}`}>
     <div className="tau-bar"><span style={{width:`${Math.min(100,Math.max(0,w.usedPercent))}%`}}/>{gone !== null && w.usedPercent < 100 && <i className="tau-pace" data-ahead={fast} style={{ left: `${gone}%` }} />}</div>
-    <span className="tau-inline-type">{name ?? short(w)}</span><strong>{pct(w.usedPercent)}</strong><small>{until ? `до ${until}` : compactReset(w.resetsAt,now)}</small>
+    <span className="tau-inline-type">{short(w)}</span><strong>{pct(w.usedPercent)}</strong><small>{until ? `до ${until}` : compactReset(w.resetsAt,now)}</small>
   </div>;
 }
-// Quotas grouped by model (Прямой Gemini) read as one row per group; others keep one row per window.
-const pairRows = new Set(['acp-antigravity-acp']);
-/** One model group: thick bar = 5-hour window, thin bar under it = week; figures of the busier one. */
-function PairRow({ r, a, now }: { r: WindowRow; a: Account; now: number }) {
-  if (r.single || !(r.five && r.week)) {
-    const w = rowLead(r);
-    return <InlineWindow w={w} name={w.scope?.length || w.kind === 'model' ? r.name : undefined} a={a} now={now} />;
-  }
-  const lead = rowLead(r);
-  const fast = ahead(r.five, now) || ahead(r.week, now);
-  const base = level(lead.usedPercent);
-  const bar = (w: QuotaWindow, thin: boolean) => {
-    if (w.unknown) return <div className="tau-bar" data-thin={thin} data-unknown="true" />;
-    const gone = pace(w, now);
-    return <div className="tau-bar" data-thin={thin}><span style={{ width: `${Math.min(100, Math.max(0, w.usedPercent))}%` }} />
-      {gone !== null && w.usedPercent < 100 && <i className="tau-pace" data-ahead={ahead(w, now)} style={{ left: `${gone}%` }} />}</div>;
-  };
-  const asOf = (w: QuotaWindow) => w.asOf ? `; по снимку agy usage от ${new Date(w.asOf).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
-  const line = (w: QuotaWindow, name: string) => {
-    if (w.unknown) return `${name}: неизвестно — нет источника`;
-    const t = resetText(w.resetsAt, now); return `${name}: ${pct(w.usedPercent)} использовано, ${t.relative.toLowerCase()} (${t.exact})${asOf(w)}`;
-  };
-  return <div className="tau-inline-window tau-pair" data-level={base === 'normal' && fast ? 'warning' : base}
-    title={`${r.name}\n${line(r.five, '5 часов')}\n${line(r.week, 'Неделя')}`}>
-    <div className="tau-pair-bars">{bar(r.five, false)}{bar(r.week, true)}</div>
-    <span className="tau-inline-type">{r.name}</span><strong>{pct(lead.usedPercent)}</strong><small>{compactReset(lead.resetsAt, now)}</small>
-  </div>;
+const dayText = (at: string) => new Date(at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+/** 0.6.0: временная прибавка к лимитам Claude — «2x» рядом с именем. */
+function BoostBadge({ a }: { a: Account }) {
+  return a.boost ? <span className="tau-row-reset" title={`Акция Anthropic: до ${dayText(a.boost.until)} расход считается в ${a.boost.label} медленнее. Проценты уже с учётом акции.`}>{a.boost.label}</span> : null;
 }
+const resetTitle = (a: Account) => a.providerId === 'claude-code'
+  ? `Доступно сбросов лимита: ${a.resetCount}${a.resetsCheckedAt ? ` (по ответу Claude Code от ${dayText(a.resetsCheckedAt)})` : ''}. Использовать: Claude → Settings → Usage.`
+  : `Доступно сбросов лимита: ${a.resetCount}. Сброс обнуляет недельное окно Codex — им распоряжаетесь вы в Codex.`;
 function AccountRow({ a, filter, now, logos, onDetails }: { a: Account; filter: Filter; now: number; logos: Record<string,string|null>; onDetails: (key:string)=>void }) {
   const windows = a.windows.filter(w => matches(w, filter));
   return <section className="tau-compact-row" data-stale={a.status!=='ok'}>
     <div className="tau-row-identity" title={[a.providerId === 'vclaude' ? `${vclaudeLabel(a)}${a.accountId ? ` · ID ${a.accountId}` : ''}` : accountTitle(a) ?? a.providerName, a.hostNames.join(', '), a.note, a.message].filter(Boolean).join('\n')}>
-      <strong>{logos[a.providerId]&&<AgentLogo className="tau-grid-logo" src={logos[a.providerId]!} alt={a.providerName}/>}<span>{accountShort(a, !!tag[a.providerId])}</span>{(a.resetCount??0)>0&&<span className="tau-row-reset" title={`Доступно сбросов лимита: ${a.resetCount}. Сброс обнуляет недельное окно Codex — им распоряжаетесь вы в Codex.`}>+{a.resetCount}</span>}</strong>
+      <strong>{logos[a.providerId]&&<AgentLogo className="tau-grid-logo" src={logos[a.providerId]!} alt={a.providerName}/>}<span>{accountShort(a, !!tag[a.providerId])}</span>{(a.resetCount??0)>0&&<span className="tau-row-reset" title={resetTitle(a)}>+{a.resetCount}</span>}<BoostBadge a={a}/></strong>
       <small>{a.hostNames.map(n=>n.replace(/\s*[—–].*$/,'').trim()).join(' · ')}</small>
       {a.plan&&<small className="tau-plan" title="Тариф и цена в месяц (справочно)">{planLabel(a.providerId,a.plan)}</small>}
     </div>
-    <div className="tau-row-windows">{windows.length ? (filter === 'all' && pairRows.has(a.providerId) ? windowRows(a).map((r,i)=><PairRow key={`${r.name}:${i}`} r={r} a={a} now={now}/>)
-      : windows.map((w,i)=><InlineWindow key={`${w.label}:${i}`} w={w} a={a} now={now}/>))
+    <div className="tau-row-windows">{windows.length ? [...windows].sort((x,y)=>windowOrder[x.kind]-windowOrder[y.kind]).map((w,i)=><InlineWindow key={`${w.label}:${i}`} w={w} a={a} now={now}/>)
       :<small className="tau-row-empty">{a.message ?? 'Окно не сообщено'}</small>}
       {windows.length > 0 && isPackageAccount(a) && a.note && <small className="tau-row-note" title={a.note}>{a.note.split('\n')[0]}</small>}
       {windows.length > 0 && a.message && <small className="tau-row-note" title={a.message}>{a.message}</small>}</div>
@@ -276,7 +255,6 @@ function QuotaControl({ threadId, target }: { threadId: string | null; target?:H
   const gateway = threadId && snapshot?.gateway === 'vclaude' ? vclaudeHeadline(account) : null;
   const windows = gateway ? [] : account?.windows.filter(w => appliesToModel(w, snapshot?.model ?? null)) ?? [];
   const worst = [...windows].sort((a,b)=>b.usedPercent-a.usedPercent)[0];
-  const windowOrder = { 'five-hour': 0, weekly: 1, model: 2, other: 3 };
   const importantWindows=[...windows].sort((a,b)=>windowOrder[a.kind]-windowOrder[b.kind]).slice(0,2);
   const list = accounts ?? [];
   const blockedAccounts=list.filter(accountExhausted);

@@ -33,5 +33,8 @@ export const hostContract = defineRpcContract({
   // 0.4.2: квота Claude без запроса квоты: сохранённый ответ Claude Code; probe — один короткий запрос к модели.
   claudeFallback: { input: z.object({ probe: z.boolean() }), output: z.object({
     cached: claudeReading.nullable(), live: claudeReading.nullable() }) },
-  claudeProfile: { input: z.null(), output: z.object({ email: z.string().nullable(), organizationType: z.string().nullable(), rateLimitTier: z.string().nullable() }) },
+  claudeProfile: { input: z.null(), output: z.object({ email: z.string().nullable(), organizationType: z.string().nullable(), rateLimitTier: z.string().nullable(),
+    // 0.6.0: акция «2x» и сохранённые сбросы (claude-perks.ts). Старые хост-сборки полей не отдают.
+    boost: z.object({ label: z.string(), until: z.string() }).nullable().optional(),
+    resets: z.object({ checkedAt: z.string(), expiresAt: z.array(z.string().nullable()) }).nullable().optional() }) },
 });

@@ -98,7 +98,8 @@ export function dedupeAccounts(accounts: Account[]): Account[] {
       Date.parse(account.fetchedAt ?? '') > Date.parse(previous.fetchedAt ?? ''));
     const chosen = newer ? account : previous;
     result.set(key, { ...chosen, key, hostIds: hosts, hostNames: names,
-      resetCount: chosen.resetCount ?? (newer ? previous.resetCount : account.resetCount) ?? null });
+      resetCount: chosen.resetCount ?? (newer ? previous.resetCount : account.resetCount) ?? null,
+      ...(chosen.boost || previous.boost || account.boost ? { boost: chosen.boost ?? previous.boost ?? account.boost } : {}) });
   }
   return [...result.values()];
 }
@@ -212,31 +213,11 @@ export function vclaudeNote(remaining: number, limit: number, rates: Record<stri
 }
 
 /**
- * Rows of the accounts list: one per model group. A 5-hour and a weekly
- * window of the same group share a row (thick bar = 5 h, thin = week); a
- * per-model cap (Fable) and a package keep their own row.
+ * 0.6.0: the owner reads only Gemini in Antigravity rows; its Claude/GPT group is not shown.
+ * The cascade reads the machine directly (RPC `antigravity`) and still gets every group.
  */
-export type WindowRow = { name: string; five: QuotaWindow | null; week: QuotaWindow | null; single: QuotaWindow | null };
-const groupName = (account: Pick<Account, 'providerId'>, w: QuotaWindow) =>
-  w.scope?.length ? (w.scope.includes('gemini') ? 'Gemini' : 'Claude')
-    : w.kind === 'model' || w.kind === 'other' ? w.label
-    : account.providerId === 'codex' ? 'Codex' : 'Claude';
-export function windowRows(account: Pick<Account, 'providerId' | 'windows'>): WindowRow[] {
-  const rows: WindowRow[] = [];
-  for (const w of account.windows) {
-    const name = groupName(account, w);
-    const pairable = w.kind === 'five-hour' || w.kind === 'weekly';
-    const row = pairable ? rows.find(r => r.name === name && !r.single) : undefined;
-    if (row && w.kind === 'five-hour' && !row.five) row.five = w;
-    else if (row && w.kind === 'weekly' && !row.week) row.week = w;
-    else rows.push(pairable ? { name, five: w.kind === 'five-hour' ? w : null, week: w.kind === 'weekly' ? w : null, single: null }
-      : { name, five: null, week: null, single: w });
-  }
-  return rows;
-}
-/** The window that sets a row's percent and timer: the busier of the two. */
-export const rowLead = (r: WindowRow): QuotaWindow =>
-  r.single ?? (r.five && r.week ? (r.week.unknown ? r.five : r.five.unknown ? r.week : r.week.usedPercent > r.five.usedPercent ? r.week : r.five) : (r.five ?? r.week)!);
+export const withoutClaudeGroup = <T extends Pick<QuotaWindow, 'scope'>>(windows: T[]): T[] =>
+  windows.filter(w => !w.scope?.includes('claude') || w.scope.includes('gemini'));
 /**
  * Host of the endpoint Claude Code on a machine sends requests to: env.ANTHROPIC_BASE_URL
  * from its settings.json, else the process environment. Only the host name leaves the

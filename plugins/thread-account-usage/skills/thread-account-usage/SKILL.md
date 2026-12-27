@@ -22,6 +22,11 @@ button also sends one tiny Haiku request (about 1k tokens, at most once per
 `rate_limit_event`. Since 0.4.3 the same request also runs by itself, at most once
 per 12 minutes while Anthropic refuses; never through a gateway route. A reading
 younger than 30 minutes is shown as current (not greyed).
+Since 0.6.0 Antigravity rows show Gemini only (5 h and week). A Claude row carries "2x" while an
+Anthropic promotion runs and "+N" for saved limit resets. Both come from `~/.claude.json`; Claude Code
+learns about resets only when `/usage` is opened in its terminal UI on that account's machine, so a
+missing "+N" means "none or not asked yet". Never run `/limit-reset` to check: it can spend a reset.
+
 Since 0.5.0 this plugin is the only one that asks Anthropic for the Claude quota (at most
 every 5 minutes per machine). Subscriptions Cascade and Limit Guard take the same reading
 through RPC `claudeUsage({ hostId })`: the shape of BB's `usageLimits()['claude-code']` plus

@@ -4,10 +4,11 @@ import { join } from 'node:path';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { rpcContract, type Account, type QuotaWindow, type Snapshot } from './contract';
-import { antigravityLabel, appliesToModel, carryModelWindows, withoutDisabledProviders, claudeProfilePlan, dedupeAccounts, codexAppServerWindows, usageWindows, vclaudeUsedPercent, riskyOverride, vclaudeNote, vclaudeRouted, vclaudeThreadSnapshot } from './logic';
+import { antigravityLabel, appliesToModel, carryModelWindows, withoutDisabledProviders, claudeProfilePlan, dedupeAccounts, codexAppServerWindows, usageWindows, vclaudeUsedPercent, riskyOverride, vclaudeNote, vclaudeRouted, vclaudeThreadSnapshot, withoutClaudeGroup } from './logic';
 import { hostContract } from './host-contract';
 import { claudeDeniedMessage, claudeFresh, claudeQuotaDenied } from './claude-fallback';
 import { createClaudeReader, sharedClaudeUsage } from './claude-reader';
+import { newerResets, resetsLeft, type ClaudeResets } from './claude-perks';
 import { createVClaudeReader, origin as vclaudeOrigin } from './vclaude';
 import { createComparisonReader } from './vclaude-comparison';
 import { parseVClaudeLabels, validVClaudeLabels, vclaudeAccountOf, vclaudeGroups, type VClaudeRoute } from './vclaude-accounts';
@@ -118,6 +119,19 @@ export default function plugin(bb: BbPluginApi) {
   const modelWindows = new Map<string, QuotaWindow[]>();
   const modelWindowsLoaded = bb.storage.kv.get<[string, QuotaWindow[]][]>('modelWindows')
     .then(saved => { for (const [key, value] of saved ?? []) if (!modelWindows.has(key)) modelWindows.set(key, value); }).catch(() => undefined);
+  // 0.6.0: Claude Code пишет о сбросах только после своего экрана /usage, а следующее обычное чтение
+  // это стирает: последний ответ хранится здесь по аккаунту.
+  const claudeResetsSeen = new Map<string, ClaudeResets>();
+  const claudeResetsLoaded = bb.storage.kv.get<[string, ClaudeResets][]>('claudeResets')
+    .then(saved => { for (const [key, value] of saved ?? []) if (!claudeResetsSeen.has(key)) claudeResetsSeen.set(key, value); }).catch(() => undefined);
+  function rememberResets(email: string, seen: ClaudeResets | null | undefined): ClaudeResets | null {
+    const known = claudeResetsSeen.get(email), latest = newerResets(known, seen);
+    if (latest && latest.checkedAt !== known?.checkedAt) {
+      claudeResetsSeen.set(email, latest);
+      void bb.storage.kv.set('claudeResets', [...claudeResetsSeen]).catch(() => undefined);
+    }
+    return latest;
+  }
   async function providerState() {
     if (!providerNames || Date.now() - providerNames.at > 300_000) {
       // The catalog lists disabled providers too, with `enabled`; without it — names only, nothing hidden.
@@ -137,7 +151,7 @@ export default function plugin(bb: BbPluginApi) {
     const running = pending.get(hostId);
     if (running) return running;
     const job = (async () => {
-      await modelWindowsLoaded;
+      await Promise.all([modelWindowsLoaded, claudeResetsLoaded]);
       try {
         const [codex, claudeNow, resets, profile, antigravity, route] = await Promise.all([
           bb.sdk.system.usageLimits({ hostId, providerId: 'codex', refresh: true, signal: AbortSignal.timeout(20_000) }),
@@ -174,6 +188,9 @@ export default function plugin(bb: BbPluginApi) {
             // Kept across plugin reloads: a rate-limited Claude answer omits Fable until its reset.
             void bb.storage.kv.set('modelWindows', [...modelWindows]).catch(() => undefined);
           }
+          // Профиль того же входа, что и квота: тариф, прибавка и сбросы другого аккаунта сюда не попадают.
+          const own = provider.id === 'claude-code' && profile?.email && profile.email.toLowerCase() === (string(usage.accountEmail) ?? old?.email)?.toLowerCase() ? profile : null;
+          const perks = own ? rememberResets(own.email!.toLowerCase(), own.resets) : null;
           return {
             key: `${provider.id}:${hostId}`, providerId: provider.id, providerName: provider.name,
             hostIds: [hostId], hostNames: [hostName], email: accountEmail ?? (!ok ? old?.email ?? null : null),
@@ -181,7 +198,8 @@ export default function plugin(bb: BbPluginApi) {
               ? claudeProfilePlan(profile.organizationType, profile.rateLimitTier) : null) ?? string(usage.planLabel) ?? (fromCodex.length > 0 ? string(record(resets.rateLimits).planType) : null), status: ok || fresh ? 'ok' : windows.length ? 'stale' : 'unavailable',
             message: ok ? null : claudeDenied ? claudeDeniedMessage(reading?.fetchedAt ?? null, Date.now(), modelsAt) : string(usage.message) ?? `Нет данных: ${String(usage.status ?? 'unknown')}`,
             fetchedAt: ok ? (provider.id === 'claude-code' ? claudeNow.reading?.fetchedAt ?? at : at) : reading?.fetchedAt ?? old?.fetchedAt ?? null, windows,
-            resetCount: provider.id === 'codex' && resets.email?.toLowerCase() === accountEmail?.toLowerCase() ? resets.count : null,
+            resetCount: provider.id === 'codex' && resets.email?.toLowerCase() === accountEmail?.toLowerCase() ? resets.count : resetsLeft(perks, Date.now()),
+            ...(own?.boost ? { boost: own.boost } : {}), ...(perks ? { resetsCheckedAt: perks.checkedAt } : {}),
           } satisfies Account;
         });
         for (const provider of antigravityProviders) {
@@ -191,7 +209,7 @@ export default function plugin(bb: BbPluginApi) {
           const providerName = await displayName(provider.id, provider.name);
           // 0.4.1: signed «Gemini · <логин>»; the email stays only as the account's identity (dedupe, meter).
           accounts.push({ key: `${provider.id}:${hostId}`, providerId: provider.id, providerName,
-            hostIds: [hostId], hostNames: [hostName], resetCount: null, ...value,
+            hostIds: [hostId], hostNames: [hostName], resetCount: null, ...value, windows: withoutClaudeGroup(value.windows),
             label: antigravityLabel(provider.id, providerName, value.email) } satisfies Account);
         }
         cache.set(hostId, { at: Date.now(), accounts });

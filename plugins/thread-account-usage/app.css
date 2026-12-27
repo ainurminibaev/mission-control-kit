@@ -218,9 +218,6 @@
 .tau-exhausted strong{color:var(--warning-text,var(--warning))}.tau-exhausted small{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tau-exhausted-note{margin:6px 12px;font-size:11px;line-height:1.4}.tau-exhausted-note strong{color:var(--warning-text,var(--warning));font-weight:600}.tau-exhausted-note a{color:inherit;text-decoration:underline}
 /* Строка группы моделей: толстая полоса — 5 часов, тонкая под ней — неделя. */
-.tau-pair-bars{display:flex;flex-direction:column;gap:2px}
-.tau-inline-window .tau-pair-bars .tau-bar{height:4px}
-.tau-inline-window .tau-pair-bars .tau-bar[data-thin=true]{height:2px}
 .tau-bar[data-thin=true] .tau-pace{top:-1px;bottom:-1px}
 .tau-bar[data-thin=true] .tau-pace[data-ahead=true]{width:2px;margin-left:-1px;top:-2px;bottom:-2px}
 /* VClaude (0.3.2): отметка шлюза рядом с подписью аккаунта в шапке треда и в карточке. */

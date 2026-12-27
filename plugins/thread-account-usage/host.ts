@@ -9,6 +9,7 @@ import { createAntigravityReader } from './antigravity';
 import { createCodexVolumeReader } from './codex-volume';
 import { claudeBaseHost } from './logic';
 import { claudeCachedReading, claudeEventWindows, CLAUDE_PROBE_GAP_MS, type ClaudeReading } from './claude-fallback';
+import { claudeBoost, claudeResets, type ClaudeBoost, type ClaudeResets } from './claude-perks';
 import { vclaudeKeyId } from './vclaude-accounts';
 const readCodexVolume = createCodexVolumeReader();
 
@@ -57,15 +58,18 @@ function readCodexResets(): Promise<{ email: string | null; count: number | null
   });
 }
 // Plan fields of the profile Claude Code refreshes in .claude.json (same path BB uses).
-async function readClaudeProfile(): Promise<{ email: string | null; organizationType: string | null; rateLimitTier: string | null }> {
+async function readClaudeProfile(): Promise<{ email: string | null; organizationType: string | null; rateLimitTier: string | null;
+  boost?: ClaudeBoost | null; resets?: ClaudeResets | null }> {
   const empty = { email: null, organizationType: null, rateLimitTier: null };
   try {
     const file = join(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json');
-    const account = JSON.parse(await readFile(file, 'utf8'))?.oauthAccount;
+    const root = JSON.parse(await readFile(file, 'utf8'));
+    const account = root?.oauthAccount;
     const text = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length < 200 ? v : null;
     if (!account || typeof account !== 'object') return empty;
     return { email: text(account.emailAddress), organizationType: text(account.organizationType),
-      rateLimitTier: text(account.organizationRateLimitTier) ?? text(account.userRateLimitTier) };
+      rateLimitTier: text(account.organizationRateLimitTier) ?? text(account.userRateLimitTier),
+      boost: claudeBoost(root, Date.now()), resets: claudeResets(root) };
   } catch { return empty; }
 }
 // Where Claude Code on this machine sends requests (user settings.json → env). Host name and
