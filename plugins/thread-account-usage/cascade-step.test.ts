@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cascadeSnapshot, isVClaudeStep } from './cascade-step.ts';
 import type { Account } from './contract.ts';
-import { passportCache, CASCADE_PROVIDER_ID } from './cascade-passport.ts';
+import { appliesToModel } from './logic.ts';
+import { parsePassport, passportCache, CASCADE_PROVIDER_ID } from './cascade-passport.ts';
 
 const account = (over: Partial<Account> = {}) => ({ key: 'codex:mac', providerId: 'codex', providerName: 'Codex', hostIds: ['mac'], hostNames: ['Mac'],
   email: 'a@b', plan: null, status: 'ok', message: null, windows: [], resetCount: null, ...over }) as unknown as Account;
@@ -56,4 +57,14 @@ test('ступень VClaude — шапка пакета, как у треда �
   assert.equal(cascadeSnapshot('t', claudeSub, null, 'Mac', account()).gateway, undefined);
   // Другой шлюз (не VClaude) без аккаунта — прежнее пояснение.
   assert.match(cascadeSnapshot('t', { ...gw, accountKey: 'other' }, null, 'Mac', null).message!, /остаток считает каскад/);
+});
+
+test('ступень Neon (Antigravity): кольцо по Gemini — 5 часов и неделя аккаунта Google', () => {
+  const passport = parsePassport({ cascade: true, profileId: 'ch-neon', step: { hostId: 'tru', providerId: 'acp-antigravity-acp', model: 'gemini-4-neon', accountKey: '*', kind: 'subscription' } });
+  assert.ok(passport?.step);
+  const google = account({ providerId: 'acp-antigravity-acp', label: 'Gemini · a', windows: [
+    { label: 'Gemini · 5 ч', kind: 'five-hour', usedPercent: 15, resetsAt: null, scope: ['gemini'] }, { label: 'Gemini · неделя', kind: 'weekly', usedPercent: 4, resetsAt: null, scope: ['gemini'] }] });
+  const s = cascadeSnapshot('t', passport.step, passport.profileId, 'Tru', google);
+  assert.equal(s.providerId, 'acp-antigravity-acp'); assert.equal(s.binding, 'host-cli'); assert.equal(s.message, null);
+  assert.deepEqual(s.account!.windows.filter(w => appliesToModel(w, s.model)).map(w => w.usedPercent), [15, 4]);
 });

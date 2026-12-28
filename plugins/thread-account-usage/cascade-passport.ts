@@ -16,7 +16,9 @@ export const CASCADE_PLUGIN_ID = 'agentcli-subscriptions-cascade';
 export const CASCADE_PROVIDER_ID = 'subscriptions-cascade';
 export const CASCADE_STATUS_METHOD = 'threadStatus';
 
-export type CascadeStepProvider = 'claude-code' | 'codex';
+/** Провайдеры ступеней; `acp-antigravity-acp` — ступень Neon (Google Antigravity). */
+const STEP_PROVIDERS = ['claude-code', 'codex', 'acp-antigravity-acp'] as const;
+export type CascadeStepProvider = (typeof STEP_PROVIDERS)[number];
 export interface CascadeStep {
   hostId: string;
   providerId: CascadeStepProvider;
@@ -48,7 +50,7 @@ export function parsePassport(raw: unknown): CascadePassport | null {
   let step: CascadeStep | null = null;
   if (s) {
     const hostId = str(s.hostId);
-    const providerId = s.providerId === 'claude-code' || s.providerId === 'codex' ? s.providerId : null;
+    const providerId = STEP_PROVIDERS.find(id => id === s.providerId) ?? null;
     // Неизвестный вид ступени не угадываем: без квоты провайдера он ведёт себя как шлюз.
     const kind = s.kind === 'subscription' ? 'subscription' : 'gateway';
     if (hostId && providerId) step = { hostId, providerId, model: str(s.model), accountKey: str(s.accountKey), kind };

@@ -34,6 +34,7 @@ test('паспорт по контракту, неизвестные поля и
 
 test('неизвестный провайдер ступени — ступени нет; неизвестный вид — шлюз', () => {
   assert.equal(parsePassport({ ...full, step: { hostId: 'h', providerId: 'gemini' } })!.step, null);
+  assert.equal(parsePassport({ ...full, step: { hostId: 'h', providerId: 'acp-antigravity-acp', kind: 'subscription' } })!.step?.providerId, 'acp-antigravity-acp');
   assert.equal(parsePassport({ ...full, step: { hostId: 'h', providerId: 'codex', kind: 'new' } })!.step!.kind, 'gateway');
 });
 

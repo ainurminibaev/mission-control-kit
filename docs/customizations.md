@@ -908,7 +908,11 @@ Thread Account Usage 0.6.0 (27 декабря 2026): в строках Antigravi
 спрашивает только на своём экране `/usage`, поэтому «+N» появляется после его открытия на машине
 аккаунта; последний ответ плагин хранит (kv `claudeResets`). Поле срока `expires_at` у сброса —
 предположение: на живом непустом ответе не проверено. Незнакомая форма — значков нет.
-Тест — `claude-perks.test.ts`. Откат — тег `thread-account-usage/v0.5.1`.
+Кольцо в шапке треда каскада теперь работает и на ступени Neon: разбор паспорта принимал только
+`claude-code` и `codex`. Копии `cascade-passport.ts` одинаковы, поэтому вместе вышли Limit Guard
+0.10.4, File Local Open 0.4.2 и Project Open 0.5.1; лимиты Antigravity Limit Guard не ведёт, как и раньше.
+Тесты — `claude-perks.test.ts`, `cascade-step.test.ts`, `cascade-passport.test.ts`. Откат — тег
+`thread-account-usage/v0.5.1`.
 
 Общее чтение квоты Claude (22 декабря 2026): Thread Account Usage 0.5.0, Limit Guard 0.10.3,
 Каскад подписок 0.6.26. Раньше каждый плагин запрашивал квоту Claude сам, и Anthropic отвечал 429.
