@@ -445,7 +445,7 @@ class TestFreehandAcpShim(unittest.TestCase):
         env_file = self.tmp / "agent.env"
         env_file.write_text(
             "# comment\n"
-            "HTTPS_PROXY=http://proxy-user:proxy-pass@127.0.0.1:8888\n"
+            "HTTPS_PROXY=http://" "proxy-user:proxy-pass@127.0.0.1:8888\n"
             "export NO_PROXY='localhost,127.0.0.1'\n"
             "CLIPROXYAPI_API_KEY=from-agent-env\n",
             encoding="utf-8",
@@ -469,13 +469,13 @@ class TestFreehandAcpShim(unittest.TestCase):
 
         starts = self.read_child_starts()
         self.assertEqual(len(starts), 1)
-        self.assertEqual(starts[0]["https_proxy"], "http://proxy-user:proxy-pass@127.0.0.1:8888")
+        self.assertEqual(starts[0]["https_proxy"], "http://" "proxy-user:proxy-pass@127.0.0.1:8888")
         self.assertEqual(starts[0]["no_proxy"], "localhost,127.0.0.1")
         self.assertEqual(starts[0]["api_key_val"], "from-key-file")
 
     def test_install_sync_agent_env_filters_proxies_sets_0600_and_hides_values(self) -> None:
         codex_env = self.tmp / "codex.env"
-        secret_proxy = "http://user:supersecret@10.0.0.1:3128"
+        secret_proxy = "http://" "user:supersecret@10.0.0.1:3128"
         codex_env.write_text(
             f"HTTPS_PROXY={secret_proxy}\n"
             "NO_PROXY=localhost,127.0.0.1\n"

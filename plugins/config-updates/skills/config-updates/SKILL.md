@@ -1,6 +1,6 @@
 ---
 name: config-updates
-description: Check for published releases of the BB customizations repository, start or continue applying one with an agent, or diagnose the update notice, journal and stuck update runs.
+description: Check for published releases of the BB customizations repository, start or continue applying one with an agent, see or update versions of external tools on BB machines (Context Mode, Freehand, KodaForge and user-added ones), or diagnose the update notice, journal and stuck update runs.
 ---
 
 # Config Updates
@@ -25,6 +25,23 @@ description: Check for published releases of the BB customizations repository, s
   `^0.x` до его следующего выпуска. Plugin Keeper ставится из папки выпуска
   набора (не из Git-тега) и обновляется только выпусками; вернуть его из Git —
   `python3 scripts/plugin_git_source.py --to-release --allow-remove voice-mode-keeper`.
+
+## Инструменты на машинах (0.6.0)
+
+Один список внешних инструментов: `bb config-updates tools [--json]` или раздел «Обновления доработок».
+Как ставить новую версию, знает владелец инструмента, второго механизма здесь нет:
+
+- **Context Mode** — плагин `context-mode-rollout`, обновляется сам и сам предупреждает о сбоях.
+- **Freehand** — плагин `freehand-icons`; кнопка или `bb config-updates tool-update freehand <машина>`.
+- **KodaForge** — наш форк: новую версию автора вливает агент (`scripts/plugin_fork.py sync kodaforge`), предупреждает Plugin Keeper.
+- **Свои пункты** — кнопка «Добавить инструмент» или настройка `trackedTools` (JSON: `id`, `name`, `command`,
+  `latest` = `github:владелец/репо` | `npm:пакет` | `pypi:пакет`, `update` с `{version}` или пусто).
+  Команды идут через `sh -c` на всех подключённых машинах от имени службы BB; код 127 — «здесь не установлен».
+  Не добавляй команду без просьбы владельца и не пиши в неё секреты.
+
+Раз в сутки — одно push-уведомление на новую версию Freehand и своих пунктов. Сами они не обновляются.
+Новый инструмент со своим плагином: RPC `summary` и `update{hostId}` в той же форме и строка в `OWNED` (`tool-service.ts`).
+Инструменты Vallis ведёт отдельный механизм, сюда они не входят.
 
 ## Команды
 

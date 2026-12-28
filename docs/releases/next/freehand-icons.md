@@ -9,9 +9,9 @@
 ## Установка и проверка
 
 ```bash
-bb plugin build plugins/freehand-icons
-bb plugin install --yes plugins/freehand-icons
-bb plugin logs freehand-icons
+bb plugin install --yes 'git:https://github.com/ainurminibaev/bb-config.git@semver:freehand-icons/:>=0.2.0 <1.0.0'
+bb plugin source freehand-icons
 ```
 
-С 0.2.0 плагин также показывает версию Freehand на машинах и обновляет её (`bb freehand status|update`).
+С 0.2.0 плагин умеет узнать и обновить версию Freehand на машинах. Показывает её и даёт кнопку Config Updates 0.6.0:
+раздел «Инструменты на машинах», `bb config-updates tools|tool-update`.

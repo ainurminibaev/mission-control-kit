@@ -11,9 +11,10 @@ export const hostContract = defineRpcContract({
   status: { input: z.null(), output: state },
   update: { input: z.null(), output: state },
 });
-const machine = state.extend({ hostId: z.string(), name: z.string(), online: z.boolean() });
-export type Machine = z.infer<typeof machine>;
+/** Форма `summary` общая для списка «Инструменты на машинах» (плагин config-updates). */
 export const rpcContract = defineRpcContract({
-  overview: { input: z.null(), output: z.object({ pinned: z.string(), latest: z.string().nullable(), machines: z.array(machine) }) },
-  update: { input: z.object({ hostId: z.string().min(1) }), output: machine },
+  summary: { input: z.null(), output: z.object({ target: z.string(), latest: z.string().nullable(), machines: z.array(z.object({
+    hostId: z.string(), name: z.string(), connected: z.boolean(), version: z.string().nullable(), checkedAt: z.number(), state: z.string(),
+    hooks: z.null(), problems: z.array(z.object({ text: z.string() })), canUpdate: z.boolean() })) }) },
+  update: { input: z.object({ hostId: z.string().min(1) }), output: state },
 });

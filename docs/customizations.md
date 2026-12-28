@@ -926,7 +926,7 @@ Freehand 0.2.0 (28 декабря 2026, плагин `freehand-icons`): закр
 Штатный раздел обновлений CLI в BB агентов из `customAgents` не ведёт, реестр ACP нашу обёртку не
 заменяет, поэтому обновлением занимается плагин. Он ставится из Git-тегов, новую версию BB показывает
 сам; внутри плагина — установщик `plugins/freehand-acp` (`component.generated.ts`, `npm run embed`).
-Версии по машинам и кнопка — Settings → Plugins → Freehand, команды — `bb freehand status|update`.
+Версии по машинам и кнопка — «Обновления доработок» → «Инструменты на машинах», команды — `bb config-updates tools|tool-update`.
 Само не обновляется; при открытом треде Freehand откажет. Откат — тег с прежним закреплением и та же кнопка.
 
 Паспорт каскада (28 декабря 2026): Thread Account Usage 0.6.2, Limit Guard 0.10.5, File Local Open
@@ -3049,6 +3049,17 @@ bb config-updates check
 `python3 -m unittest discover -s scripts -p 'test_updates.py'`;
 `bb config-updates check` (код 0 и строка о релизах; код 1 — ошибка проверки).
 
+
+### Инструменты на машинах — один список версий (0.6.0, 28 декабря 2026)
+
+Config Updates показывает версии внешних инструментов по машинам, что вышло и кто ставит. Механизмы установки
+остались у владельцев: Context Mode — `context-mode-rollout` (RPC `summary`), Freehand — `freehand-icons`
+(RPC `summary`, `update`), KodaForge — форк и Plugin Keeper (версия автора вычисляется из номера форка, как в
+`scripts/plugin_fork.py`). Нет плагина или ответ чужой формы — строки просто нет, остальной список работает.
+Свои пункты хранятся в настройке `trackedTools` (попадает в приватный снимок и восстанавливается с настройками);
+их команды выполняет host-часть плагина. Сеть: теги GitHub, npm, PyPI, кеш 6 часов. Проверка — раз в сутки в 09:41,
+по одной команде на машину для каждого своего пункта. Тесты: `tracked.test.ts`, `tools.test.ts`.
+Откат: `bb plugin install` тега `config-updates/v0.5.0`; список Context Mode останется.
 
 ## Native dictation: selecting Codex without a plugin patch
 

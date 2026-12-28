@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import type { MachineTools, rpcContract, UpdatePlan, UpdateStatus } from "./server";
-import { machineNote } from "./tools";
+import type { rpcContract, UpdatePlan, UpdateStatus } from "./server";
+import { machineNote, type Tools as ToolList } from "./tools";
 import { announcedTag, steadyLine } from "./releases";
 
 const REMIND_MS = 24 * 3_600_000;
@@ -171,19 +171,62 @@ function Summary({ status }: { status: UpdateStatus }) {
 
 const button = "inline-flex h-8 items-center rounded-md border border-border px-3 text-sm font-medium hover:bg-muted disabled:opacity-50";
 
-/** context-mode on every machine: the version there and what needs attention. */
+const input = "h-8 w-full rounded-md border border-border bg-background px-2 text-sm";
+const EMPTY_TOOL = { name: "", command: "", latest: "", update: "" };
+
+function AddTool({ onAdd, onClose }: { onAdd: (tool: typeof EMPTY_TOOL) => Promise<boolean>; onClose: () => void }) {
+  const [tool, setTool] = useState(EMPTY_TOOL);
+  const [saving, setSaving] = useState(false);
+  const field = (key: keyof typeof EMPTY_TOOL, label: string, placeholder: string, required = true) => <label className="block space-y-1">
+    <span>{label}</span>
+    <input className={input} value={tool[key]} placeholder={placeholder} required={required} onChange={(event) => setTool({ ...tool, [key]: event.target.value })} /></label>;
+  return <form className="space-y-2 rounded-md border border-border p-3" onSubmit={async (event) => {
+    event.preventDefault(); setSaving(true);
+    if (await onAdd(tool)) onClose(); else setSaving(false);
+  }}>
+    {field("name", "Название", "Codex")}
+    {field("command", "Команда, которая печатает версию", "codex --version")}
+    {field("latest", "Где новая версия", "github:владелец/репозиторий, npm:пакет или pypi:пакет")}
+    {field("update", "Команда обновления (необязательно)", "npm install -g @openai/codex@{version}", false)}
+    <p className="text-muted-foreground">Команды выполняются на всех подключённых машинах от имени службы BB. Без команды обновления — только слежение.</p>
+    <div className="flex justify-end gap-2"><button type="button" className={button} onClick={onClose}>Отмена</button>
+      <button type="submit" className={button} disabled={saving}>{saving ? "Проверяю…" : "Добавить"}</button></div>
+  </form>;
+}
+
+/** Внешние инструменты одним списком: версия на каждой машине, что вышло и кто ставит. */
 function Tools() {
   const rpc = useRpc<typeof rpcContract>();
-  const [tools, setTools] = useState<MachineTools | null>(null);
-  useEffect(() => { rpc.call("tools").then(setTools).catch(() => setTools(null)); }, [rpc]);
-  if (!tools || tools.machines.length === 0) return null;
-  return <div className="space-y-1 rounded-lg border border-border p-3 text-xs" data-config-updates-tools>
-    <p className="text-sm font-medium">{tools.name} на машинах <span className="font-normal text-muted-foreground">· актуальная {tools.target}, обновляется само</span></p>
-    <ul className="space-y-0.5">{tools.machines.map((machine) => {
-      const note = machineNote(machine, tools.target);
-      return <li key={machine.hostId} className={machine.problems.length ? "text-destructive" : ""}>
-        <b className="font-medium">{machine.name}</b>: {machine.version ?? "—"}{note && ` — ${note}`}</li>;
-    })}</ul>
+  const [tools, setTools] = useState<ToolList | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const load = useCallback(() => { setFailed(false); rpc.call("tools").then(setTools).catch(() => setFailed(true)); }, [rpc]);
+  useEffect(load, [load]);
+  const act = async (key: string, job: () => Promise<ToolList>) => {
+    setBusy(key);
+    try { setTools(await job()); return true; } catch (error) { toast.error((error as Error).message, { duration: 15_000 }); return false; } finally { setBusy(null); }
+  };
+  return <div className="space-y-3 rounded-lg border border-border p-3 text-xs" data-config-updates-tools>
+    <p className="text-sm font-medium">Инструменты на машинах</p>
+    {failed && <p role="alert" className="text-destructive">Версии не прочитаны. <button type="button" className={link} onClick={load}>Повторить</button></p>}
+    {!tools && !failed && <p className="text-muted-foreground">Проверяю машины…</p>}
+    {tools?.problems.map((problem) => <p key={problem} role="alert" className="text-destructive">{problem}</p>)}
+    {tools?.items.map((tool) => <div key={tool.id} className="space-y-0.5">
+      <p><b className="text-sm font-medium">{tool.name}</b> <span className="text-muted-foreground">· актуальная {tool.target} · {tool.how}</span>
+        {tool.custom && <> <button type="button" className={link} disabled={busy !== null} onClick={() => { void act(tool.id, () => rpc.call("removeTool", { id: tool.id })); }}>убрать</button></>}</p>
+      {tool.latest && <p>Вышла {tool.latest}{tool.id === "freehand" ? ": придёт после проверки, с новой версией плагина Freehand" : ""}</p>}
+      {tool.machines.length === 0 && <p className="text-muted-foreground">Не найден ни на одной подключённой машине</p>}
+      <ul className="space-y-1">{tool.machines.map((machine) => {
+        const note = machineNote(machine, tool.target), key = `${tool.id}:${machine.hostId}`;
+        return <li key={machine.hostId} className="flex items-center justify-between gap-2">
+          <span className={machine.problems.length ? "text-destructive" : ""}><b className="font-medium">{machine.name}</b>: {machine.version ?? "—"}{note && ` — ${note}`}</span>
+          {machine.canUpdate && <button type="button" className={button} disabled={busy !== null} onClick={() => { void act(key, () => rpc.call("updateTool", { id: tool.id, hostId: machine.hostId })); }}>
+            {busy === key ? "Обновляю…" : `Обновить до ${tool.target}`}</button>}</li>;
+      })}</ul>
+    </div>)}
+    {adding ? <AddTool onClose={() => setAdding(false)} onAdd={(tool) => act("add", () => rpc.call("addTool", tool))} />
+      : tools && <button type="button" className={button} onClick={() => setAdding(true)}>Добавить инструмент</button>}
   </div>;
 }
 
