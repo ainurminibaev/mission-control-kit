@@ -1,28 +1,35 @@
 // 0.7.0: поштучная доставка навыков и инструкций на машину ступени по хешу содержимого.
-// Работает без SSH (поверх хост-RPC BB), не доверяет имени каталога как хешу, не трогает
-// личные каталоги ступени (~/.claude, ~/.codex, ~/.gemini) и не переносит секреты/настройки.
+// Работает без SSH (поверх хост-RPC BB), не доверяет имени каталога как хешу, пропускает
+// битые навыки поштучно, не трогает личные каталоги ступени (~/.claude, ~/.codex, ~/.gemini)
+// и не переносит секреты/настройки.
 import { createHash, randomUUID } from 'node:crypto';
 import {
   cpSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 export const SKILL_CHUNK_BYTES = 1024 * 1024; // 1 МБ
 export const MAX_SKILL_BYTES = 64 * 1024 * 1024; // 64 МБ на один навык (design-studio ~23 МБ)
 export const MAX_META_FILE_BYTES = 2 * 1024 * 1024; // 2 МБ на метаданные / инструкцию
+export const DEFAULT_DELIVERY_DEADLINE_MS = 15_000; // 15 с на холодную доставку в одном ходе
+export const DEFAULT_CACHE_MAX_AGE_MS = 14 * 24 * 3600_000; // 14 дней
+const STALE_TMP_MS = 3600_000; // 1 час
 const SHA256_RE = /^[0-9a-f]{64}$/u;
 const SAFE_NAME_RE = /^[A-Za-z0-9._-]+$/u;
 
@@ -45,27 +52,52 @@ export interface ScannedSkill {
   packed: PackedSkill;
 }
 
+export interface SkippedSkill {
+  name: string;
+  reason: string;
+}
+
 export interface ScannedSkillRoot {
   rootDir: string;
   layout: 'plugin' | 'flat';
   rootHash: string;
   skills: ScannedSkill[];
+  skipped: SkippedSkill[];
   meta: Array<{ path: string; data: Buffer }>;
 }
 
 export interface SkillDeliveryReport {
   rootPath: string;
   rootHash: string;
+  layout: 'plugin' | 'flat';
   totalSkills: number;
   transferredSkills: number;
   cachedSkills: number;
   transferredBytes: number;
   elapsedMs: number;
+  partial: boolean;
+  deliveredNames: string[];
+  skipped: SkippedSkill[];
 }
 
 export interface PersonalBundles {
   skillDirs: string[];
   instructionFiles: string[];
+}
+
+export interface InstructionHashes {
+  claude: string | null;
+  codex: string | null;
+  gemini: Record<string, string>;
+}
+
+export interface SkillCacheGcResult {
+  removedRoots: number;
+  removedSkills: number;
+  removedFiles: number;
+  removedTmp: number;
+  keptRoots: number;
+  keptSkills: number;
 }
 
 /** Папка кеша каскада на текущей машине (никогда не перезаписывает ~/.claude, ~/.codex, ~/.gemini). */
@@ -106,6 +138,23 @@ function assertInside(root: string, target: string): void {
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
     throw new Error(`path escapes destination root: ${target}`);
   }
+}
+
+function computeRootHash(
+  layout: 'plugin' | 'flat',
+  entries: ReadonlyArray<{ name: string; hash: string }>,
+  meta: ReadonlyArray<{ path: string; data: Buffer }>,
+): string {
+  const rootHasher = createHash('sha256');
+  rootHasher.update(`layout:${layout}\n`);
+  for (const s of [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    rootHasher.update(`skill:${s.name}:${s.hash}\n`);
+  }
+  for (const m of [...meta].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+    const mh = createHash('sha256').update(m.data).digest('hex');
+    rootHasher.update(`meta:${m.path}:${mh}\n`);
+  }
+  return rootHasher.digest('hex');
 }
 
 /** Упаковывает один каталог навыка в детерминированный gzip-архив и считает его sha256. */
@@ -163,7 +212,6 @@ export function packSkillDir(skillDir: string): PackedSkill {
   const lenBuf = Buffer.alloc(4);
   lenBuf.writeUInt32BE(headerBuf.length, 0);
   const raw = Buffer.concat([lenBuf, headerBuf, ...chunks]);
-  // Deterministic gzip (mtime=0) so identical contents always produce the identical sha256.
   const archive = gzipSync(raw, { level: 6 });
   if (archive.length > MAX_SKILL_BYTES) throw new Error(`packed skill exceeds limit (${MAX_SKILL_BYTES} bytes)`);
   const hash = createHash('sha256').update(archive).digest('hex');
@@ -207,13 +255,19 @@ export function unpackSkillArchive(archive: Buffer, expectedHash: string, destDi
   if (offset !== raw.length) throw new Error('corrupted skill archive: trailing bytes');
 }
 
-/** Сканирует корень навыков (BB plugin-dir `skills/<name>` или плоскую папку `<name>`) и хеширует каждый навык. */
-export function scanSkillRoot(rootDir: string): ScannedSkillRoot {
+/**
+ * Сканирует корень навыков (BB plugin-dir `skills/<name>` или плоскую папку `<name>`).
+ * Папка без SKILL.md навыком не считается; битый навык (внешний симлинк, превышение лимита и др.)
+ * пропускается поштучно с записью в `skipped`, не роняя весь корень.
+ */
+export function scanSkillRoot(rootDir: string, options?: { asPlugin?: boolean }): ScannedSkillRoot {
   const nested = join(rootDir, 'skills');
-  const layout: 'plugin' | 'flat' = existsSync(nested) && statSync(nested).isDirectory() ? 'plugin' : 'flat';
-  const skillsContainer = layout === 'plugin' ? nested : rootDir;
+  const sourceLayout: 'plugin' | 'flat' = existsSync(nested) && statSync(nested).isDirectory() ? 'plugin' : 'flat';
+  const layout: 'plugin' | 'flat' = options?.asPlugin ? 'plugin' : sourceLayout;
+  const skillsContainer = sourceLayout === 'plugin' ? nested : rootDir;
 
   const skills: ScannedSkill[] = [];
+  const skipped: SkippedSkill[] = [];
   const entries = readdirSync(skillsContainer).sort();
   for (const name of entries) {
     if (name.startsWith('.') || name === 'node_modules') continue;
@@ -221,13 +275,24 @@ export function scanSkillRoot(rootDir: string): ScannedSkillRoot {
     try {
       const st = statSync(full);
       if (!st.isDirectory()) continue;
-    } catch { continue; }
-    assertSafeSkillName(name);
-    skills.push({ name, dir: full, packed: packSkillDir(full) });
+    } catch (err) {
+      skipped.push({ name, reason: err instanceof Error ? err.message : String(err) });
+      continue;
+    }
+    if (!existsSync(join(full, 'SKILL.md'))) {
+      skipped.push({ name, reason: 'no SKILL.md' });
+      continue;
+    }
+    try {
+      assertSafeSkillName(name);
+      skills.push({ name, dir: full, packed: packSkillDir(full) });
+    } catch (err) {
+      skipped.push({ name, reason: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   const meta: Array<{ path: string; data: Buffer }> = [];
-  if (layout === 'plugin') {
+  if (sourceLayout === 'plugin') {
     for (const rel of ['catalog.json', '.claude-plugin/plugin.json']) {
       const full = join(rootDir, ...rel.split('/'));
       if (existsSync(full) && statSync(full).isFile()) {
@@ -236,15 +301,17 @@ export function scanSkillRoot(rootDir: string): ScannedSkillRoot {
       }
     }
   }
-
-  const rootHasher = createHash('sha256');
-  rootHasher.update(`layout:${layout}\n`);
-  for (const s of skills) rootHasher.update(`skill:${s.name}:${s.packed.hash}\n`);
-  for (const m of meta) {
-    const mh = createHash('sha256').update(m.data).digest('hex');
-    rootHasher.update(`meta:${m.path}:${mh}\n`);
+  if (layout === 'plugin' && !meta.some(m => m.path === '.claude-plugin/plugin.json')) {
+    const manifest = JSON.stringify({
+      name: 'cascade-personal-skills',
+      version: '0.7.0',
+      description: 'Personal skills delivered from thread machine by Subscriptions Cascade',
+    }, null, 2);
+    meta.push({ path: '.claude-plugin/plugin.json', data: Buffer.from(`${manifest}\n`, 'utf8') });
   }
-  return { rootDir, layout, rootHash: rootHasher.digest('hex'), skills, meta };
+
+  const rootHash = computeRootHash(layout, skills.map(s => ({ name: s.name, hash: s.packed.hash })), meta);
+  return { rootDir, layout, rootHash, skills, skipped, meta };
 }
 
 /** Собирает личные навыки и инструкции машины треда (без settings.json, auth/credentials и токенов). */
@@ -281,6 +348,122 @@ export function collectPersonalBundles(homeDir: string = homedir()): PersonalBun
   } catch { /* ignore */ }
 
   return { skillDirs, instructionFiles };
+}
+
+function hashNormalizedText(text: string): string {
+  return createHash('sha256').update(text.trim(), 'utf8').digest('hex');
+}
+
+/** Возвращает только sha256 личных файлов инструкций машины (без содержимого — для дедупликации). */
+export function localInstructionHashes(homeDir: string = homedir()): InstructionHashes {
+  const readHash = (p: string): string | null => {
+    try {
+      if (!existsSync(p) || !statSync(p).isFile()) return null;
+      const text = readFileSync(p, 'utf8').trim();
+      return text ? hashNormalizedText(text) : null;
+    } catch { return null; }
+  };
+  const gemini: Record<string, string> = {};
+  const rulesDir = join(homeDir, '.gemini', 'config', 'rules');
+  try {
+    if (existsSync(rulesDir) && statSync(rulesDir).isDirectory()) {
+      for (const name of readdirSync(rulesDir).sort()) {
+        if (!name.endsWith('.md')) continue;
+        const h = readHash(join(rulesDir, name));
+        if (h) gemini[name] = h;
+      }
+    }
+  } catch { /* ignore */ }
+  return {
+    claude: readHash(join(homeDir, '.claude', 'CLAUDE.md')),
+    codex: readHash(join(homeDir, '.codex', 'AGENTS.md')),
+    gemini,
+  };
+}
+
+/**
+ * Читает личные инструкции машины треда для указанного CLI и исключает файлы,
+ * которые уже идентичны на машине ступени (по sha256) — чтобы не было двойного текста.
+ */
+export function readPersonalInstructionsFor(
+  provider: 'claude-code' | 'codex' | 'acp',
+  stageHashes: InstructionHashes | null,
+  homeDir: string = homedir(),
+): { text: string; hash: string } | null {
+  if (provider === 'claude-code' || provider === 'codex') {
+    const file = provider === 'claude-code' ? join(homeDir, '.claude', 'CLAUDE.md') : join(homeDir, '.codex', 'AGENTS.md');
+    try {
+      if (!existsSync(file) || !statSync(file).isFile()) return null;
+      const text = readFileSync(file, 'utf8').trim();
+      if (!text) return null;
+      const hash = hashNormalizedText(text);
+      const stageHash = provider === 'claude-code' ? stageHashes?.claude : stageHashes?.codex;
+      if (stageHash && stageHash === hash) return null; // на ступени уже точь-в-точь этот файл
+      return { text, hash };
+    } catch { return null; }
+  }
+  const rulesDir = join(homeDir, '.gemini', 'config', 'rules');
+  const parts: string[] = [];
+  try {
+    if (existsSync(rulesDir) && statSync(rulesDir).isDirectory()) {
+      for (const name of readdirSync(rulesDir).sort()) {
+        if (!name.endsWith('.md')) continue;
+        const full = join(rulesDir, name);
+        if (!statSync(full).isFile()) continue;
+        const text = readFileSync(full, 'utf8').trim();
+        if (!text) continue;
+        const hash = hashNormalizedText(text);
+        if (stageHashes?.gemini?.[name] === hash) continue; // уже идентичен на ступени
+        parts.push(text);
+      }
+    }
+  } catch { /* ignore */ }
+  if (parts.length === 0) return null;
+  const combined = parts.join('\n\n');
+  return { text: combined, hash: hashNormalizedText(combined) };
+}
+
+/** Читает frontmatter (name, description) из SKILL.md для списка личных навыков Neon. */
+function parseSkillSummary(skillMdPath: string, fallbackName: string): { name: string; description: string } {
+  try {
+    const raw = readFileSync(skillMdPath, 'utf8').slice(0, 4096);
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(raw);
+    if (fm) {
+      const body = fm[1]!;
+      const nameMatch = /^name:\s*(.+)$/mu.exec(body);
+      const descMatch = /^description:\s*(.+)$/mu.exec(body);
+      const clean = (s: string) => s.trim().replace(/^['"]|['"]$/gu, '');
+      return {
+        name: nameMatch ? clean(nameMatch[1]!) : fallbackName,
+        description: descMatch ? clean(descMatch[1]!) : '',
+      };
+    }
+  } catch { /* ignore */ }
+  return { name: fallbackName, description: '' };
+}
+
+/** Формирует блок списка личных навыков для Neon (ACP) с путями в кеше машины ступени. */
+export function formatPersonalSkillsBlock(
+  delivered: ReadonlyArray<{ sourceDir: string; stageRoot: string; layout: 'plugin' | 'flat'; skillNames: readonly string[] }>,
+): string | null {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const item of delivered) {
+    if (!item.stageRoot) continue;
+    const srcNested = join(item.sourceDir, 'skills');
+    const srcContainer = existsSync(srcNested) && statSync(srcNested).isDirectory() ? srcNested : item.sourceDir;
+    for (const dirName of item.skillNames) {
+      if (seen.has(dirName)) continue;
+      seen.add(dirName);
+      const summary = parseSkillSummary(join(srcContainer, dirName, 'SKILL.md'), dirName);
+      const stageMd = item.layout === 'plugin'
+        ? join(item.stageRoot, 'skills', dirName, 'SKILL.md')
+        : join(item.stageRoot, dirName, 'SKILL.md');
+      lines.push(`- ${summary.name}${summary.description ? `: ${summary.description}` : ''} (SKILL.md: ${stageMd})`);
+    }
+  }
+  if (lines.length === 0) return null;
+  return `Available personal skills (from thread machine):\n${lines.join('\n')}`;
 }
 
 // ---- Хост-обработчики на стороне машины ступени ----
@@ -344,7 +527,6 @@ export async function skillPut(cacheRoot: string, input: SkillPutInput): Promise
     return { done: false, bytes: written };
   }
 
-  // Final chunk received: verify hash and atomically unpack into cache/skills/<hash>.
   const archive = readFileSync(partFile);
   rmSync(partFile, { force: true });
   const unpackTmp = join(tmpBase, `${input.hash}-${input.uploadId}-${randomUUID()}.dir`);
@@ -354,7 +536,6 @@ export async function skillPut(cacheRoot: string, input: SkillPutInput): Promise
     try {
       renameSync(unpackTmp, finalDir);
     } catch (err) {
-      // Concurrent writer already finalized this exact content-addressed hash.
       if (existsSync(finalDir)) {
         rmSync(unpackTmp, { recursive: true, force: true });
       } else {
@@ -375,10 +556,36 @@ export interface SkillAssembleInput {
   meta?: ReadonlyArray<{ path: string; data: string }>;
 }
 
+function touchLastUsed(rootDir: string): void {
+  const marker = join(rootDir, '.last-used');
+  try {
+    const now = new Date();
+    if (existsSync(marker)) utimesSync(marker, now, now);
+    else writeFileSync(marker, `${now.toISOString()}\n`, { mode: 0o644 });
+  } catch { /* ignore */ }
+}
+
+function linkOrCopyDir(src: string, dst: string): void {
+  mkdirSync(dst, { recursive: true });
+  for (const name of readdirSync(src)) {
+    const from = join(src, name);
+    const to = join(dst, name);
+    const st = lstatSync(from);
+    if (st.isDirectory()) {
+      linkOrCopyDir(from, to);
+    } else if (st.isFile()) {
+      try { linkSync(from, to); } catch { cpSync(from, to); }
+    } else {
+      cpSync(from, to, { recursive: true });
+    }
+  }
+}
+
 export async function skillAssemble(cacheRoot: string, input: SkillAssembleInput): Promise<{ rootPath: string }> {
   assertSafeHash(input.rootHash, 'rootHash');
   const finalRoot = join(cacheRoot, 'roots', input.rootHash);
   if (existsSync(finalRoot)) {
+    touchLastUsed(finalRoot);
     return { rootPath: finalRoot };
   }
 
@@ -389,16 +596,23 @@ export async function skillAssemble(cacheRoot: string, input: SkillAssembleInput
 
   try {
     mkdirSync(skillsContainer, { recursive: true });
+    const entryHashes: string[] = [];
     for (const entry of input.entries) {
       assertSafeSkillName(entry.name);
       assertSafeHash(entry.hash, `skill hash (${entry.name})`);
       const src = join(cacheRoot, 'skills', entry.hash);
       if (!existsSync(src)) throw new Error(`missing cached skill ${entry.name} (${entry.hash})`);
+      entryHashes.push(entry.hash);
       const dst = join(skillsContainer, entry.name);
-      try {
-        symlinkSync(src, dst, 'dir');
-      } catch {
-        cpSync(src, dst, { recursive: true });
+      if (input.layout === 'plugin') {
+        // Hardlink tree (0 extra disk space, regular files so `claude plugin validate` reads skills natively).
+        linkOrCopyDir(src, dst);
+      } else {
+        try {
+          symlinkSync(src, dst, 'dir');
+        } catch {
+          cpSync(src, dst, { recursive: true });
+        }
       }
     }
     for (const m of input.meta ?? []) {
@@ -410,12 +624,16 @@ export async function skillAssemble(cacheRoot: string, input: SkillAssembleInput
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, data, { mode: 0o644 });
     }
+    writeFileSync(join(stageTmp, '.entries.json'), JSON.stringify([...new Set(entryHashes)]), { mode: 0o644 });
+    touchLastUsed(stageTmp);
+
     mkdirSync(join(cacheRoot, 'roots'), { recursive: true });
     try {
       renameSync(stageTmp, finalRoot);
     } catch (err) {
       if (existsSync(finalRoot)) {
         rmSync(stageTmp, { recursive: true, force: true });
+        touchLastUsed(finalRoot);
       } else {
         throw err;
       }
@@ -441,7 +659,10 @@ export async function bundleFileWrite(
 
   const dir = join(cacheRoot, 'files', input.hash);
   const target = join(dir, safeName);
-  if (existsSync(target)) return { path: target };
+  if (existsSync(target)) {
+    try { const now = new Date(); utimesSync(dir, now, now); } catch { /* ignore */ }
+    return { path: target };
+  }
 
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, `.${safeName}.${randomUUID()}.tmp`);
@@ -455,29 +676,156 @@ export async function bundleFileWrite(
   return { path: target };
 }
 
+/**
+ * Уборка кеша на машине ступени (0.7.0): удаляет корни/навыки/файлы старше `maxAgeMs` (по умолчанию 14 дней),
+ * не трогает корни из `liveRootHashes` и никогда не удаляет навыки, на которые ссылается хотя бы один
+ * оставшийся корень (исключает битые симлинки).
+ */
+export function skillCacheGc(
+  cacheRoot: string,
+  options?: { maxAgeMs?: number; now?: number; liveRootHashes?: readonly string[] },
+): SkillCacheGcResult {
+  const maxAgeMs = options?.maxAgeMs ?? DEFAULT_CACHE_MAX_AGE_MS;
+  const now = options?.now ?? Date.now();
+  const live = new Set(options?.liveRootHashes ?? []);
+  const res: SkillCacheGcResult = { removedRoots: 0, removedSkills: 0, removedFiles: 0, removedTmp: 0, keptRoots: 0, keptSkills: 0 };
+
+  const referencedSkills = new Set<string>();
+  const rootsDir = join(cacheRoot, 'roots');
+  if (existsSync(rootsDir)) {
+    for (const rootHash of readdirSync(rootsDir)) {
+      const rootPath = join(rootsDir, rootHash);
+      try {
+        const marker = join(rootPath, '.last-used');
+        const mtime = existsSync(marker) ? statSync(marker).mtimeMs : statSync(rootPath).mtimeMs;
+        if (!live.has(rootHash) && now - mtime > maxAgeMs) {
+          rmSync(rootPath, { recursive: true, force: true });
+          res.removedRoots += 1;
+          continue;
+        }
+        res.keptRoots += 1;
+        // Collect all referenced skill hashes so surviving roots never get dangling symlinks.
+        const entriesFile = join(rootPath, '.entries.json');
+        if (existsSync(entriesFile)) {
+          try {
+            const hashes = JSON.parse(readFileSync(entriesFile, 'utf8')) as unknown;
+            if (Array.isArray(hashes)) for (const h of hashes) if (typeof h === 'string') referencedSkills.add(h);
+          } catch { /* fallback to symlink scan below */ }
+        }
+        const container = existsSync(join(rootPath, 'skills')) ? join(rootPath, 'skills') : rootPath;
+        for (const name of readdirSync(container)) {
+          const item = join(container, name);
+          try {
+            if (lstatSync(item).isSymbolicLink()) {
+              const target = readlinkSync(item);
+              const base = basename(target);
+              if (SHA256_RE.test(base)) referencedSkills.add(base);
+            }
+          } catch { /* ignore */ }
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  const skillsDir = join(cacheRoot, 'skills');
+  if (existsSync(skillsDir)) {
+    for (const skillHash of readdirSync(skillsDir)) {
+      const skillPath = join(skillsDir, skillHash);
+      try {
+        if (referencedSkills.has(skillHash)) {
+          res.keptSkills += 1;
+          continue;
+        }
+        const mtime = statSync(skillPath).mtimeMs;
+        if (now - mtime > maxAgeMs) {
+          rmSync(skillPath, { recursive: true, force: true });
+          res.removedSkills += 1;
+        } else {
+          res.keptSkills += 1;
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  const filesDir = join(cacheRoot, 'files');
+  if (existsSync(filesDir)) {
+    for (const hash of readdirSync(filesDir)) {
+      const fileDir = join(filesDir, hash);
+      try {
+        if (now - statSync(fileDir).mtimeMs > maxAgeMs) {
+          rmSync(fileDir, { recursive: true, force: true });
+          res.removedFiles += 1;
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  const tmpDir = join(cacheRoot, 'tmp');
+  if (existsSync(tmpDir)) {
+    for (const name of readdirSync(tmpDir)) {
+      const p = join(tmpDir, name);
+      try {
+        if (now - statSync(p).mtimeMs > STALE_TMP_MS) {
+          rmSync(p, { recursive: true, force: true });
+          res.removedTmp += 1;
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  return res;
+}
+
 // ---- Оркестратор доставки (вызывается запускателем / клиентом) ----
 
 export type SkillRpcCall = (method: string, input: Record<string, unknown>) => Promise<unknown>;
 
+export interface DeliverSkillRootOptions {
+  chunkBytes?: number;
+  extraMeta?: Record<string, unknown>;
+  /** Собрать корень как валидный `--plugin-dir` Claude (с `.claude-plugin/plugin.json` и `skills/`). */
+  asPlugin?: boolean;
+  /** Предел времени на холодную доставку (мс); по истечении собирается частичный корень из уже доставленных. */
+  deadlineMs?: number;
+  /** Вызывается один раз, только если есть недостающие навыки (для заметки в ленте). */
+  onTransferStart?: (info: { missing: number; bytes: number }) => void;
+}
+
 export async function deliverSkillRoot(
   call: SkillRpcCall,
   sourceDir: string,
-  options?: { chunkBytes?: number; extraMeta?: Record<string, unknown> },
+  options?: DeliverSkillRootOptions,
 ): Promise<SkillDeliveryReport> {
   const started = performance.now();
-  const scanned = scanSkillRoot(sourceDir);
+  const scanned = scanSkillRoot(sourceDir, { asPlugin: options?.asPlugin });
   const chunkSize = options?.chunkBytes ?? SKILL_CHUNK_BYTES;
   const base = options?.extraMeta ?? {};
+  const deadlineMs = options?.deadlineMs;
 
   const hashes = scanned.skills.map(s => s.packed.hash);
   const hasRes = (await call('syncSkillHas', { ...base, hashes })) as { present: string[] };
   const presentSet = new Set(hasRes.present ?? []);
 
+  // Сортируем недостающие от меньших к большим: мелкие навыки успевают приехать первыми до лимита времени.
+  const missing = scanned.skills
+    .filter(s => !presentSet.has(s.packed.hash))
+    .sort((a, b) => a.packed.archive.length - b.packed.archive.length);
+
+  if (missing.length > 0 && options?.onTransferStart) {
+    const bytes = missing.reduce((acc, s) => acc + s.packed.archive.length, 0);
+    options.onTransferStart({ missing: missing.length, bytes });
+  }
+
   let transferredSkills = 0;
   let transferredBytes = 0;
+  let partial = false;
+  const readySet = new Set(presentSet);
 
-  for (const skill of scanned.skills) {
-    if (presentSet.has(skill.packed.hash)) continue;
+  for (const skill of missing) {
+    if (deadlineMs && deadlineMs > 0 && performance.now() - started >= deadlineMs) {
+      partial = true;
+      break;
+    }
     const uploadId = randomUUID().replace(/-/gu, '');
     const buf = skill.packed.archive;
     for (let offset = 0; offset < buf.length; offset += chunkSize) {
@@ -491,26 +839,37 @@ export async function deliverSkillRoot(
         data: slice.toString('base64'),
       });
     }
+    readySet.add(skill.packed.hash);
     transferredSkills += 1;
     transferredBytes += buf.length;
   }
 
+  const readySkills = scanned.skills.filter(s => readySet.has(s.packed.hash));
+  const finalRootHash = partial
+    ? computeRootHash(scanned.layout, readySkills.map(s => ({ name: s.name, hash: s.packed.hash })), scanned.meta)
+    : scanned.rootHash;
+
   const assembled = (await call('syncSkillAssemble', {
     ...base,
-    rootHash: scanned.rootHash,
+    rootHash: finalRootHash,
     layout: scanned.layout,
-    entries: scanned.skills.map(s => ({ name: s.name, hash: s.packed.hash })),
+    entries: readySkills.map(s => ({ name: s.name, hash: s.packed.hash })),
     meta: scanned.meta.map(m => ({ path: m.path, data: m.data.toString('base64') })),
-  })) as { rootPath: string };
+  })) as { rootPath?: string } | null;
+  if (!assembled?.rootPath) throw new Error('stageSkillAssemble returned no rootPath');
 
   return {
     rootPath: assembled.rootPath,
-    rootHash: scanned.rootHash,
+    rootHash: finalRootHash,
+    layout: scanned.layout,
     totalSkills: scanned.skills.length,
     transferredSkills,
-    cachedSkills: scanned.skills.length - transferredSkills,
+    cachedSkills: presentSet.size,
     transferredBytes,
     elapsedMs: Math.round(performance.now() - started),
+    partial,
+    deliveredNames: readySkills.map(s => s.name),
+    skipped: scanned.skipped,
   };
 }
 
@@ -523,6 +882,24 @@ export async function deliverBundleFile(
   if (data.length > MAX_META_FILE_BYTES) throw new Error(`file too large: ${filePath}`);
   const hash = createHash('sha256').update(data).digest('hex');
   const name = options?.name ?? basename(filePath);
+  const res = (await call('syncBundleFile', {
+    ...(options?.extraMeta ?? {}),
+    hash,
+    name,
+    data: data.toString('base64'),
+  })) as { path: string };
+  return { path: res.path, hash, bytes: data.length };
+}
+
+export async function deliverBundleText(
+  call: SkillRpcCall,
+  text: string,
+  name: string,
+  options?: { extraMeta?: Record<string, unknown> },
+): Promise<{ path: string; hash: string; bytes: number }> {
+  const data = Buffer.from(text, 'utf8');
+  if (data.length > MAX_META_FILE_BYTES) throw new Error(`bundle text too large: ${name}`);
+  const hash = createHash('sha256').update(data).digest('hex');
   const res = (await call('syncBundleFile', {
     ...(options?.extraMeta ?? {}),
     hash,

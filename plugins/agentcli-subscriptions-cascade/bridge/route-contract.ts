@@ -451,6 +451,10 @@ export const executorRpcContract = defineRpcContract({
     }),
     output: z.object({ path: z.string() }),
   },
+  stageInstructionHashes: {
+    input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).max(128) }),
+    output: z.object({ claude: z.string().nullable(), codex: z.string().nullable(), gemini: z.record(z.string(), z.string()) }),
+  },
   rememberRefusedInput: { input: z.object({ threadId: z.string().min(1) }), output: z.object({ ok: z.boolean() }) },
   routeTurn: { input: routeTurnInputSchema, output: routeTurnAsyncOutputSchema },
   /** Решение по билету `routeTurn` (ждёт до ~20 с): готово — решение, иначе снова pending. */

@@ -46,6 +46,7 @@ export interface SyncService {
   skillPut?(hostId: string, input: { hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }>;
   skillAssemble?(hostId: string, input: { rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
   bundleFile?(hostId: string, input: { hash: string; name: string; data: string }): Promise<{ path: string }>;
+  instructionHashes?(hostId: string): Promise<{ claude: string | null; codex: string | null; gemini: Record<string, string> }>;
   worktreeOnAnchor(root: string, anchorHostId: string): Promise<boolean>;
   /** 0.6.8: папка проекта на машине из источника BB (для текста отказа треда в отдельной папке). */
   projectFolderOn(projectId: string, hostId: string): Promise<string | null>;
@@ -460,6 +461,10 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
       const out = await call(hostId, 'syncBundleFile', input);
       return { path: out.path };
     },
+    instructionHashes: async hostId => {
+      const out = await call(hostId, 'syncInstructionHashes', {});
+      return { claude: out.claude, codex: out.codex, gemini: out.gemini };
+    },
     attachmentPaths: async (threadId, source, target) => {
       if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;
       try {
@@ -564,7 +569,24 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
     projectFolderOn: async (projectId, hostId) => projectSourceOn(await projectOf(projectId), hostId),
     gc: async options => {
       const { config } = await loadConfig();
-      return runGc(gcPorts, { ...options, ignores: options.ignores ?? syncIgnores(config) });
+      const report = await runGc(gcPorts, { ...options, ignores: options.ignores ?? syncIgnores(config) });
+      // 0.7.0: в суточной уборке чистим неиспользуемый >14 дней кеш навыков на онлайн-машинах.
+      if (!options.dryRun && !options.onlyThreads) {
+        const connected = await gcPorts.connectedHosts?.().catch(() => null);
+        for (const m of config.machines) {
+          if (m.anchor) continue;
+          if (connected && !connected.has(m.hostId)) continue;
+          try {
+            const res = await call(m.hostId, 'syncSkillCacheGc', {});
+            if (res.removedRoots || res.removedSkills || res.removedFiles || res.removedTmp) {
+              bb.log.info(`skill-cache gc ${m.label}: roots -${res.removedRoots}, skills -${res.removedSkills}, files -${res.removedFiles}, tmp -${res.removedTmp}`);
+            }
+          } catch (error) {
+            bb.log.warn(`skill-cache gc ${m.label}: ${String(error)}`);
+          }
+        }
+      }
+      return report;
     },
     prepareTurn: async (thread, step, progress) => {
       await rememberMachine(step.hostId).catch(() => undefined);

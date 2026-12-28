@@ -157,6 +157,30 @@ export const syncHostContract = defineRpcContract({
     }),
     output: z.object({ ...hostTiming, path: z.string() }),
   },
+  syncInstructionHashes: {
+    input: z.object({}),
+    output: z.object({
+      ...hostTiming,
+      claude: z.string().nullable(),
+      codex: z.string().nullable(),
+      gemini: z.record(z.string(), z.string()),
+    }),
+  },
+  syncSkillCacheGc: {
+    input: z.object({
+      maxAgeMs: z.number().int().positive().optional(),
+      liveRootHashes: z.array(z.string().regex(/^[0-9a-f]{64}$/u)).max(512).optional(),
+    }),
+    output: z.object({
+      ...hostTiming,
+      removedRoots: z.number().int().min(0),
+      removedSkills: z.number().int().min(0),
+      removedFiles: z.number().int().min(0),
+      removedTmp: z.number().int().min(0),
+      keptRoots: z.number().int().min(0),
+      keptSkills: z.number().int().min(0),
+    }),
+  },
 });
 
 export type SyncHostContract = typeof syncHostContract;

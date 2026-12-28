@@ -47,6 +47,10 @@ export interface AcpRelayPorts {
   images?: RemoteImages | null;
   /** 0.7.0: строка «где я выполняюсь» (`whereNote*`), дописывается к первому `session/prompt`. */
   whereNote?: string | null;
+  /** 0.7.0: личные инструкции машины треда (дедуплицированные со ступенью) для первого `session/prompt`. */
+  personalInstructions?: string | null;
+  /** 0.7.0: список личных навыков машины треда (с путями кеша ступени) для первого `session/prompt`. */
+  personalSkillsPrompt?: string | null;
   /** Ход закончился: вернуть файлы на машину треда и записать итог. Ответ мосту — после. */
   finish(outcome: AcpTurnOutcome): Promise<void>;
   now?(): number;
@@ -143,11 +147,13 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
         const m = rec(JSON.parse(line));
         if (m.method === 'session/prompt' && m.id !== undefined && m.id !== null) {
           prompts.set(JSON.stringify(m.id), { id: m.id, at: now() });
-          if (ports.whereNote && !whereSent) {
+          if (!whereSent && (ports.whereNote || ports.personalInstructions || ports.personalSkillsPrompt)) {
             whereSent = true;
             const params = rec(m.params);
             const prompt = Array.isArray(params.prompt) ? [...params.prompt] : [];
-            prompt.push({ type: 'text', text: ports.whereNote });
+            if (ports.personalInstructions) prompt.push({ type: 'text', text: ports.personalInstructions });
+            if (ports.personalSkillsPrompt) prompt.push({ type: 'text', text: ports.personalSkillsPrompt });
+            if (ports.whereNote) prompt.push({ type: 'text', text: ports.whereNote });
             outLine = JSON.stringify({ ...m, params: { ...params, prompt } });
           }
         }

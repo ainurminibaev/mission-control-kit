@@ -25,7 +25,17 @@ import { rewriteLine, runParkedCodex, startCodexRelay } from './codex-relay.ts';
 import { isAcpQuotaError, startAcpRelay } from './acp-relay.ts';
 import type { PathPair } from './path-map.ts';
 import { bundlesEnabled, claudeSessionInfo, claudeSessionPath, flagValue, forkSessionLines, hasConversation, probeArgs, remoteArgs, remoteEnv, replaceModel, resumeOrStart, sanitizeClaudeSettings, type RemoteArgsOverrides } from './cli-args.ts';
-import { collectPersonalBundles, deliverBundleFile, deliverSkillRoot, type SkillRpcCall } from '../sync/skills.ts';
+import {
+  collectPersonalBundles,
+  DEFAULT_DELIVERY_DEADLINE_MS,
+  deliverBundleFile,
+  deliverBundleText,
+  deliverSkillRoot,
+  formatPersonalSkillsBlock,
+  readPersonalInstructionsFor,
+  type InstructionHashes,
+  type SkillRpcCall,
+} from '../sync/skills.ts';
 import { spawn } from 'node:child_process';
 import { resolveRealExecutable, runLocal } from './local.ts';
 import { RemoteRunError, runRemote } from './remote.ts';
@@ -811,6 +821,14 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
   if (!route.local && route.homePaths?.length) logLine(io, `project paths back: ${route.homePaths.map(p => `${p.from} → ${p.to}`).join(', ')}`);
   const child = stopWith(io, startStageChild(io, 'codex', route, args, line => relay.onChildLine(line),
     receipt => confirmTurnInput(io, threadId, receipt)));
+  let codexPersonalInstructions: string | null = null;
+  if (!route.local && bundlesEnabled(io.env) && io.env.HOME) {
+    const personal = collectPersonalBundles(io.env.HOME);
+    if (personal.instructionFiles.some(f => f.endsWith('AGENTS.md'))) {
+      const stageHashes = await fetchStageInstructionHashes(io, threadId, runRoute.hostId);
+      codexPersonalInstructions = readPersonalInstructionsFor('codex', stageHashes, io.env.HOME)?.text ?? null;
+    }
+  }
   const relay = startCodexRelay({
     stdin: io.stdin,
     toChild: (line, receipt) => child.write(line, receipt),
@@ -835,8 +853,9 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     },
     log: line => logLine(io, line),
     whereNote: [route.whereNote, route.whereNoteMore, route.whereNoteFolder].filter(Boolean).join('\n') || null,
+    personalInstructions: codexPersonalInstructions,
     mapSkillRoots: !route.local && bundlesEnabled(io.env)
-      ? roots => deliverStageSkillRoots(io, threadId, runRoute.hostId, roots, 'codex')
+      ? roots => deliverStageSkillRoots(io, threadId, runRoute.hostId, runRoute.stage.machine, roots, 'codex')
       : undefined,
     images: route.local ? null : remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
       (path, local) => fetchStageImage(io, threadId, runRoute.hostId, path, local), undefined, line => logLine(io, line)),
@@ -885,21 +904,52 @@ function stageSkillRpc(io: LauncherIo, threadId: string, hostId: string): SkillR
   };
 }
 
-async function deliverStageSkillRoots(io: LauncherIo, threadId: string, hostId: string, roots: readonly string[], provider: 'claude-code' | 'codex' | 'acp'): Promise<string[] | null> {
+function deliveryDeadlineMs(env: NodeJS.ProcessEnv): number {
+  const raw = Number(env.CASCADE_BUNDLE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_DELIVERY_DEADLINE_MS;
+}
+
+async function fetchStageInstructionHashes(io: LauncherIo, threadId: string, hostId: string): Promise<InstructionHashes | null> {
+  try {
+    return await callServer<InstructionHashes>(io, 'stageInstructionHashes', { threadId, hostId }, 10_000);
+  } catch (error) {
+    logLine(io, `instruction-hashes skipped: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
+function logSkippedSkills(io: LauncherIo, provider: string, skipped: ReadonlyArray<{ name: string; reason: string }>): void {
+  for (const s of skipped) logLine(io, `skill(${provider}) skipped ${s.name}: ${s.reason}`);
+}
+
+async function deliverStageSkillRoots(io: LauncherIo, threadId: string, hostId: string, machine: string, roots: readonly string[], provider: 'claude-code' | 'codex' | 'acp'): Promise<string[] | null> {
   const call = stageSkillRpc(io, threadId, hostId);
   const out: string[] = [];
-  const personal = collectPersonalBundles();
+  const personal = io.env.HOME ? collectPersonalBundles(io.env.HOME) : { skillDirs: [], instructionFiles: [] };
   const extraDirs = provider === 'codex'
     ? personal.skillDirs.filter(d => d.includes('.codex') || d.includes('.agents'))
     : provider === 'acp'
-      ? personal.skillDirs.filter(d => d.includes('.gemini') || d.includes('.agents'))
+      ? personal.skillDirs.filter(d => d.includes('.gemini') || d.includes('.agents') || d.includes('.claude'))
       : personal.skillDirs.filter(d => d.includes('.claude') || d.includes('.agents'));
   const all = [...new Set([...roots, ...extraDirs])];
+  const deadlineMs = deliveryDeadlineMs(io.env);
+  let noticed = false;
   for (const dir of all) {
     try {
-      const report = await deliverSkillRoot(call, dir);
-      out.push(report.rootPath);
-      logLine(io, `skills(${provider}) ${dir} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms)`);
+      const report = await deliverSkillRoot(call, dir, {
+        deadlineMs,
+        onTransferStart: info => {
+          if (noticed) return;
+          noticed = true;
+          void sendFeed(io, threadId, [{ kind: 'sync', from: 'навыки', to: machine, ms: 0, ok: true, detail: `доставляю навыки (${info.missing}, ${(info.bytes / 1024 / 1024).toFixed(1)} МБ)…` }]);
+        },
+      });
+      logSkippedSkills(io, provider, report.skipped);
+      if (report.deliveredNames.length > 0) out.push(report.rootPath);
+      if (report.partial) {
+        void sendFeed(io, threadId, [{ kind: 'sync', from: 'навыки', to: machine, ms: report.elapsedMs, ok: true, detail: `частично (${report.deliveredNames.length}/${report.totalSkills}) — остаток к следующему ходу` }]);
+      }
+      logLine(io, `skills(${provider}) ${dir} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms${report.partial ? ', partial' : ''})`);
     } catch (error) {
       logLine(io, `skills(${provider}) skipped ${dir}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -914,6 +964,22 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
   const promptFiles: Record<string, string> = {};
   const addDirs: Record<string, string> = {};
   let settings: string | null = null;
+  let extraAppendSystemPromptFile: string | null = null;
+  const deadlineMs = deliveryDeadlineMs(io.env);
+  let noticed = false;
+  const onTransferStart = (info: { missing: number; bytes: number }) => {
+    if (noticed) return;
+    noticed = true;
+    void sendFeed(io, threadId, [{ kind: 'sync', from: 'навыки', to: route.stage.machine, ms: 0, ok: true, detail: `доставляю навыки (${info.missing}, ${(info.bytes / 1024 / 1024).toFixed(1)} МБ)…` }]);
+  };
+
+  // Личные инструкции ~/.claude/CLAUDE.md (дедуплицированы по sha256 со ступенью).
+  const personal = io.env.HOME ? collectPersonalBundles(io.env.HOME) : { skillDirs: [], instructionFiles: [] };
+  const stageHashes = personal.instructionFiles.some(f => f.endsWith('CLAUDE.md'))
+    ? await fetchStageInstructionHashes(io, threadId, route.hostId)
+    : null;
+  const personalInstr = io.env.HOME ? readPersonalInstructionsFor('claude-code', stageHashes, io.env.HOME) : null;
+  let mergedPersonalIntoPromptFile = false;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
@@ -923,9 +989,13 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
     if (!value) continue;
     if (name === '--plugin-dir' || name === '--plugin-dir-no-mcp') {
       try {
-        const report = await deliverSkillRoot(call, value);
-        pluginDirs[value] = report.rootPath;
-        logLine(io, `skills(claude) ${value} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms)`);
+        const report = await deliverSkillRoot(call, value, { asPlugin: true, deadlineMs, onTransferStart });
+        logSkippedSkills(io, 'claude', report.skipped);
+        if (report.deliveredNames.length > 0) pluginDirs[value] = report.rootPath;
+        if (report.partial) {
+          void sendFeed(io, threadId, [{ kind: 'sync', from: 'навыки', to: route.stage.machine, ms: report.elapsedMs, ok: true, detail: `частично (${report.deliveredNames.length}/${report.totalSkills}) — остаток к следующему ходу` }]);
+        }
+        logLine(io, `skills(claude) ${value} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms${report.partial ? ', partial' : ''})`);
       } catch (error) {
         logLine(io, `skills(claude) skipped ${value}: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -933,11 +1003,27 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
       settings = sanitizeClaudeSettings(value);
     } else if (name === '--append-system-prompt-file' || name === '--system-prompt-file') {
       try {
-        const res = await deliverBundleFile(call, value);
-        promptFiles[value] = res.path;
+        if (name === '--append-system-prompt-file' && personalInstr) {
+          const base = readFileSync(value, 'utf8');
+          const res = await deliverBundleText(call, `${base.trimEnd()}\n\n${personalInstr.text}\n`, 'append-system-prompt.md');
+          promptFiles[value] = res.path;
+          mergedPersonalIntoPromptFile = true;
+        } else {
+          const res = await deliverBundleFile(call, value);
+          promptFiles[value] = res.path;
+        }
       } catch (error) {
         logLine(io, `prompt-file(claude) skipped ${value}: ${error instanceof Error ? error.message : String(error)}`);
       }
+    }
+  }
+
+  if (personalInstr && !mergedPersonalIntoPromptFile) {
+    try {
+      const res = await deliverBundleText(call, `${personalInstr.text}\n`, 'personal-claude.md');
+      extraAppendSystemPromptFile = res.path;
+    } catch (error) {
+      logLine(io, `personal-instructions(claude) skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -945,21 +1031,21 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
     addDirs[route.storagePaths.from] = route.storagePaths.to;
   }
 
-  // Personal ~/.claude/skills delivered to stage cache (never overwrites stage ~/.claude).
-  const personal = collectPersonalBundles();
+  // Личные навыки ~/.claude/skills и ~/.agents/skills собираются в валидный --plugin-dir с манифестом и skills/.
   for (const dir of personal.skillDirs.filter(d => d.includes('.claude') || d.includes('.agents'))) {
     try {
-      const report = await deliverSkillRoot(call, dir);
-      extraPluginDirs.push(report.rootPath);
+      const report = await deliverSkillRoot(call, dir, { asPlugin: true, deadlineMs, onTransferStart });
+      logSkippedSkills(io, 'claude-personal', report.skipped);
+      if (report.deliveredNames.length > 0) extraPluginDirs.push(report.rootPath);
     } catch (error) {
       logLine(io, `personal-skills(claude) skipped ${dir}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  if (!Object.keys(pluginDirs).length && !extraPluginDirs.length && !settings && !Object.keys(promptFiles).length && !Object.keys(addDirs).length) {
+  if (!Object.keys(pluginDirs).length && !extraPluginDirs.length && !settings && !Object.keys(promptFiles).length && !extraAppendSystemPromptFile && !Object.keys(addDirs).length) {
     return null;
   }
-  return { pluginDirs, extraPluginDirs, settings, promptFiles, addDirs };
+  return { pluginDirs, extraPluginDirs, settings, promptFiles, extraAppendSystemPromptFile, addDirs };
 }
 
 /**
@@ -997,24 +1083,62 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
   if (prepared.storagePaths) logLine(io, `thread storage: ${prepared.storagePaths.from} → ${prepared.storagePaths.to}`);
   if (prepared.homePaths?.length) logLine(io, `project paths back: ${prepared.homePaths.map(p => `${p.from} → ${p.to}`).join(', ')}`);
   const skillPairs: PathPair[] = [];
-  if (bundlesEnabled(io.env) && io.env[ACP_ENV.skillRoots]) {
-    try {
-      const roots = JSON.parse(io.env[ACP_ENV.skillRoots]!) as unknown;
-      if (Array.isArray(roots)) {
-        const call = stageSkillRpc(io, threadId, hostId);
-        for (const root of roots) {
-          if (typeof root !== 'string' || !root) continue;
-          try {
-            const report = await deliverSkillRoot(call, root);
-            skillPairs.push({ from: root, to: report.rootPath });
-            logLine(io, `skills(acp) ${root} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms)`);
-          } catch (error) {
-            logLine(io, `skills(acp) skipped ${root}: ${error instanceof Error ? error.message : String(error)}`);
+  let personalSkillsPrompt: string | null = null;
+  let acpPersonalInstructions: string | null = null;
+  if (bundlesEnabled(io.env)) {
+    const call = stageSkillRpc(io, threadId, hostId);
+    const deadlineMs = deliveryDeadlineMs(io.env);
+    let noticed = false;
+    const onTransferStart = (info: { missing: number; bytes: number }) => {
+      if (noticed) return;
+      noticed = true;
+      void sendFeed(io, threadId, [{ kind: 'sync', from: 'навыки', to: machine, ms: 0, ok: true, detail: `доставляю навыки (${info.missing}, ${(info.bytes / 1024 / 1024).toFixed(1)} МБ)…` }]);
+    };
+
+    if (io.env[ACP_ENV.skillRoots]) {
+      try {
+        const roots = JSON.parse(io.env[ACP_ENV.skillRoots]!) as unknown;
+        if (Array.isArray(roots)) {
+          for (const root of roots) {
+            if (typeof root !== 'string' || !root) continue;
+            try {
+              const report = await deliverSkillRoot(call, root, { deadlineMs, onTransferStart });
+              logSkippedSkills(io, 'acp', report.skipped);
+              if (report.deliveredNames.length > 0) skillPairs.push({ from: root, to: report.rootPath });
+              if (report.partial) {
+                void sendFeed(io, threadId, [{ kind: 'sync', from: 'навыки', to: machine, ms: report.elapsedMs, ok: true, detail: `частично (${report.deliveredNames.length}/${report.totalSkills}) — остаток к следующему ходу` }]);
+              }
+              logLine(io, `skills(acp) ${root} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms${report.partial ? ', partial' : ''})`);
+            } catch (error) {
+              logLine(io, `skills(acp) skipped ${root}: ${error instanceof Error ? error.message : String(error)}`);
+            }
           }
         }
+      } catch (error) {
+        logLine(io, `skills(acp) skipped: ${error instanceof Error ? error.message : String(error)}`);
       }
-    } catch (error) {
-      logLine(io, `skills(acp) skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    // Личные навыки пользователя (~/.gemini/skills, ~/.agents/skills, ~/.claude/skills) → доставляются и добавляются в список Neon.
+    const personal = io.env.HOME ? collectPersonalBundles(io.env.HOME) : { skillDirs: [], instructionFiles: [] };
+    const deliveredPersonal: Array<{ sourceDir: string; stageRoot: string; layout: 'plugin' | 'flat'; skillNames: string[] }> = [];
+    for (const dir of personal.skillDirs.filter(d => d.includes('.gemini') || d.includes('.agents') || d.includes('.claude'))) {
+      try {
+        const report = await deliverSkillRoot(call, dir, { deadlineMs, onTransferStart });
+        logSkippedSkills(io, 'acp-personal', report.skipped);
+        if (report.deliveredNames.length > 0) {
+          deliveredPersonal.push({ sourceDir: dir, stageRoot: report.rootPath, layout: report.layout, skillNames: report.deliveredNames });
+        }
+      } catch (error) {
+        logLine(io, `personal-skills(acp) skipped ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    personalSkillsPrompt = formatPersonalSkillsBlock(deliveredPersonal);
+
+    // Личные инструкции ~/.gemini/config/rules/*.md (дедуплицированы по sha256 со ступенью).
+    if (io.env.HOME && personal.instructionFiles.some(f => f.includes('.gemini'))) {
+      const stageHashes = await fetchStageInstructionHashes(io, threadId, hostId);
+      acpPersonalInstructions = readPersonalInstructionsFor('acp', stageHashes, io.env.HOME)?.text ?? null;
     }
   }
   const route: RunRoute = { action: 'run', stepId, hostId, providerId: 'acp', modelId: null, local: false, cwd: stageCwd, env: {}, stage: { machine }, notes: [] };
@@ -1026,6 +1150,8 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
     paths: [...skillPairs, prepared.attachmentPaths ?? null, prepared.storagePaths ?? null],
     homePaths: prepared.homePaths ?? null,
     whereNote: [prepared.whereNote, prepared.whereNoteMore, prepared.whereNoteFolder].filter(Boolean).join('\n') || null,
+    personalInstructions: acpPersonalInstructions,
+    personalSkillsPrompt,
     images: remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
       (path, local) => fetchStageImage(io, threadId, hostId, path, local), undefined, line => logLine(io, line)),
     now: io.now,

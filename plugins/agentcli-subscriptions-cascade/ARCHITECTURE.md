@@ -2365,27 +2365,38 @@ Codex находил их лишь командой `bb skill list`. Тепер�
 и окружение Neon (`BB_PROJECT_ID`, `BB_ENVIRONMENT_ID`, `whereNote*`) теперь доходят до ступени на
 другой машине без SSH.
 
-- **Поштучный content-addressed кеш (`sync/skills.ts`):** каждый навык упаковывается в детерминированный
-  gzip-архив и хешируется собственным `sha256` (имя папки как хеш не используется; лимит на один навык
-  64 МБ — проходит `design-studio` ~23 МБ). Изменился один навык — передаётся только один навык.
-  Хранилище на ступени — `<pluginDataDir>/cascade-cache/{skills,roots,files,tmp}/`; личные каталоги
-  ступени (`~/.claude`, `~/.codex`, `~/.gemini`) не перезаписываются.
-- **Транспорт без SSH:** хост-RPC `syncSkillHas`, `syncSkillPut` (чанки 1 МБ, проверка `sha256`,
-  атомарный `rename`), `syncSkillAssemble`, `syncBundleFile` (`sync/contract.ts`, `sync/host-handlers.ts`),
-  проброшенные через серверные RPC `stageSkillHas`/`stageSkillPut`/`stageSkillAssemble`/`stageBundleFile`
-  (`bridge/route-contract.ts`, `bridge/route-service.ts`, `bridge/server-register.ts`). В `syncTurnOutputSchema`
-  добавлены только необязательные поля `whereNote`, `whereNoteMore`, `whereNoteFolder` — старые запускатели
-  совместимы (`bridge/launcher-compat.test.ts` без обновления снимка).
+- **Поштучный content-addressed кеш (`sync/skills.ts`):** каждый навык (каталог с обязательным `SKILL.md`)
+  упаковывается в детерминированный gzip-архив и хешируется собственным `sha256` (имя папки как хеш не
+  используется; лимит на один навык 64 МБ — проходит `design-studio` ~23 МБ). Битый навык (внешний
+  симлинк, превышение лимита) или папка без `SKILL.md` пропускаются поштучно с одной строкой в журнале,
+  не роняя весь корень. Хранилище на ступени — `<pluginDataDir>/cascade-cache/{skills,roots,files,tmp}/`;
+  личные каталоги ступени (`~/.claude`, `~/.codex`, `~/.gemini`) не перезаписываются.
+- **Уборка кеша (`skillCacheGc`):** суточный `sync/service.ts` вызывает `syncSkillCacheGc` на онлайн-машинах:
+  удаляются корни, навыки и файлы, неиспользуемые > 14 дней (`DEFAULT_CACHE_MAX_AGE_MS`), и `tmp` старше часа;
+  корни из `liveRootHashes` и все навыки, на которые ссылаются оставшиеся корни (`.entries.json` + симлинки),
+  сохраняются (исключены битые ссылки).
+- **Транспорт без SSH и предел времени:** хост-RPC `syncSkillHas`, `syncSkillPut` (чанки 1 МБ, проверка
+  `sha256`, атомарный `rename`), `syncSkillAssemble` (hardlink-дерево для `plugin` без лишнего места на диске
+  и с `.claude-plugin/plugin.json` — проходит `claude plugin validate`), `syncBundleFile`,
+  `syncInstructionHashes` (только sha256 файлов инструкций ступени, без содержимого), `syncSkillCacheGc`.
+  При холодной передаче отправляется заметка в ленту; недостающие навыки сортируются от меньших к большим,
+  действует общий лимит времени (`DEFAULT_DELIVERY_DEADLINE_MS = 15 с`, переопределяется `CASCADE_BUNDLE_TIMEOUT_MS`):
+  по истечении собирается частичный корень из уже доставленных навыков, остаток догружается в следующем ходе.
 - **По CLI:**
-  - **Claude (`launcher/cli-args.ts`, `launcher/main.ts`):** `remoteArgs` принимает карту подмен
-    (`--plugin-dir`, `--plugin-dir-no-mcp`, `--append-system-prompt-file`, `--system-prompt-file`,
-    `--add-dir` для `$BB_THREAD_STORAGE` и очищенный `sanitizeClaudeSettings` для `--settings`).
-  - **Codex (`launcher/codex-relay.ts`, `launcher/main.ts`):** перехват `skills/extraRoots/set`,
-    доставка корней на ступень и подмена `extraRoots` на пути кеша ступени.
-  - **Neon / ACP (`bridge/wrapper.ts`, `launcher/acp-relay.ts`, `launcher/main.ts`):** передача
-    `BB_PROJECT_ID`, `BB_ENVIRONMENT_ID`, `CASCADE_ACP_SKILL_ROOTS` в реле ACP; перевод путей в
-    `Available bb skills:` на кеш ступени; добавление `whereNote*` к первому `session/prompt`.
+  - **Claude (`launcher/cli-args.ts`, `launcher/main.ts`):** `remoteArgs` переписывает `--plugin-dir`,
+    `--plugin-dir-no-mcp`, `--append-system-prompt-file`, `--system-prompt-file`, `--add-dir` (`$BB_THREAD_STORAGE`)
+    и очищенный `sanitizeClaudeSettings` (`--settings`, сохраняя `autoMemoryEnabled`, `sandbox`, `disableAllHooks`).
+    Личные навыки `~/.claude/skills` и `~/.agents/skills` собираются как валидный `--plugin-dir` (`asPlugin: true`);
+    личный `~/.claude/CLAUDE.md` дедуплицируется по `sha256` со ступенью и передаётся через `--append-system-prompt-file`.
+  - **Codex (`launcher/codex-relay.ts`, `launcher/main.ts`):** перехват `skills/extraRoots/set`, доставка корней
+    и личных навыков `~/.codex/skills`/`~/.agents/skills`; личный `~/.codex/AGENTS.md` (после дедупликации по
+    `sha256` со ступенью) дописывается в `developerInstructions` запросов `thread/start` и `thread/resume`.
+  - **Neon / ACP (`bridge/wrapper.ts`, `launcher/acp-relay.ts`, `launcher/main.ts`):** передача `BB_PROJECT_ID`,
+    `BB_ENVIRONMENT_ID`, `CASCADE_ACP_SKILL_ROOTS` в реле ACP; перевод путей в `Available bb skills:`; доставка
+    личных навыков (`~/.gemini/skills`, `~/.agents/skills`, `~/.claude/skills`) с добавлением блока
+    `Available personal skills` (пути ступени), личных правил `~/.gemini/config/rules/*.md` (после дедупликации
+    по `sha256`) и `whereNote*` в первый `session/prompt`.
 - **Отказоустойчивость и откат:** сбой доставки не роняет ход (одна строка в `launcher.log`, ход идёт
-  без навыков); выключатель `CASCADE_REMOTE_BUNDLES=0` возвращает поведение 0.6.30.
-- **Тесты:** `sync/skills.test.ts` (включая безопасность: `..`, абсолютные пути, внешние симлинки,
-  битый хеш, обрыв передачи, параллельные доставки) и `launcher/parity-070.test.ts`.
+  без навыков); выключатель `CASCADE_REMOTE_BUNDLES=0` возвращает поведение 0.6.30. В `syncTurnOutputSchema`
+  добавлены только необязательные поля (`bridge/launcher-compat.test.ts` зелёный без обновления снимка).
+- **Тесты:** `sync/skills.test.ts`, `launcher/parity-070.test.ts`, `launcher/parity-070-fixes.test.ts`.

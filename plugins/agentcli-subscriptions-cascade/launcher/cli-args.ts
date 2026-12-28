@@ -124,6 +124,8 @@ export interface RemoteArgsOverrides {
   settings?: string | null;
   /** Карта `--append-system-prompt-file` / `--system-prompt-file`: путь треда → путь ступени. */
   promptFiles?: Readonly<Record<string, string>>;
+  /** Дополнительный файл инструкций (например, личный `~/.claude/CLAUDE.md` в кеше ступени). */
+  extraAppendSystemPromptFile?: string | null;
   /** Карта `--add-dir`: путь треда (например `$BB_THREAD_STORAGE`) → путь ступени. */
   addDirs?: Readonly<Record<string, string>>;
 }
@@ -169,6 +171,9 @@ export function remoteArgs(args: readonly string[], overrides?: RemoteArgsOverri
   }
   if (overrides?.extraPluginDirs?.length) {
     for (const dir of overrides.extraPluginDirs) out.push('--plugin-dir', dir);
+  }
+  if (overrides?.extraAppendSystemPromptFile && !out.includes('--append-system-prompt-file')) {
+    out.push('--append-system-prompt-file', overrides.extraAppendSystemPromptFile);
   }
   return { args: out, dropped };
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { ExperimentalHostRpcHandlers } from '@get-bb/plugin-sdk/host';
 import { attachmentList, attachmentOffsets, attachmentRead, attachmentWrite } from './attachments.ts';
 import { writeProjectNote } from './project-note.ts';
-import { bundleFileWrite, skillAssemble, skillHas, skillPut } from './skills.ts';
+import { bundleFileWrite, localInstructionHashes, skillAssemble, skillCacheGc, skillHas, skillPut } from './skills.ts';
 import { stageImageRead } from './stage-image.ts';
 import type { SyncHostContract } from './contract.ts';
 import { chmodFiles, ensureBindMount, inspectProjectFolder, envModes, expandHome, gitLocks, listReplicas, mutagen, prepareBeta, quarantine, quarantineFiles, removeBindMount, removeGitFiles, retireReplica, writeSnapshot, checkWorktree } from './host-ops.ts';
@@ -36,6 +36,8 @@ const handlers: ExperimentalHostRpcHandlers<SyncHostContract> = {
   syncSkillPut: (input, ctx) => skillPut(join(ctx.experimental_paths.dataDir, 'cascade-cache'), input),
   syncSkillAssemble: (input, ctx) => skillAssemble(join(ctx.experimental_paths.dataDir, 'cascade-cache'), input),
   syncBundleFile: (input, ctx) => bundleFileWrite(join(ctx.experimental_paths.dataDir, 'cascade-cache'), input),
+  syncInstructionHashes: async () => localInstructionHashes(),
+  syncSkillCacheGc: async (input, ctx) => skillCacheGc(join(ctx.experimental_paths.dataDir, 'cascade-cache'), input),
 };
 
 export const syncHostHandlers = Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [

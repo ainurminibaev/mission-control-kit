@@ -81,6 +81,8 @@ export interface CodexRelayPorts {
   goalTimeoutMs?: number;
   /** 0.7.0: доставка и перевод путей `skills/extraRoots/set` на кеш машины ступени. */
   mapSkillRoots?: (roots: readonly string[]) => Promise<string[] | null>;
+  /** 0.7.0: личные инструкции `~/.codex/AGENTS.md` (уже дедуплицированные со ступенью). */
+  personalInstructions?: string | null;
   log(line: string): void;
 }
 
@@ -151,6 +153,13 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
           ports.toChild(toStage(JSON.stringify({ ...message, params: { ...params, input } })), receipt?.receipt);
           continue;
         }
+      }
+      if ((message?.method === 'thread/start' || message?.method === 'thread/resume') && ports.personalInstructions) {
+        const params = (message.params ?? {}) as Json;
+        const existing = typeof params.developerInstructions === 'string' ? params.developerInstructions.trim() : '';
+        const merged = existing ? `${existing}\n\n${ports.personalInstructions}` : ports.personalInstructions;
+        ports.toChild(toStage(JSON.stringify({ ...message, params: { ...params, developerInstructions: merged } })));
+        continue;
       }
       if (message?.method === 'skills/extraRoots/set' && ports.mapSkillRoots) {
         const params = (message.params ?? {}) as Json;
