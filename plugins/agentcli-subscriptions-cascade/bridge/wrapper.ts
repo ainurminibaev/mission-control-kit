@@ -298,6 +298,8 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
   /** 0.5.0: идущий ход ACP — для finishTurn на границе хода (ступень, начало, ошибки квоты). */
   const acpTurns = new Map<string, { stepId: string; hostId: string; at: number; quota: string | null; remote?: boolean }>();
   let initParams: unknown = null;
+  /** 0.6.30: последний список навыков BB (`skills/configure`) — его ждёт каждый штатный мост, а не только Claude. */
+  let skillsParams: unknown = null;
   let context: BridgeContext | null = null;
   let loadError: NativeLoadError | null = null;
   let feedServer: Server | null = null;
@@ -748,9 +750,17 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       loaded.entry.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize', params: initParams }));
       inner.initialized = true;
     }
+    if (skillsParams !== null) sendSkills(inner);
     inners.set(provider, inner);
     log(`loaded ${provider} ${loaded.digest.slice(0, 12)} from ${loaded.path}`);
     return inner;
+  }
+
+  /** 0.6.30: навыки BB мосту, который поднял каскад; ответ не уходит в runtime. */
+  function sendSkills(inner: Inner): void {
+    const id = `cascade-skills-${internalId += 1}`;
+    swallowIds.add(id);
+    inner.loaded.entry.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'skills/configure', params: skillsParams }));
   }
 
   /** Служебный запрос штатному мосту; ответ не уходит в runtime. */
@@ -1271,7 +1281,12 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
       await routeThreadCommand(message, line);
       return;
     }
-    // Прочие запросы (commands/list, skills/configure …) — мосту Claude.
+    if (method === 'skills/configure') {
+      // Отвечает runtime мост Claude (ниже); остальным поднятым мостам — тот же список.
+      skillsParams = message.params ?? {};
+      for (const [provider, other] of inners) if (provider !== 'claude-code') sendSkills(other);
+    }
+    // Прочие запросы (commands/list …) — мосту Claude.
     const inner = inners.get('claude-code');
     if (inner) { inner.loaded.entry.handleLine(line); return; }
     if (id !== undefined) fail(id, loadError ? nativeLoadHint(loadError) : `Каскад подписок: штатный мост не загружен (${method})`);

@@ -128,6 +128,8 @@ test('ход Neon через штатный ACP-мост: тред на Claude �
   }) as typeof process.stdout.write;
   try {
     bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
+    // 0.6.30: навыки BB приходят до первой сессии и должны дойти до агента Neon.
+    bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 90, method: 'skills/configure', params: { roots: [{ id: 'bb', path: '/skills', skills: [{ name: 'design-studio', description: 'дизайн' }] }] } }));
     bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'thread/start', params: { threadId: 'thr_neon', cwd, options, instructionMode: 'append' } }));
     await waitFor('thread/start', () => out.some(m => m.id === 2));
     bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'turn/start', params: {
@@ -149,6 +151,7 @@ test('ход Neon через штатный ACP-мост: тред на Claude �
     const text = JSON.stringify(prompt.params.prompt);
     assert.match(text, /СВОДКА-ТРЕДА/u, 'сводка треда при переходе Claude → Neon');
     assert.match(text, /сделай задачу/u);
+    assert.match(JSON.stringify(sent), /design-studio: дизайн \(SKILL\.md: \/skills\/design-studio\/SKILL\.md\)/u, 'навыки BB в инструкциях агента (0.6.30)');
     // Маршрут хода спросил сам мост каскада (запускателя у ACP нет), итог — серверу.
     const route = calls.find(([m]) => m === 'routeTurn')![1];
     assert.deepEqual([route.provider, route.requestedModel, route.turnKey], ['acp', 'ch-opus.sub-neon', 'creq_abcdefgh23']);

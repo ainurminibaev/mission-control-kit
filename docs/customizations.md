@@ -954,6 +954,11 @@ Freehand 0.2.0 (28 декабря 2026, плагин `freehand-icons`): закр
 обнаружение повторяется, ход ждёт до 15 с. Тест — `server.test.ts` («0.6.27»). Откат — тег
 `agentcli-subscriptions-cascade/v0.6.26`.
 
+Каскад подписок 0.6.30 (28 декабря 2026): навыки BB (`skills/configure`) получают все ступени, а не только
+Claude: Neon их не видел, Codex находил лишь через `bb skill list`. Опирается на `skills/configure` мостов
+provider-acp и provider-codex BB 0.52.0. На ступень другой машины навыки пока не едут. Тест —
+`bridge/skills-0630.test.ts`. Откат — тег `agentcli-subscriptions-cascade/v0.6.29`.
+
 Каскад подписок 0.6.29 (23 декабря 2026): на машине вне списка каскада его нет в выборе провайдера —
 как Claude там, где он не установлен. Провайдер зарегистрирован с `experimental_visibility: 'installed'`
 и `maintenance.health`; на `provider/health` мост каскада отвечает сам (Claude не проверяется), сервер
