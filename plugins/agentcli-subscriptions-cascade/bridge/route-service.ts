@@ -51,7 +51,7 @@ export interface SyncPort {
   /** 0.6.12: кусок картинки на машине ступени (base64); size null — файла нет или не картинка. */
   readStageImage?(hostId: string, path: string, offset: number): Promise<{ size: number | null; data: string | null }>;
   /** 0.7.0: поштучный кеш навыков и бандлов на машине ступени (без SSH). */
-  skillHas?(hostId: string, hashes: readonly string[], names?: readonly string[]): Promise<{ present: string[]; cacheRoot: string; seededFromBb?: number }>;
+  skillHas?(hostId: string, hashes: readonly string[], names?: readonly string[], treeHashes?: Readonly<Record<string, string>>): Promise<{ present: string[]; cacheRoot: string; seededFromBb?: number }>;
   skillPut?(hostId: string, input: { hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }>;
   skillAssemble?(hostId: string, input: { rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
   bundleFile?(hostId: string, input: { hash: string; name: string; data: string }): Promise<{ path: string }>;
@@ -821,7 +821,7 @@ export interface RouteService {
   /** 0.6.12: кусок картинки с машины ступени треда для «Viewed image» на машине треда. */
   stageImageChunk(input: { threadId: string; hostId: string; path: string; offset: number }): Promise<{ size: number | null; data: string | null }>;
   /** 0.7.0: поштучная доставка навыков и бандлов на машину ступени. */
-  stageSkillHas(input: { threadId: string; hostId: string; hashes: readonly string[]; names?: readonly string[] }): Promise<{ present: string[]; cacheRoot: string; seededFromBb?: number }>;
+  stageSkillHas(input: { threadId: string; hostId: string; hashes: readonly string[]; names?: readonly string[]; treeHashes?: Readonly<Record<string, string>> }): Promise<{ present: string[]; cacheRoot: string; seededFromBb?: number }>;
   stageSkillPut(input: { threadId: string; hostId: string; hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }>;
   stageSkillAssemble(input: { threadId: string; hostId: string; rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
   stageBundleFile(input: { threadId: string; hostId: string; hash: string; name: string; data: string }): Promise<{ path: string }>;
@@ -931,9 +931,9 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     return Boolean(stored && config.machines.some(m => m.hostId === hostId));
   }
 
-  async function stageSkillHas(input: { threadId: string; hostId: string; hashes: readonly string[]; names?: readonly string[] }): Promise<{ present: string[]; cacheRoot: string; seededFromBb?: number }> {
+  async function stageSkillHas(input: { threadId: string; hostId: string; hashes: readonly string[]; names?: readonly string[]; treeHashes?: Readonly<Record<string, string>> }): Promise<{ present: string[]; cacheRoot: string; seededFromBb?: number }> {
     if (!deps.sync?.skillHas || !(await verifyStageTarget(input.threadId, input.hostId))) return { present: [], cacheRoot: '', seededFromBb: 0 };
-    return deps.sync.skillHas(input.hostId, input.hashes, input.names);
+    return deps.sync.skillHas(input.hostId, input.hashes, input.names, input.treeHashes);
   }
 
   async function stageSkillPut(input: { threadId: string; hostId: string; hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }> {

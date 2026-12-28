@@ -127,7 +127,11 @@ export const syncHostContract = defineRpcContract({
   },
   // 0.7.0: поштучный кеш навыков и инструкций на машине ступени (без SSH).
   syncSkillHas: {
-    input: z.object({ hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/u)).max(512), names: z.array(z.string().min(1).max(128)).max(512).optional() }),
+    input: z.object({
+      hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/u)).max(512),
+      names: z.array(z.string().min(1).max(128)).max(512).optional(),
+      treeHashes: z.record(z.string().regex(/^[0-9a-f]{64}$/u), z.string().regex(/^[0-9a-f]{64}$/u)).optional(),
+    }),
     output: z.object({ ...hostTiming, present: z.array(z.string()), cacheRoot: z.string(), seededFromBb: z.number().int().min(0).optional() }),
   },
   syncSkillPut: {

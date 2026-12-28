@@ -422,7 +422,12 @@ export const executorRpcContract = defineRpcContract({
   },
   // 0.7.0: поштучная доставка навыков и инструкций на машину ступени (новые RPC, совместимы со старыми запускателями).
   stageSkillHas: {
-    input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).max(128), hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/u)).max(512), names: z.array(z.string().min(1).max(128)).max(512).optional() }),
+    input: z.object({
+      threadId: z.string().min(1), hostId: z.string().min(1).max(128),
+      hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/u)).max(512),
+      names: z.array(z.string().min(1).max(128)).max(512).optional(),
+      treeHashes: z.record(z.string().regex(/^[0-9a-f]{64}$/u), z.string().regex(/^[0-9a-f]{64}$/u)).optional(),
+    }),
     output: z.object({ present: z.array(z.string()), cacheRoot: z.string(), seededFromBb: z.number().int().min(0).optional() }),
   },
   stageSkillPut: {

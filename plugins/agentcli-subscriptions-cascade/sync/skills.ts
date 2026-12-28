@@ -50,6 +50,8 @@ export interface ScannedSkill {
   name: string;
   dir: string;
   packed: PackedSkill;
+  /** BB `skill-tree:<64hex>` из `catalog.json` (если корень — глобальный каталог BB). */
+  treeHash?: string;
 }
 
 export interface SkippedSkill {
@@ -293,14 +295,34 @@ export function scanSkillRoot(rootDir: string, options?: { asPlugin?: boolean })
   }
 
   const meta: Array<{ path: string; data: Buffer }> = [];
+  const treeHashByName = new Map<string, string>();
   if (sourceLayout === 'plugin') {
     for (const rel of ['catalog.json', '.claude-plugin/plugin.json']) {
       const full = join(rootDir, ...rel.split('/'));
       if (existsSync(full) && statSync(full).isFile()) {
         const data = readFileSync(full);
-        if (data.length <= MAX_META_FILE_BYTES) meta.push({ path: rel, data });
+        if (data.length <= MAX_META_FILE_BYTES) {
+          meta.push({ path: rel, data });
+          if (rel === 'catalog.json') {
+            try {
+              const cat = JSON.parse(data.toString('utf8')) as { skills?: Array<{ name?: unknown; sourceRootPath?: unknown }> };
+              if (Array.isArray(cat?.skills)) {
+                for (const s of cat.skills) {
+                  if (typeof s?.name === 'string' && typeof s?.sourceRootPath === 'string' && s.sourceRootPath.startsWith('skill-tree:')) {
+                    const th = s.sourceRootPath.slice('skill-tree:'.length);
+                    if (SHA256_RE.test(th)) treeHashByName.set(s.name, th);
+                  }
+                }
+              }
+            } catch { /* неизвестный формат catalog.json — игнорируем терпимо */ }
+          }
+        }
       }
     }
+  }
+  for (const s of skills) {
+    const th = treeHashByName.get(s.name);
+    if (th) s.treeHash = th;
   }
   if (layout === 'plugin' && !meta.some(m => m.path === '.claude-plugin/plugin.json')) {
     const manifest = JSON.stringify({
@@ -467,22 +489,101 @@ export function formatPersonalSkillsBlock(
   return `Available personal skills (from thread machine):\n${lines.join('\n')}`;
 }
 
-/** Находит каталог `<bbDataDir>/runtime/global-skills` на текущей машине (только для чтения). */
-export function resolveBbGlobalSkillsDir(cacheRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
+function resolveBbRuntimeSubdir(cacheRoot: string, subdir: 'skill-store' | 'global-skills', env: NodeJS.ProcessEnv = process.env): string | null {
   const candidates: string[] = [];
   const fromPlugin = /^(.*)[\\/]plugins[\\/][^\\/]+[\\/]/u.exec(cacheRoot);
-  if (fromPlugin?.[1]) candidates.push(join(fromPlugin[1], 'runtime', 'global-skills'));
+  if (fromPlugin?.[1]) candidates.push(join(fromPlugin[1], 'runtime', subdir));
   const cli = env.BB_CLI || '';
   const npmMatch = /^(.*)[\\/]npm[\\/]lib[\\/]node_modules[\\/]/u.exec(cli);
   const verMatch = /^(.*)[\\/]app-versions[\\/][^\\/]+[\\/]/u.exec(cli);
   const fromCli = npmMatch?.[1] ?? verMatch?.[1];
-  if (fromCli) candidates.push(join(fromCli, 'runtime', 'global-skills'));
+  if (fromCli) candidates.push(join(fromCli, 'runtime', subdir));
   for (const dir of candidates) {
     try {
       if (existsSync(dir) && statSync(dir).isDirectory()) return dir;
     } catch { /* ignore */ }
   }
   return null;
+}
+
+/** Находит каталог `<bbDataDir>/runtime/global-skills` на текущей машине (только для чтения). */
+export function resolveBbGlobalSkillsDir(cacheRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return resolveBbRuntimeSubdir(cacheRoot, 'global-skills', env);
+}
+
+/** Находит каталог `<bbDataDir>/runtime/skill-store` на текущей машине (только для чтения). */
+export function resolveBbSkillStoreDir(cacheRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return resolveBbRuntimeSubdir(cacheRoot, 'skill-store', env);
+}
+
+function copyVerifiedSkillToCache(cacheRoot: string, expectedHash: string, sourceDir: string): boolean {
+  try {
+    if (!existsSync(sourceDir) || !statSync(sourceDir).isDirectory() || !existsSync(join(sourceDir, 'SKILL.md'))) return false;
+    const packed = packSkillDir(sourceDir);
+    if (packed.hash !== expectedHash) return false;
+    const skillsBase = join(cacheRoot, 'skills');
+    const finalDir = join(skillsBase, expectedHash);
+    if (existsSync(finalDir)) return true;
+    const tmpBase = join(cacheRoot, 'tmp');
+    mkdirSync(tmpBase, { recursive: true });
+    mkdirSync(skillsBase, { recursive: true });
+    const unpackTmp = join(tmpBase, `seed-${expectedHash}-${randomUUID()}.dir`);
+    try {
+      unpackSkillArchive(packed.archive, expectedHash, unpackTmp);
+      try {
+        renameSync(unpackTmp, finalDir);
+      } catch (err) {
+        if (existsSync(finalDir)) rmSync(unpackTmp, { recursive: true, force: true });
+        else throw err;
+      }
+      return true;
+    } catch {
+      rmSync(unpackTmp, { recursive: true, force: true });
+      return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 0.8.0: приоритет 1 — локальный `runtime/skill-store/<treeHash>/{.complete, manifest.json, content}` на ступени.
+ * Требует `.complete` и валидный `manifest.json` с совпадающим `treeHash`; сверяет реальный `sha256`
+ * содержимого при копировании в наш кеш. Папки BB не меняет и симлинками на них не ссылается.
+ */
+function seedSkillsFromSkillStore(
+  cacheRoot: string,
+  missing: Set<string>,
+  bbSkillStoreDir: string | null,
+  treeHashes?: Readonly<Record<string, string>> | null,
+): string[] {
+  if (!bbSkillStoreDir || missing.size === 0 || !treeHashes) return [];
+  const seeded: string[] = [];
+  try {
+    if (!existsSync(bbSkillStoreDir) || !statSync(bbSkillStoreDir).isDirectory()) return [];
+  } catch {
+    return [];
+  }
+  for (const expectedHash of [...missing]) {
+    const treeHash = treeHashes[expectedHash];
+    if (!treeHash || !SHA256_RE.test(treeHash)) continue;
+    const entryDir = join(bbSkillStoreDir, treeHash);
+    try {
+      if (!existsSync(join(entryDir, '.complete'))) continue;
+      const manifestPath = join(entryDir, 'manifest.json');
+      if (!existsSync(manifestPath)) continue;
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { treeHash?: unknown; files?: unknown };
+      if (manifest?.treeHash !== treeHash || !Array.isArray(manifest.files)) continue;
+      const contentDir = join(entryDir, 'content');
+      if (copyVerifiedSkillToCache(cacheRoot, expectedHash, contentDir)) {
+        missing.delete(expectedHash);
+        seeded.push(expectedHash);
+      }
+    } catch {
+      // Неизвестный формат или битый manifest.json — пропускаем терпимо.
+    }
+  }
+  return seeded;
 }
 
 /**
@@ -571,7 +672,7 @@ function seedSkillsFromBbStore(
 export async function skillHas(
   cacheRoot: string,
   hashes: readonly string[],
-  options?: { bbGlobalSkillsDir?: string | null; names?: readonly string[] },
+  options?: { bbSkillStoreDir?: string | null; bbGlobalSkillsDir?: string | null; names?: readonly string[]; treeHashes?: Readonly<Record<string, string>> },
 ): Promise<{ present: string[]; cacheRoot: string; seededFromBb: number }> {
   const skillsBase = join(cacheRoot, 'skills');
   const present: string[] = [];
@@ -584,12 +685,22 @@ export async function skillHas(
   }
   let seededFromBb = 0;
   if (missing.size > 0) {
+    // 1. Сначала runtime/skill-store/<treeHash> (готовый кеш BB по содержимому, O(1)).
+    const storeDir = options?.bbSkillStoreDir !== undefined
+      ? options.bbSkillStoreDir
+      : resolveBbSkillStoreDir(cacheRoot);
+    const fromStore = seedSkillsFromSkillStore(cacheRoot, missing, storeDir, options?.treeHashes);
+    seededFromBb += fromStore.length;
+    for (const h of fromStore) present.push(h);
+  }
+  if (missing.size > 0) {
+    // 2. Затем runtime/global-skills/<catalogHash>/skills/<name>.
     const bbDir = options?.bbGlobalSkillsDir !== undefined
       ? options.bbGlobalSkillsDir
       : resolveBbGlobalSkillsDir(cacheRoot);
     const onlyNames = options?.names?.length ? new Set(options.names) : null;
     const seeded = seedSkillsFromBbStore(cacheRoot, missing, bbDir, onlyNames);
-    seededFromBb = seeded.length;
+    seededFromBb += seeded.length;
     for (const h of seeded) present.push(h);
   }
   return { present, cacheRoot, seededFromBb };
@@ -929,7 +1040,14 @@ export async function deliverSkillRoot(
 
   const hashes = scanned.skills.map(s => s.packed.hash);
   const names = scanned.skills.map(s => s.name);
-  const hasRes = (await call('syncSkillHas', { ...base, hashes, names })) as { present: string[]; seededFromBb?: number };
+  const treeHashes: Record<string, string> = {};
+  for (const s of scanned.skills) if (s.treeHash) treeHashes[s.packed.hash] = s.treeHash;
+  const hasRes = (await call('syncSkillHas', {
+    ...base,
+    hashes,
+    names,
+    ...(Object.keys(treeHashes).length > 0 ? { treeHashes } : {}),
+  })) as { present: string[]; seededFromBb?: number };
   const presentSet = new Set(hasRes.present ?? []);
   const seededFromBb = typeof hasRes.seededFromBb === 'number' ? hasRes.seededFromBb : 0;
 

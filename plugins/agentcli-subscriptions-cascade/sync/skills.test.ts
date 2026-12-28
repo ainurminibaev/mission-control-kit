@@ -277,3 +277,71 @@ test('0.8.0: syncSkillHas seeds matching skills from local BB global-skills (par
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('0.8.0: syncSkillHas prioritizes BB skill-store/<treeHash> (requires .complete + manifest + content sha256) before global-skills', async () => {
+  const work = tempDir('cascade-skill-store-');
+  try {
+    const thOk = '1'.repeat(64);
+    const thNoComplete = '2'.repeat(64);
+    const thTampered = '3'.repeat(64);
+
+    const source = join(work, 'tru-global');
+    mkdirSync(join(source, 'skills', 'from-store'), { recursive: true });
+    mkdirSync(join(source, 'skills', 'incomplete'), { recursive: true });
+    mkdirSync(join(source, 'skills', 'tampered'), { recursive: true });
+    writeFileSync(join(source, 'skills', 'from-store', 'SKILL.md'), '# From store\n');
+    writeFileSync(join(source, 'skills', 'incomplete', 'SKILL.md'), '# Incomplete\n');
+    writeFileSync(join(source, 'skills', 'tampered', 'SKILL.md'), '# Real content\n');
+    writeFileSync(join(source, 'catalog.json'), JSON.stringify({
+      skills: [
+        { name: 'from-store', sourceRootPath: `skill-tree:${thOk}` },
+        { name: 'incomplete', sourceRootPath: `skill-tree:${thNoComplete}` },
+        { name: 'tampered', sourceRootPath: `skill-tree:${thTampered}` },
+      ],
+    }));
+
+    const skillStore = join(work, 'stage-skill-store');
+    // 1. Valid skill-store entry (.complete + matching manifest.json + matching content)
+    mkdirSync(join(skillStore, thOk, 'content'), { recursive: true });
+    writeFileSync(join(skillStore, thOk, '.complete'), 'ok');
+    writeFileSync(join(skillStore, thOk, 'manifest.json'), JSON.stringify({ treeHash: thOk, files: [{ path: 'SKILL.md' }] }));
+    writeFileSync(join(skillStore, thOk, 'content', 'SKILL.md'), '# From store\n');
+
+    // 2. Missing .complete -> must be ignored!
+    mkdirSync(join(skillStore, thNoComplete, 'content'), { recursive: true });
+    writeFileSync(join(skillStore, thNoComplete, 'manifest.json'), JSON.stringify({ treeHash: thNoComplete, files: [{ path: 'SKILL.md' }] }));
+    writeFileSync(join(skillStore, thNoComplete, 'content', 'SKILL.md'), '# Incomplete\n');
+
+    // 3. Has .complete & manifest, but content differs -> sha256 check must reject it!
+    mkdirSync(join(skillStore, thTampered, 'content'), { recursive: true });
+    writeFileSync(join(skillStore, thTampered, '.complete'), 'ok');
+    writeFileSync(join(skillStore, thTampered, 'manifest.json'), JSON.stringify({ treeHash: thTampered, files: [{ path: 'SKILL.md' }] }));
+    writeFileSync(join(skillStore, thTampered, 'content', 'SKILL.md'), '# WRONG CONTENT\n');
+
+    const cache = join(work, 'cache');
+    const rpc = async (method: string, input: Record<string, unknown>) => {
+      if (method === 'syncSkillHas') {
+        return skillHas(cache, input.hashes as string[], {
+          bbSkillStoreDir: skillStore,
+          bbGlobalSkillsDir: null,
+          names: input.names as string[],
+          treeHashes: input.treeHashes as Record<string, string> | undefined,
+        });
+      }
+      if (method === 'syncSkillPut') return skillPut(cache, input as unknown as Parameters<typeof skillPut>[1]);
+      if (method === 'syncSkillAssemble') return skillAssemble(cache, input as unknown as Parameters<typeof skillAssemble>[1]);
+      throw new Error(`unexpected ${method}`);
+    };
+
+    const report = await deliverSkillRoot(rpc, source);
+    assert.equal(report.totalSkills, 3);
+    assert.equal(report.seededFromBb, 1); // ONLY from-store seeded!
+    assert.equal(report.transferredSkills, 2); // incomplete + tampered sent over network
+    // Deleting skill-store must NOT break our cached copy
+    rmSync(skillStore, { recursive: true, force: true });
+    assert.equal(readFileSync(join(report.rootPath, 'skills', 'from-store', 'SKILL.md'), 'utf8'), '# From store\n');
+    assert.equal(readFileSync(join(report.rootPath, 'skills', 'tampered', 'SKILL.md'), 'utf8'), '# Real content\n');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
