@@ -79,6 +79,8 @@ export interface CodexRelayPorts {
   images?: RemoteImages | null;
   /** 0.5.0: ожидание ответа app-server на `thread/goal/set` (по умолчанию 10 с). */
   goalTimeoutMs?: number;
+  /** 0.7.0: доставка и перевод путей `skills/extraRoots/set` на кеш машины ступени. */
+  mapSkillRoots?: (roots: readonly string[]) => Promise<string[] | null>;
   log(line: string): void;
 }
 
@@ -147,6 +149,23 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
           const input = receipt?.input ?? (Array.isArray(params.input) ? params.input as unknown[] : []);
           if (where) input.push({ type: 'text', text: where });
           ports.toChild(toStage(JSON.stringify({ ...message, params: { ...params, input } })), receipt?.receipt);
+          continue;
+        }
+      }
+      if (message?.method === 'skills/extraRoots/set' && ports.mapSkillRoots) {
+        const params = (message.params ?? {}) as Json;
+        const roots = Array.isArray(params.extraRoots) ? params.extraRoots.filter((r): r is string => typeof r === 'string') : [];
+        if (roots.length > 0) {
+          try {
+            const mapped = await ports.mapSkillRoots(roots);
+            if (mapped && mapped.length > 0) {
+              ports.toChild(toStage(JSON.stringify({ ...message, params: { ...params, extraRoots: mapped } })));
+              continue;
+            }
+          } catch (error) {
+            ports.log(`codex skills delivery skipped: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          if (message.id !== undefined) ports.toBridge(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }));
           continue;
         }
       }

@@ -735,7 +735,22 @@ export function createCascadeBridge(options: CascadeBridgeOptions): BridgeEntry 
     writeFileSync(self, script);
     chmodSync(self, 0o755);
     const serverUrl = serverEnv.BB_SERVER_URL;
-    return { command: self, env: { [ACP_ENV.thread]: threadId, ...(serverUrl ? { BB_SERVER_URL: serverUrl } : {}) } };
+    const tplEnv = rec(rec(threadTemplate.get(threadId)?.options).envVars);
+    const projectId = (typeof tplEnv.BB_PROJECT_ID === 'string' && tplEnv.BB_PROJECT_ID) || serverEnv.BB_PROJECT_ID || null;
+    const environmentId = (typeof tplEnv.BB_ENVIRONMENT_ID === 'string' && tplEnv.BB_ENVIRONMENT_ID) || serverEnv.BB_ENVIRONMENT_ID || null;
+    const rawRoots = Array.isArray(rec(skillsParams).roots)
+      ? (rec(skillsParams).roots as unknown[]).map(r => rec(r).path).filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : [];
+    return {
+      command: self,
+      env: {
+        [ACP_ENV.thread]: threadId,
+        ...(serverUrl ? { BB_SERVER_URL: serverUrl } : {}),
+        ...(projectId ? { BB_PROJECT_ID: projectId } : {}),
+        ...(environmentId ? { BB_ENVIRONMENT_ID: environmentId } : {}),
+        ...(rawRoots.length > 0 ? { [ACP_ENV.skillRoots]: JSON.stringify(rawRoots) } : {}),
+      },
+    };
   }
 
   async function ensureInner(provider: NativeProviderId, digest: string | null): Promise<Inner> {

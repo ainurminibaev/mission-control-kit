@@ -2357,3 +2357,35 @@ Codex находил их лишь командой `bb skill list`. Тепер�
 Граница: ступень на **другой** машине навыков BB не получает (папка навыков лежит на машине треда;
 запускатель Claude срезает `--plugin-dir`, реле Codex не передаёт `skills/extraRoots`; у Neon в списке
 будут пути машины треда). Тесты — `bridge/skills-0630.test.ts` и `bridge/acp.test.ts` (настоящий ACP-мост).
+
+## 0.7.0 — навыки, настройки Claude и окружение Neon на чужой машине (Выпуск 1 паритета)
+
+Навыки BB, личные навыки/инструкции машины треда (без `settings.json` и без секретов/логинов),
+безопасные настройки Claude (`--settings`, включая `autoMemoryEnabled`, `sandbox`, `disableAllHooks`)
+и окружение Neon (`BB_PROJECT_ID`, `BB_ENVIRONMENT_ID`, `whereNote*`) теперь доходят до ступени на
+другой машине без SSH.
+
+- **Поштучный content-addressed кеш (`sync/skills.ts`):** каждый навык упаковывается в детерминированный
+  gzip-архив и хешируется собственным `sha256` (имя папки как хеш не используется; лимит на один навык
+  64 МБ — проходит `design-studio` ~23 МБ). Изменился один навык — передаётся только один навык.
+  Хранилище на ступени — `<pluginDataDir>/cascade-cache/{skills,roots,files,tmp}/`; личные каталоги
+  ступени (`~/.claude`, `~/.codex`, `~/.gemini`) не перезаписываются.
+- **Транспорт без SSH:** хост-RPC `syncSkillHas`, `syncSkillPut` (чанки 1 МБ, проверка `sha256`,
+  атомарный `rename`), `syncSkillAssemble`, `syncBundleFile` (`sync/contract.ts`, `sync/host-handlers.ts`),
+  проброшенные через серверные RPC `stageSkillHas`/`stageSkillPut`/`stageSkillAssemble`/`stageBundleFile`
+  (`bridge/route-contract.ts`, `bridge/route-service.ts`, `bridge/server-register.ts`). В `syncTurnOutputSchema`
+  добавлены только необязательные поля `whereNote`, `whereNoteMore`, `whereNoteFolder` — старые запускатели
+  совместимы (`bridge/launcher-compat.test.ts` без обновления снимка).
+- **По CLI:**
+  - **Claude (`launcher/cli-args.ts`, `launcher/main.ts`):** `remoteArgs` принимает карту подмен
+    (`--plugin-dir`, `--plugin-dir-no-mcp`, `--append-system-prompt-file`, `--system-prompt-file`,
+    `--add-dir` для `$BB_THREAD_STORAGE` и очищенный `sanitizeClaudeSettings` для `--settings`).
+  - **Codex (`launcher/codex-relay.ts`, `launcher/main.ts`):** перехват `skills/extraRoots/set`,
+    доставка корней на ступень и подмена `extraRoots` на пути кеша ступени.
+  - **Neon / ACP (`bridge/wrapper.ts`, `launcher/acp-relay.ts`, `launcher/main.ts`):** передача
+    `BB_PROJECT_ID`, `BB_ENVIRONMENT_ID`, `CASCADE_ACP_SKILL_ROOTS` в реле ACP; перевод путей в
+    `Available bb skills:` на кеш ступени; добавление `whereNote*` к первому `session/prompt`.
+- **Отказоустойчивость и откат:** сбой доставки не роняет ход (одна строка в `launcher.log`, ход идёт
+  без навыков); выключатель `CASCADE_REMOTE_BUNDLES=0` возвращает поведение 0.6.30.
+- **Тесты:** `sync/skills.test.ts` (включая безопасность: `..`, абсолютные пути, внешние симлинки,
+  битый хеш, обрыв передачи, параллельные доставки) и `launcher/parity-070.test.ts`.

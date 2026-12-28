@@ -24,7 +24,8 @@ import { parseBridgeAnswer, parseChoiceAnswer, resolveRoute, type BridgeAnswer, 
 import { rewriteLine, runParkedCodex, startCodexRelay } from './codex-relay.ts';
 import { isAcpQuotaError, startAcpRelay } from './acp-relay.ts';
 import type { PathPair } from './path-map.ts';
-import { claudeSessionInfo, claudeSessionPath, flagValue, forkSessionLines, hasConversation, probeArgs, remoteArgs, remoteEnv, replaceModel, resumeOrStart } from './cli-args.ts';
+import { bundlesEnabled, claudeSessionInfo, claudeSessionPath, flagValue, forkSessionLines, hasConversation, probeArgs, remoteArgs, remoteEnv, replaceModel, resumeOrStart, sanitizeClaudeSettings, type RemoteArgsOverrides } from './cli-args.ts';
+import { collectPersonalBundles, deliverBundleFile, deliverSkillRoot, type SkillRpcCall } from '../sync/skills.ts';
 import { spawn } from 'node:child_process';
 import { resolveRealExecutable, runLocal } from './local.ts';
 import { RemoteRunError, runRemote } from './remote.ts';
@@ -534,12 +535,17 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
   if (sessionArgs.join('\0') !== args.join('\0')) logLine(io, `сессии ${sessionId} ещё нет — старт с --session-id вместо --resume`);
   const finishInfo = (r: RunRoute) => ({ threadId, projectId: io.env.BB_PROJECT_ID ?? null, stepId: r.stepId, hostId: r.hostId, probe: false });
   let profile = requestedModel;
+  const stageOverrides = new Map<string, RemoteArgsOverrides>();
   return runSessionRelay(idle, sessionArgs, sessionId, {
-    start: (r, childArgs, onLine) => stopWith(io, startStageChild(io, provider, r, childArgs, onLine, receipt => confirmTurnInput(io, threadId, receipt))),
+    start: (r, childArgs, onLine) => stopWith(io, startStageChild(io, provider, r, childArgs, onLine, receipt => confirmTurnInput(io, threadId, receipt), stageOverrides.get(r.hostId))),
     sessionExists: r => localSessionFile(io, sessionId, r.cwd) !== null,
     prepareSession: async r => {
       materializeSeed({ ...io, log: line => logLine(io, line) }, r, sessionId);
       await pullInterruptedSession(io, threadId, sessionId, r);
+      if (!r.local && provider === 'claude-code' && bundlesEnabled(io.env)) {
+        const overrides = await prepareClaudeStageOverrides(io, threadId, r, sessionArgs);
+        if (overrides) stageOverrides.set(r.hostId, overrides);
+      }
     },
     // Каждое новое сообщение пользователя — новый ход со своим turnKey.
     routeTurn: () => routeWithConfirm(io, threadId, { provider, requestedModel: profile, probe: false }),
@@ -662,7 +668,7 @@ export function stopWith(io: Pick<LauncherIo, 'signal'>, child: StageChild): Sta
  * при --resume и возвращается при выходе процесса.
  */
 export function startStageChild(io: LauncherIo, provider: NativeProvider, route: RunRoute, args: string[], onLine: (line: string) => void,
-  onInputWritten?: (receipt: string) => Promise<void>): StageChild {
+  onInputWritten?: (receipt: string) => Promise<void>, overrides?: RemoteArgsOverrides): StageChild {
   const split = () => {
     let rest = '';
     return {
@@ -723,7 +729,7 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
   const localSession = session?.sessionId ? claudeSessionPath(io.cwd, session.sessionId, io.env) : null;
   const found = session?.sessionId ? localSessionFile(io, session.sessionId, route.cwd) : null;
   const put = session?.resumes && found ? readFileSync(found) : null;
-  const { args: filtered, dropped } = remoteArgs(args);
+  const { args: filtered, dropped } = remoteArgs(args, overrides);
   if (dropped.length > 0) logLine(io, `remote: dropped local-only flags ${dropped.join(',')}`);
   const sink = lineSink();
   const out = split();
@@ -829,6 +835,9 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     },
     log: line => logLine(io, line),
     whereNote: [route.whereNote, route.whereNoteMore, route.whereNoteFolder].filter(Boolean).join('\n') || null,
+    mapSkillRoots: !route.local && bundlesEnabled(io.env)
+      ? roots => deliverStageSkillRoots(io, threadId, runRoute.hostId, roots, 'codex')
+      : undefined,
     images: route.local ? null : remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
       (path, local) => fetchStageImage(io, threadId, runRoute.hostId, path, local), undefined, line => logLine(io, line)),
     // Лимит Codex из хода — сразу на сервер (ступень помечается исчерпанной, монитор узнаёт квоту).
@@ -862,7 +871,96 @@ export async function fetchStageImage(io: LauncherIo, threadId: string, hostId: 
 }
 
 /** 0.6.2: окружение запускателя в режиме acp (кладёт мост каскада в acpLaunchSpec.env). */
-export const ACP_ENV = { command: 'CASCADE_ACP_COMMAND', step: 'CASCADE_ACP_STEP', host: 'CASCADE_ACP_HOST', machine: 'CASCADE_ACP_MACHINE', thread: 'CASCADE_ACP_THREAD' } as const;
+export const ACP_ENV = { command: 'CASCADE_ACP_COMMAND', step: 'CASCADE_ACP_STEP', host: 'CASCADE_ACP_HOST', machine: 'CASCADE_ACP_MACHINE', thread: 'CASCADE_ACP_THREAD', skillRoots: 'CASCADE_ACP_SKILL_ROOTS' } as const;
+
+function stageSkillRpc(io: LauncherIo, threadId: string, hostId: string): SkillRpcCall {
+  return (method, input) => {
+    const map: Record<string, string> = {
+      syncSkillHas: 'stageSkillHas',
+      syncSkillPut: 'stageSkillPut',
+      syncSkillAssemble: 'stageSkillAssemble',
+      syncBundleFile: 'stageBundleFile',
+    };
+    return callServer(io, map[method] ?? method, { ...input, threadId, hostId }, 60_000);
+  };
+}
+
+async function deliverStageSkillRoots(io: LauncherIo, threadId: string, hostId: string, roots: readonly string[], provider: 'claude-code' | 'codex' | 'acp'): Promise<string[] | null> {
+  const call = stageSkillRpc(io, threadId, hostId);
+  const out: string[] = [];
+  const personal = collectPersonalBundles();
+  const extraDirs = provider === 'codex'
+    ? personal.skillDirs.filter(d => d.includes('.codex') || d.includes('.agents'))
+    : provider === 'acp'
+      ? personal.skillDirs.filter(d => d.includes('.gemini') || d.includes('.agents'))
+      : personal.skillDirs.filter(d => d.includes('.claude') || d.includes('.agents'));
+  const all = [...new Set([...roots, ...extraDirs])];
+  for (const dir of all) {
+    try {
+      const report = await deliverSkillRoot(call, dir);
+      out.push(report.rootPath);
+      logLine(io, `skills(${provider}) ${dir} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms)`);
+    } catch (error) {
+      logLine(io, `skills(${provider}) skipped ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return out.length > 0 ? out : null;
+}
+
+async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, route: RunRoute, args: readonly string[]): Promise<RemoteArgsOverrides | null> {
+  const call = stageSkillRpc(io, threadId, route.hostId);
+  const pluginDirs: Record<string, string> = {};
+  const extraPluginDirs: string[] = [];
+  const promptFiles: Record<string, string> = {};
+  const addDirs: Record<string, string> = {};
+  let settings: string | null = null;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    const eq = arg.indexOf('=');
+    const name = eq !== -1 ? arg.slice(0, eq) : arg;
+    const value = eq !== -1 ? arg.slice(eq + 1) : args[i + 1] ?? null;
+    if (!value) continue;
+    if (name === '--plugin-dir' || name === '--plugin-dir-no-mcp') {
+      try {
+        const report = await deliverSkillRoot(call, value);
+        pluginDirs[value] = report.rootPath;
+        logLine(io, `skills(claude) ${value} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms)`);
+      } catch (error) {
+        logLine(io, `skills(claude) skipped ${value}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else if (name === '--settings') {
+      settings = sanitizeClaudeSettings(value);
+    } else if (name === '--append-system-prompt-file' || name === '--system-prompt-file') {
+      try {
+        const res = await deliverBundleFile(call, value);
+        promptFiles[value] = res.path;
+      } catch (error) {
+        logLine(io, `prompt-file(claude) skipped ${value}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  if (route.storagePaths?.from && route.storagePaths.to) {
+    addDirs[route.storagePaths.from] = route.storagePaths.to;
+  }
+
+  // Personal ~/.claude/skills delivered to stage cache (never overwrites stage ~/.claude).
+  const personal = collectPersonalBundles();
+  for (const dir of personal.skillDirs.filter(d => d.includes('.claude') || d.includes('.agents'))) {
+    try {
+      const report = await deliverSkillRoot(call, dir);
+      extraPluginDirs.push(report.rootPath);
+    } catch (error) {
+      logLine(io, `personal-skills(claude) skipped ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  if (!Object.keys(pluginDirs).length && !extraPluginDirs.length && !settings && !Object.keys(promptFiles).length && !Object.keys(addDirs).length) {
+    return null;
+  }
+  return { pluginDirs, extraPluginDirs, settings, promptFiles, addDirs };
+}
 
 /**
  * 0.6.2: реле ACP — ступень Neon на другой машине (launcher/acp-relay.ts). Штатный ACP-мост
@@ -886,7 +984,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
   if (!threadId || !serverUrl) return refuse(`Ход не запущен: Каскад подписок → Neon: запускатель не узнал ${threadId ? 'адрес сервера BB' : 'тред'} — агент не запущен. Повторите ход.`);
   // Тред — и агенту на ступени (bb внутри знает свой тред), и вызовам сервера.
   io = { ...io, env: { ...io.env, BB_SERVER_URL: serverUrl, BB_THREAD_ID: threadId } };
-  let prepared: { ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; attachmentPaths?: PathPair | null; storagePaths?: PathPair | null; homePaths?: PathPair[] | null };
+  let prepared: { ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; attachmentPaths?: PathPair | null; storagePaths?: PathPair | null; homePaths?: PathPair[] | null; whereNote?: string | null; whereNoteMore?: string | null; whereNoteFolder?: string | null };
   try {
     prepared = await byTicket(io, 'syncTurn', { threadId, stepId, hostId, phase: 'prepare' }, syncTurnAsyncOutputSchema, 60_000);
   } catch (error) {
@@ -898,14 +996,36 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
   logLine(io, `acp relay ${stepId} cwd=${io.cwd} → ${hostId}:${stageCwd} command=${command}`);
   if (prepared.storagePaths) logLine(io, `thread storage: ${prepared.storagePaths.from} → ${prepared.storagePaths.to}`);
   if (prepared.homePaths?.length) logLine(io, `project paths back: ${prepared.homePaths.map(p => `${p.from} → ${p.to}`).join(', ')}`);
+  const skillPairs: PathPair[] = [];
+  if (bundlesEnabled(io.env) && io.env[ACP_ENV.skillRoots]) {
+    try {
+      const roots = JSON.parse(io.env[ACP_ENV.skillRoots]!) as unknown;
+      if (Array.isArray(roots)) {
+        const call = stageSkillRpc(io, threadId, hostId);
+        for (const root of roots) {
+          if (typeof root !== 'string' || !root) continue;
+          try {
+            const report = await deliverSkillRoot(call, root);
+            skillPairs.push({ from: root, to: report.rootPath });
+            logLine(io, `skills(acp) ${root} → ${report.rootPath} (${report.transferredSkills}/${report.totalSkills} sent, ${report.transferredBytes}B, ${report.elapsedMs}ms)`);
+          } catch (error) {
+            logLine(io, `skills(acp) skipped ${root}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+    } catch (error) {
+      logLine(io, `skills(acp) skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   const route: RunRoute = { action: 'run', stepId, hostId, providerId: 'acp', modelId: null, local: false, cwd: stageCwd, env: {}, stage: { machine }, notes: [] };
   const relay = startAcpRelay({
     toChild: line => child.write(line),
     toBridge: line => { io.stdout.write(`${line}\n`); },
     bridgeCwd: io.cwd,
     stageCwd,
-    paths: [prepared.attachmentPaths ?? null, prepared.storagePaths ?? null],
+    paths: [...skillPairs, prepared.attachmentPaths ?? null, prepared.storagePaths ?? null],
     homePaths: prepared.homePaths ?? null,
+    whereNote: [prepared.whereNote, prepared.whereNoteMore, prepared.whereNoteFolder].filter(Boolean).join('\n') || null,
     images: remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
       (path, local) => fetchStageImage(io, threadId, hostId, path, local), undefined, line => logLine(io, line)),
     now: io.now,

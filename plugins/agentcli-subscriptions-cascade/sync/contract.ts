@@ -3,6 +3,7 @@
 // Пути — абсолютные пути машины; относительные пути проверяются на «..».
 import { defineRpcContract } from '@get-bb/plugin-sdk';
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PAGE_SIZE } from './attachments.ts';
+import { MAX_META_FILE_BYTES, MAX_SKILL_BYTES, SKILL_CHUNK_BYTES } from './skills.ts';
 import { z } from 'zod';
 
 const hostTiming = { hostMs: z.number().nonnegative().optional() };
@@ -123,6 +124,38 @@ export const syncHostContract = defineRpcContract({
       exists: z.boolean(), files: z.number(), changed: z.number(), deleted: z.number(), hadSnapshot: z.boolean(),
       quarantined: z.string().nullable(), removed: z.boolean(),
     }),
+  },
+  // 0.7.0: поштучный кеш навыков и инструкций на машине ступени (без SSH).
+  syncSkillHas: {
+    input: z.object({ hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/u)).max(512) }),
+    output: z.object({ ...hostTiming, present: z.array(z.string()), cacheRoot: z.string() }),
+  },
+  syncSkillPut: {
+    input: z.object({
+      hash: z.string().regex(/^[0-9a-f]{64}$/u),
+      uploadId: z.string().min(1).max(64),
+      offset: byteCount,
+      total: z.number().int().min(1).max(MAX_SKILL_BYTES),
+      data: z.base64().max(4 * Math.ceil(SKILL_CHUNK_BYTES / 3)),
+    }),
+    output: z.object({ ...hostTiming, done: z.boolean(), bytes: byteCount }),
+  },
+  syncSkillAssemble: {
+    input: z.object({
+      rootHash: z.string().regex(/^[0-9a-f]{64}$/u),
+      layout: z.enum(['plugin', 'flat']),
+      entries: z.array(z.object({ name: z.string().min(1).max(128), hash: z.string().regex(/^[0-9a-f]{64}$/u) })).max(512),
+      meta: z.array(z.object({ path: z.string().min(1).max(256), data: z.base64().max(4 * Math.ceil(MAX_META_FILE_BYTES / 3)) })).max(16).optional(),
+    }),
+    output: z.object({ ...hostTiming, rootPath: z.string() }),
+  },
+  syncBundleFile: {
+    input: z.object({
+      hash: z.string().regex(/^[0-9a-f]{64}$/u),
+      name: z.string().min(1).max(128),
+      data: z.base64().max(4 * Math.ceil(MAX_META_FILE_BYTES / 3)),
+    }),
+    output: z.object({ ...hostTiming, path: z.string() }),
   },
 });
 

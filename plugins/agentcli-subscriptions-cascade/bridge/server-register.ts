@@ -560,6 +560,10 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     stageTurnInput: input => routes.stageTurnInput(input),
     confirmTurnInput: ({ threadId, receipt }) => routes.confirmTurnInput(threadId, receipt),
     stageImageChunk: input => routes.stageImageChunk(input),
+    stageSkillHas: input => routes.stageSkillHas(input),
+    stageSkillPut: input => routes.stageSkillPut(input),
+    stageSkillAssemble: input => routes.stageSkillAssemble(input),
+    stageBundleFile: input => routes.stageBundleFile(input),
     rememberRefusedInput: ({ threadId }) => routes.rememberRefusedInput(threadId),
     nativeSessions: async ({ threadId, sessions }) => {
       const result = await routes.nativeSessions(threadId, sessions);

@@ -41,6 +41,11 @@ export interface SyncService {
   refreshProjectNote(thread: SyncThreadInput): Promise<string | null>;
   /** 0.6.12: кусок картинки на машине ступени (`syncImageRead`). */
   readStageImage(hostId: string, path: string, offset: number): Promise<{ size: number | null; data: string | null }>;
+  /** 0.7.0: поштучный кеш навыков и бандлов на машине ступени (без SSH). */
+  skillHas?(hostId: string, hashes: readonly string[]): Promise<{ present: string[]; cacheRoot: string }>;
+  skillPut?(hostId: string, input: { hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }>;
+  skillAssemble?(hostId: string, input: { rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
+  bundleFile?(hostId: string, input: { hash: string; name: string; data: string }): Promise<{ path: string }>;
   worktreeOnAnchor(root: string, anchorHostId: string): Promise<boolean>;
   /** 0.6.8: папка проекта на машине из источника BB (для текста отказа треда в отдельной папке). */
   projectFolderOn(projectId: string, hostId: string): Promise<string | null>;
@@ -433,6 +438,27 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
     readStageImage: async (hostId, path, offset) => {
       const out = await call(hostId, 'syncImageRead', { path, offset, length: ATTACHMENT_CHUNK_BYTES });
       return { size: out.size, data: out.data };
+    },
+    skillHas: async (hostId, hashes) => {
+      const out = await call(hostId, 'syncSkillHas', { hashes: [...hashes] });
+      return { present: out.present, cacheRoot: out.cacheRoot };
+    },
+    skillPut: async (hostId, input) => {
+      const out = await call(hostId, 'syncSkillPut', input);
+      return { done: out.done, bytes: out.bytes };
+    },
+    skillAssemble: async (hostId, input) => {
+      const out = await call(hostId, 'syncSkillAssemble', {
+        rootHash: input.rootHash,
+        layout: input.layout,
+        entries: [...input.entries],
+        ...(input.meta ? { meta: [...input.meta] } : {}),
+      });
+      return { rootPath: out.rootPath };
+    },
+    bundleFile: async (hostId, input) => {
+      const out = await call(hostId, 'syncBundleFile', input);
+      return { path: out.path };
     },
     attachmentPaths: async (threadId, source, target) => {
       if (!/^thr_[a-z0-9]+$/u.test(threadId) || source === target) return null;

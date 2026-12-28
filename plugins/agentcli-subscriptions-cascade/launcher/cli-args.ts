@@ -1,5 +1,6 @@
 // Разбор и правка аргументов, с которыми штатный мост запускает CLI.
 // Чистые функции: тестируются без процессов.
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -81,22 +82,93 @@ export function replaceModel(args: readonly string[], model: string | null): str
  * Флаги с путями и адресами машины треда: на машине ступени их нет.
  * MCP моста BB (инструменты BB) и локальные настройки остаются на машине треда.
  */
-const LOCAL_ONLY_WITH_VALUE = new Set(['--mcp-config', '--settings', '--plugin-dir', '--debug-file', '--append-system-prompt-file', '--system-prompt-file']);
+const LOCAL_ONLY_WITH_VALUE = new Set(['--mcp-config', '--settings', '--plugin-dir', '--plugin-dir-no-mcp', '--debug-file', '--append-system-prompt-file', '--system-prompt-file']);
 const LOCAL_ONLY_FLAGS = new Set(['--strict-mcp-config']);
 
-export function remoteArgs(args: readonly string[]): { args: string[]; dropped: string[] } {
+/** Выключатель доставки навыков и настроек на чужую ступень (0.7.0): `CASCADE_REMOTE_BUNDLES=0`. */
+export function bundlesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CASCADE_REMOTE_BUNDLES !== '0';
+}
+
+const UNSAFE_SETTINGS_KEY = /(token|secret|key|password|credential|auth|helper|statusline|filesuggestion)/iu;
+const DROP_SETTINGS_KEYS = new Set(['env', 'hooks', 'statusLine', 'fileSuggestion', 'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper', 'mcpServers']);
+
+/**
+ * 0.7.0: из `--settings` (inline JSON или файл на машине треда) оставляет только
+ * безопасные настройки поведения моста (`autoMemoryEnabled`, `sandbox`, `disableAllHooks`, …)
+ * без секретов, окружения и локальных команд/хуков.
+ */
+export function sanitizeClaudeSettings(raw: string): string | null {
+  let text = raw.trim();
+  if (!text) return null;
+  if (!text.startsWith('{')) {
+    try { text = readFileSync(text, 'utf8').trim(); } catch { return null; }
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+    if (DROP_SETTINGS_KEYS.has(k) || UNSAFE_SETTINGS_KEY.test(k)) continue;
+    clean[k] = v;
+  }
+  return Object.keys(clean).length > 0 ? JSON.stringify(clean) : null;
+}
+
+export interface RemoteArgsOverrides {
+  /** Карта `--plugin-dir` / `--plugin-dir-no-mcp`: путь машины треда → путь кеша ступени. */
+  pluginDirs?: Readonly<Record<string, string>>;
+  /** Дополнительные `--plugin-dir` на ступени (например, личные навыки пользователя). */
+  extraPluginDirs?: readonly string[];
+  /** Очищенный JSON для `--settings` (сохраняет `autoMemoryEnabled`, `sandbox` и др.). */
+  settings?: string | null;
+  /** Карта `--append-system-prompt-file` / `--system-prompt-file`: путь треда → путь ступени. */
+  promptFiles?: Readonly<Record<string, string>>;
+  /** Карта `--add-dir`: путь треда (например `$BB_THREAD_STORAGE`) → путь ступени. */
+  addDirs?: Readonly<Record<string, string>>;
+}
+
+export function remoteArgs(args: readonly string[], overrides?: RemoteArgsOverrides): { args: string[]; dropped: string[] } {
   const out: string[] = [];
   const dropped: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
-    const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
+    const eq = arg.indexOf('=');
+    const name = eq !== -1 ? arg.slice(0, eq) : arg;
+    const inlineValue = eq !== -1 ? arg.slice(eq + 1) : null;
+    const value = inlineValue ?? args[i + 1] ?? null;
+
+    if (overrides && name === '--add-dir' && value !== null && overrides.addDirs?.[value]) {
+      out.push('--add-dir', overrides.addDirs[value]!);
+      if (inlineValue === null) i += 1;
+      continue;
+    }
+
     if (LOCAL_ONLY_FLAGS.has(name)) { dropped.push(name); continue; }
     if (LOCAL_ONLY_WITH_VALUE.has(name)) {
+      if (overrides && (name === '--plugin-dir' || name === '--plugin-dir-no-mcp') && value !== null && overrides.pluginDirs?.[value]) {
+        out.push(name, overrides.pluginDirs[value]!);
+        if (inlineValue === null) i += 1;
+        continue;
+      }
+      if (overrides && name === '--settings' && overrides.settings) {
+        out.push('--settings', overrides.settings);
+        if (inlineValue === null) i += 1;
+        continue;
+      }
+      if (overrides && (name === '--append-system-prompt-file' || name === '--system-prompt-file') && value !== null && overrides.promptFiles?.[value]) {
+        out.push(name, overrides.promptFiles[value]!);
+        if (inlineValue === null) i += 1;
+        continue;
+      }
       dropped.push(name);
-      if (!arg.includes('=')) i += 1;
+      if (inlineValue === null) i += 1;
       continue;
     }
     out.push(arg);
+  }
+  if (overrides?.extraPluginDirs?.length) {
+    for (const dir of overrides.extraPluginDirs) out.push('--plugin-dir', dir);
   }
   return { args: out, dropped };
 }

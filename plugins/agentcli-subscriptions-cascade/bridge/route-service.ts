@@ -35,18 +35,26 @@ export type SyncOutcome =
   | { ok: true; cwd: string; env: Record<string, string>; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; hostMs?: number; deliveryMs?: number; ok: boolean; detail?: string }[]; notices: string[] }
   | { ok: false; reason: string; message: string; conflicts: string[]; timings: { step: string; hostId: string; from?: string; to?: string; seconds: number; hostMs?: number; deliveryMs?: number; ok: boolean; detail?: string }[]; notices: string[] };
 
-/** Итог syncTurn (0.6.5: пути вложений и хранилища треда для реле ACP). */
+/** Итог syncTurn (0.6.5: пути вложений и хранилища треда для реле ACP; 0.7.0: whereNote*). */
 export interface SyncTurnResult {
   ok: boolean; message: string; cwd: string | null; notes: RouteNote[]; retryAs?: 'limit' | null;
   attachmentPaths?: { from: string; to: string } | null;
   storagePaths?: { from: string; to: string } | null;
   homePaths?: { from: string; to: string }[] | null;
+  whereNote?: string | null;
+  whereNoteMore?: string | null;
+  whereNoteFolder?: string | null;
 }
 
 export interface SyncPort {
   copyThreadAttachments?(threadId: string, sourceHostId: string, targetHostId: string): Promise<AttachmentCopyReport | null>;
   /** 0.6.12: кусок картинки на машине ступени (base64); size null — файла нет или не картинка. */
   readStageImage?(hostId: string, path: string, offset: number): Promise<{ size: number | null; data: string | null }>;
+  /** 0.7.0: поштучный кеш навыков и бандлов на машине ступени (без SSH). */
+  skillHas?(hostId: string, hashes: readonly string[]): Promise<{ present: string[]; cacheRoot: string }>;
+  skillPut?(hostId: string, input: { hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }>;
+  skillAssemble?(hostId: string, input: { rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
+  bundleFile?(hostId: string, input: { hash: string; name: string; data: string }): Promise<{ path: string }>;
   /** 0.4.16: вложения треда на исполнителе не по исходному пути — откуда и куда переводить пути. */
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
@@ -809,6 +817,11 @@ export interface RouteService {
   confirmTurnInput(threadId: string, receipt: string): Promise<{ ok: boolean }>;
   /** 0.6.12: кусок картинки с машины ступени треда для «Viewed image» на машине треда. */
   stageImageChunk(input: { threadId: string; hostId: string; path: string; offset: number }): Promise<{ size: number | null; data: string | null }>;
+  /** 0.7.0: поштучная доставка навыков и бандлов на машину ступени. */
+  stageSkillHas(input: { threadId: string; hostId: string; hashes: readonly string[] }): Promise<{ present: string[]; cacheRoot: string }>;
+  stageSkillPut(input: { threadId: string; hostId: string; hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }>;
+  stageSkillAssemble(input: { threadId: string; hostId: string; rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
+  stageBundleFile(input: { threadId: string; hostId: string; hash: string; name: string; data: string }): Promise<{ path: string }>;
   rememberRefusedInput(threadId: string): Promise<{ ok: boolean }>;
   /** Нативные сессии треда: чтение (sessions = null) и запись. */
   nativeSessions(threadId: string, sessions: NativeSessions | null): Promise<{ sessions: NativeSessions | null }>;
@@ -906,6 +919,31 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     const [stored, config] = await Promise.all([deps.load(input.threadId).catch(() => undefined), deps.loadConfig()]);
     if (!stored || !config.machines.some(m => m.hostId === input.hostId)) return none;
     return deps.sync.readStageImage(input.hostId, input.path, input.offset);
+  }
+
+  async function verifyStageTarget(threadId: string, hostId: string): Promise<boolean> {
+    const [stored, config] = await Promise.all([deps.load(threadId).catch(() => undefined), deps.loadConfig()]);
+    return Boolean(stored && config.machines.some(m => m.hostId === hostId));
+  }
+
+  async function stageSkillHas(input: { threadId: string; hostId: string; hashes: readonly string[] }): Promise<{ present: string[]; cacheRoot: string }> {
+    if (!deps.sync?.skillHas || !(await verifyStageTarget(input.threadId, input.hostId))) return { present: [], cacheRoot: '' };
+    return deps.sync.skillHas(input.hostId, input.hashes);
+  }
+
+  async function stageSkillPut(input: { threadId: string; hostId: string; hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }> {
+    if (!deps.sync?.skillPut || !(await verifyStageTarget(input.threadId, input.hostId))) throw new Error('stage skill delivery unavailable');
+    return deps.sync.skillPut(input.hostId, { hash: input.hash, uploadId: input.uploadId, offset: input.offset, total: input.total, data: input.data });
+  }
+
+  async function stageSkillAssemble(input: { threadId: string; hostId: string; rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }> {
+    if (!deps.sync?.skillAssemble || !(await verifyStageTarget(input.threadId, input.hostId))) throw new Error('stage skill assemble unavailable');
+    return deps.sync.skillAssemble(input.hostId, { rootHash: input.rootHash, layout: input.layout, entries: input.entries, meta: input.meta });
+  }
+
+  async function stageBundleFile(input: { threadId: string; hostId: string; hash: string; name: string; data: string }): Promise<{ path: string }> {
+    if (!deps.sync?.bundleFile || !(await verifyStageTarget(input.threadId, input.hostId))) throw new Error('stage bundle file unavailable');
+    return deps.sync.bundleFile(input.hostId, { hash: input.hash, name: input.name, data: input.data });
   }
 
   async function confirmTurnInput(threadId: string, receipt: string): Promise<{ ok: boolean }> {
@@ -1985,7 +2023,20 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
       // 0.6.5: пути вложений и хранилища треда — реле ACP (переводит их раньше папки проекта).
       const storagePaths = homeHost && homeHost !== input.hostId ? await deps.sync.threadStoragePaths?.(input.threadId, homeHost, input.hostId).catch(() => null) ?? null : null;
       const homePaths = homeHost && homeHost !== input.hostId ? await deps.sync.homePaths?.({ threadId: input.threadId, projectId, workspace }, homeHost, input.hostId).catch(() => null) ?? null : null;
-      return { ok: true, message: '', cwd: outcome.cwd, notes: [...carried, ...notes], ...(attachmentPaths ? { attachmentPaths } : {}), ...(storagePaths ? { storagePaths } : {}), ...(homePaths?.length ? { homePaths } : {}) };
+      // 0.7.0: подсказки «где я выполняюсь» для реле ACP (необязательные поля).
+      const label = (id: string) => machineLabel(config, id);
+      const whereNote = homeHost && homeHost !== input.hostId ? whereLine(label(input.hostId), label(homeHost)).slice(0, 600) : null;
+      const whereNoteMore = whereNote && homeHost ? `[${whereMoreLine(label(input.hostId), label(homeHost))}]`.slice(0, 600) : null;
+      const whereNoteFolder = whereNote && outcome.cwd && projectId ? `[${whereFolderLine(label(input.hostId), outcome.cwd, [...(workspace ? [workspace.replace(/\/+$/u, '')] : []), ...(homePaths ?? []).map(pair => pair.to)])}]`.slice(0, 600) : null;
+      return {
+        ok: true, message: '', cwd: outcome.cwd, notes: [...carried, ...notes],
+        ...(attachmentPaths ? { attachmentPaths } : {}),
+        ...(storagePaths ? { storagePaths } : {}),
+        ...(homePaths?.length ? { homePaths } : {}),
+        ...(whereNote ? { whereNote } : {}),
+        ...(whereNoteMore ? { whereNoteMore } : {}),
+        ...(whereNoteFolder ? { whereNoteFolder } : {}),
+      };
     });
   }
 
@@ -2392,5 +2443,5 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
-  return { childRule, subthreadHome, subthreadBypass, stageTurnInput, confirmTurnInput, stageImageChunk, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
+  return { childRule, subthreadHome, subthreadBypass, stageTurnInput, confirmTurnInput, stageImageChunk, stageSkillHas, stageSkillPut, stageSkillAssemble, stageBundleFile, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
 }

@@ -1,4 +1,5 @@
 import { turnPlanSchema } from '../timeline/contract.ts';
+import { MAX_META_FILE_BYTES, MAX_SKILL_BYTES, SKILL_CHUNK_BYTES } from '../sync/skills.ts';
 // Контракт «исполнитель хода ↔ сервер плагина».
 // Запускатель (дочерний процесс штатного моста) спрашивает сервер перед
 // каждым запуском CLI и сообщает итог после. Вызов идёт по REST сервера BB:
@@ -391,6 +392,10 @@ export const syncTurnOutputSchema = z.object({
   storagePaths: pathPairSchema.nullable().optional(),
   // 0.6.13: обратный перевод папок проекта ступени в копию на машине треда.
   homePaths: z.array(pathPairSchema).max(8).nullable().optional(),
+  // 0.7.0: подсказки «где я выполняюсь» для реле ACP (необязательные — старые запускатели игнорируют).
+  whereNote: z.string().max(600).nullable().optional(),
+  whereNoteMore: z.string().max(600).nullable().optional(),
+  whereNoteFolder: z.string().max(600).nullable().optional(),
 });
 export const syncTurnAsyncOutputSchema = z.union([routeTurnPendingSchema, syncTurnOutputSchema]);
 
@@ -414,6 +419,37 @@ export const executorRpcContract = defineRpcContract({
   stageImageChunk: {
     input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).max(128), path: z.string().min(1).max(2048), offset: z.number().int().min(0) }),
     output: z.object({ size: z.number().int().min(0).nullable(), data: z.base64().nullable() }),
+  },
+  // 0.7.0: поштучная доставка навыков и инструкций на машину ступени (новые RPC, совместимы со старыми запускателями).
+  stageSkillHas: {
+    input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).max(128), hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/u)).max(512) }),
+    output: z.object({ present: z.array(z.string()), cacheRoot: z.string() }),
+  },
+  stageSkillPut: {
+    input: z.object({
+      threadId: z.string().min(1), hostId: z.string().min(1).max(128),
+      hash: z.string().regex(/^[0-9a-f]{64}$/u), uploadId: z.string().min(1).max(64),
+      offset: z.number().int().min(0), total: z.number().int().min(1).max(MAX_SKILL_BYTES),
+      data: z.base64().max(4 * Math.ceil(SKILL_CHUNK_BYTES / 3)),
+    }),
+    output: z.object({ done: z.boolean(), bytes: z.number().int().min(0) }),
+  },
+  stageSkillAssemble: {
+    input: z.object({
+      threadId: z.string().min(1), hostId: z.string().min(1).max(128),
+      rootHash: z.string().regex(/^[0-9a-f]{64}$/u), layout: z.enum(['plugin', 'flat']),
+      entries: z.array(z.object({ name: z.string().min(1).max(128), hash: z.string().regex(/^[0-9a-f]{64}$/u) })).max(512),
+      meta: z.array(z.object({ path: z.string().min(1).max(256), data: z.base64().max(4 * Math.ceil(MAX_META_FILE_BYTES / 3)) })).max(16).optional(),
+    }),
+    output: z.object({ rootPath: z.string() }),
+  },
+  stageBundleFile: {
+    input: z.object({
+      threadId: z.string().min(1), hostId: z.string().min(1).max(128),
+      hash: z.string().regex(/^[0-9a-f]{64}$/u), name: z.string().min(1).max(128),
+      data: z.base64().max(4 * Math.ceil(MAX_META_FILE_BYTES / 3)),
+    }),
+    output: z.object({ path: z.string() }),
   },
   rememberRefusedInput: { input: z.object({ threadId: z.string().min(1) }), output: z.object({ ok: z.boolean() }) },
   routeTurn: { input: routeTurnInputSchema, output: routeTurnAsyncOutputSchema },

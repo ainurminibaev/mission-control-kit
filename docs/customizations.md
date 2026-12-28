@@ -954,6 +954,18 @@ Freehand 0.2.0 (28 декабря 2026, плагин `freehand-icons`): закр
 обнаружение повторяется, ход ждёт до 15 с. Тест — `server.test.ts` («0.6.27»). Откат — тег
 `agentcli-subscriptions-cascade/v0.6.26`.
 
+Каскад подписок 0.7.0 (28 декабря 2026): Выпуск 1 паритета «ход на чужой машине = ход на машине треда».
+Поштучная content-addressed доставка навыков BB и личных навыков/инструкций (без `settings.json`, логинов
+и секретов) на ступень через хост-RPC без SSH (`sync/skills.ts`, `<pluginDataDir>/cascade-cache`, не трогает
+`~/.claude`/`~/.codex`/`~/.gemini`). Для Claude сохраняются безопасные поля `--settings` (включая
+`autoMemoryEnabled`), `--plugin-dir`, `--append-system-prompt-file` и `--add-dir` (`$BB_THREAD_STORAGE`);
+для Codex перехватывается и переводится `skills/extraRoots/set`; для Neon (ACP) переводятся пути в
+`Available bb skills:`, передаются `BB_PROJECT_ID`, `BB_ENVIRONMENT_ID` и `whereNote*`. Сбой доставки не
+роняет ход (одна строка в `launcher.log`); выключатель `CASCADE_REMOTE_BUNDLES=0`. Опирается на
+`skills/configure`, `--plugin-dir`, `--settings`, `skills/extraRoots/set` и `Available bb skills:` BB 0.52.0.
+Тесты — `sync/skills.test.ts`, `launcher/parity-070.test.ts`, `bridge/launcher-compat.test.ts`,
+`bridge/acp.test.ts`. Откат — `CASCADE_REMOTE_BUNDLES=0` или тег `agentcli-subscriptions-cascade/v0.6.30`.
+
 Каскад подписок 0.6.30 (28 декабря 2026): навыки BB (`skills/configure`) получают все ступени, а не только
 Claude: Neon их не видел, Codex находил лишь через `bb skill list`. Опирается на `skills/configure` мостов
 provider-acp и provider-codex BB 0.52.0. На ступень другой машины навыки пока не едут. Тест —

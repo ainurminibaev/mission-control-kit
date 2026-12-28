@@ -45,6 +45,8 @@ export interface AcpRelayPorts {
   homePaths?: readonly PathPair[] | null;
   /** 0.6.12: картинки ступени для «Viewed image» моста (`remote-images.ts`). */
   images?: RemoteImages | null;
+  /** 0.7.0: строка «где я выполняюсь» (`whereNote*`), дописывается к первому `session/prompt`. */
+  whereNote?: string | null;
   /** Ход закончился: вернуть файлы на машину треда и записать итог. Ответ мосту — после. */
   finish(outcome: AcpTurnOutcome): Promise<void>;
   now?(): number;
@@ -131,14 +133,26 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
   };
   const finish = (outcome: AcpTurnOutcome) => ports.finish(outcome).catch(error => log(`acp finish: ${error instanceof Error ? error.message : String(error)}`));
 
+  let whereSent = false;
+
   return {
     onBridgeLine(line) {
       if (!line.trim()) return;
+      let outLine = line;
       try {
         const m = rec(JSON.parse(line));
-        if (m.method === 'session/prompt' && m.id !== undefined && m.id !== null) prompts.set(JSON.stringify(m.id), { id: m.id, at: now() });
+        if (m.method === 'session/prompt' && m.id !== undefined && m.id !== null) {
+          prompts.set(JSON.stringify(m.id), { id: m.id, at: now() });
+          if (ports.whereNote && !whereSent) {
+            whereSent = true;
+            const params = rec(m.params);
+            const prompt = Array.isArray(params.prompt) ? [...params.prompt] : [];
+            prompt.push({ type: 'text', text: ports.whereNote });
+            outLine = JSON.stringify({ ...m, params: { ...params, prompt } });
+          }
+        }
       } catch { /* не JSON — как есть */ }
-      ports.toChild(acpToStage(line, ports.bridgeCwd, ports.stageCwd, ports.paths, home));
+      ports.toChild(acpToStage(outLine, ports.bridgeCwd, ports.stageCwd, ports.paths, home));
     },
     onChildLine(line) {
       if (!line.trim()) return;
