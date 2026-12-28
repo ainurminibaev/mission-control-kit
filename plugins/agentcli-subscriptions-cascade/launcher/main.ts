@@ -936,7 +936,7 @@ function deliveryDeadlineMs(env: NodeJS.ProcessEnv): number {
 
 async function fetchCatalogSources(io: LauncherIo, threadId: string): Promise<CatalogSourceInfo[] | null> {
   try {
-    const out = await callServer<{ ok?: boolean; sources?: CatalogSourceInfo[] }>(io, 'catalogSources', { threadId }, 5_000);
+    const out = await callServer<{ ok?: boolean; sources?: CatalogSourceInfo[] }>(io, 'catalogSources', { threadId }, 15_000);
     if (out?.ok === false) return null;
     return Array.isArray(out?.sources) ? out.sources : null;
   } catch {

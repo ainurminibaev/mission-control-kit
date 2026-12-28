@@ -42,7 +42,7 @@ export async function readCatalogSources(threadId: string): Promise<{ ok: boolea
   try {
     const cli = process.env.BB_CLI || 'bb';
     const { stdout } = await execFileAsync(cli, ['tools', 'sources', '--json'], {
-      timeout: 5_000,
+      timeout: 12_000,
       maxBuffer: 2 * 1024 * 1024,
       env: { ...process.env, BB_THREAD_ID: threadId },
     });

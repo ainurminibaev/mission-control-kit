@@ -219,3 +219,12 @@ test('0.8.0 fix 3: Neon bb-bridge shim works when session/new exceeds 3000-byte 
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('0.8.0: ключ в пути или имени хоста MCP — адрес не публичный; обычные адреса проходят', () => {
+  const keep = (url: string) => classifyMcpServer('x', { type: 'http', url }).action === 'keep';
+  assert.equal(keep('https://m.example/s/sk-FAKE1234567890abcdef/mcp'), false);
+  assert.equal(keep('https://m.example/abcdefghijklmnopqrstuvwxyzabcdefgh/mcp'), false);
+  assert.equal(keep('https://a1b2c3d4e5f6a7b8c9d0.m.example/mcp'), false);
+  assert.equal(keep('https://mcp.example.com/v1/mcp'), true);
+  assert.equal(keep('https://modelcontextprotocol.example.com/mcp'), true);
+});

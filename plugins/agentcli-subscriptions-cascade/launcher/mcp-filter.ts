@@ -63,6 +63,8 @@ function isPublicHttpsUrl(raw: string): boolean {
   if (u.protocol !== 'https:') return false;
   if (u.username || u.password) return false;
   if (u.search || u.hash) return false;
+  // Ключ бывает и в самом адресе (`/s/<ключ>/mcp`, `<ключ>.example.com`): длинный кусок с цифрой или очень длинный — не публичный адрес.
+  if ([...u.pathname.split('/'), ...u.hostname.split('.')].some(part => part.length >= 32 || (part.length >= 16 && /\d/u.test(part)))) return false;
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
   if (!host) return false;
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
