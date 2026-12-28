@@ -459,6 +459,7 @@ export const executorRpcContract = defineRpcContract({
   catalogSources: {
     input: z.object({ threadId: z.string().min(1) }),
     output: z.object({
+      ok: z.boolean().optional(),
       sources: z.array(z.object({
         id: z.string(),
         server: z.string(),

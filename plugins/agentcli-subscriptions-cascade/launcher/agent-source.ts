@@ -50,11 +50,11 @@ function cleanupBridge() {
   try { if (bridgeShimPath) fs.unlinkSync(bridgeShimPath); } catch {}
   bridgeSrv = bridgeSock = bridgeSockPath = bridgeShimPath = null;
 }
-function setupBridgeShim() {
+function setupBridgeShim(shimPath) {
   if (bridgeShimPath) return bridgeShimPath;
   const tag = process.pid + '-' + crypto.randomBytes(4).toString('hex');
   bridgeSockPath = path.join(os.tmpdir(), 'bb-cascade-bridge-' + tag + '.sock');
-  bridgeShimPath = path.join(os.tmpdir(), 'bb-cascade-shim-' + tag + '.mjs');
+  bridgeShimPath = shimPath;
   bridgeSrv = net.createServer(sock => {
     bridgeSock = sock;
     sock.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('MB ' + b64(d.subarray(i, i + CHUNK))); });
@@ -163,9 +163,6 @@ function codexStageLine(line) {
 }
 /** Ввод CLI: без stageRewrite — как есть; с ним — целыми строками (\n), каждая через codexStageLine. */
 function stageInput(data) {
-  if (bridgeShimPath && data.includes('__CASCADE_BB_BRIDGE_SHIM__')) {
-    data = Buffer.from(data.toString('utf8').split('__CASCADE_BB_BRIDGE_SHIM__').join(bridgeShimPath), 'utf8');
-  }
   if (!header || header.stageRewrite !== 'codex') return data;
   inBuf = inBuf.length ? Buffer.concat([inBuf, data]) : data;
   const nl = inBuf.lastIndexOf(10);
@@ -219,7 +216,7 @@ function start() {
     if (next.join('\0') !== args.join('\0')) { args = next; emit('E ' + b64('cascade: сессия ' + id + ' есть на машине ступени — продолжение (--resume)\n')); }
   }
   childEnv = stageEnv(process.env, h.env || {});
-  if (h.bbBridgeShim) setupBridgeShim();
+  if (h.bbBridgeShimPath) setupBridgeShim(h.bbBridgeShimPath);
   // 0.6.2: правило root — только для Claude; agy (ступень Neon) запускается с флагами customAgents как есть.
   const finalArgs = path.basename(h.command) === 'claude' ? rootSafeArgs(args) : args;
   child = spawn(h.command, finalArgs, { cwd: h.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });

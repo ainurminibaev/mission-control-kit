@@ -54,6 +54,8 @@ export interface AcpRelayPorts {
   personalSkillsPrompt?: string | null;
   /** 0.8.0: источники каталога «Инструменты» для заметки об убранных MCP. */
   catalogSources?: readonly CatalogSourceInfo[] | null;
+  /** 0.8.0: заранее выбранный путь шима bb-bridge на ступени (передаётся в BeginHeader). */
+  bbBridgeShimPath?: string;
   /** 0.8.0: запуск локального bb-bridge на машине треда для проброса через MB/MR. */
   onBbBridgeSpec?: (spec: BbBridgeSpawnSpec) => void;
   /** Ход закончился: вернуть файлы на машину треда и записать итог. Ответ мосту — после. */
@@ -154,7 +156,7 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
         if ((m.method === 'session/new' || m.method === 'session/load' || m.method === 'session/resume') && m.params && typeof m.params === 'object') {
           const params = rec(m.params);
           if (Array.isArray(params.mcpServers)) {
-            const filtered = filterAcpMcpServers(params.mcpServers, { enableBbBridgeShim: Boolean(ports.onBbBridgeSpec), log });
+            const filtered = filterAcpMcpServers(params.mcpServers, { bbBridgeShimPath: ports.bbBridgeShimPath, log });
             if (filtered.bbBridgeSpec) ports.onBbBridgeSpec?.(filtered.bbBridgeSpec);
             for (const name of filtered.dropped) droppedMcp.push(name);
             outLine = JSON.stringify({ ...m, params: { ...params, mcpServers: filtered.servers } });

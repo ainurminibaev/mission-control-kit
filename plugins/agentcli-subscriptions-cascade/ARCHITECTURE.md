@@ -2411,24 +2411,28 @@ RPC `stageSkill*` отвечали «unavailable», ход шёл без нав�
 
 ## 0.8.0 — защита секретов MCP, каталог «Инструменты» и Neon `bb-bridge` на чужой машине (Выпуск 2)
 
-На пути к чужой ступени секреты MCP (`env`, `headers`, `http_headers`), адреса `localhost`/`127.0.0.1`,
-stdio-команды машины треда и записи неизвестной формы не отправляются (`launcher/mcp-filter.ts`, fail-closed;
-в журнал пишется только имя сервера и причина, без значений). На своей машине поведение не меняется.
+На пути к чужой ступени фильтрация MCP работает по строгому списку разрешённого (`launcher/mcp-filter.ts`,
+allowlist): проходят только `bb-bridge` (`type: "sdk"`, поля `type`/`name`) и публичные `https://` серверы
+без логина, query-параметров (`?...`), фрагментов (`#...`), частных IP (`10.*`, `172.16–31.*`, `192.168.*`,
+`127.*`, `localhost`) и только с разрешёнными безопасными полями. Всё остальное (`env`, `headers`,
+`http_headers`, `headersHelper`, `env_http_headers`, `bearer_token*`, `oauth`, `http://`, stdio, неизвестные
+поля/формы) отбрасывается; в журнал пишется только имя сервера и причина, без значений. Локальный ход не меняется.
 
-- **Claude (`launcher/cli-args.ts`, `launcher/main.ts`):** очищаются `control_request` (`initialize`,
-  `mcp_set_servers`) в stdin и флаг `--mcp-config`; `bb-bridge` (`type: "sdk"`) и публичные HTTP без заголовков
-  сохраняются.
+- **Claude (`launcher/cli-args.ts`, `launcher/main.ts`):** в `control_request` (`initialize`, `mcp_set_servers`)
+  и `--mcp-config` фильтруются `mcpServers` (объект, массив или неизвестная форма — неразобранная строка с
+  `mcpServers` не уходит), `request.settings` очищается через `sanitizeClaudeSettings`, `request.agents[*].mcpServers`
+  фильтруется тем же allowlist; `bb-bridge` (`type: "sdk"`) и системная инструкция сохраняются.
 - **Codex (`launcher/codex-relay.ts`):** на чужой ступени (`stageCwd !== null`) очищается `params.config`
-  (`mcp_servers.*`) в `thread/start` и `thread/resume`; на локальном ходе не трогается.
+  (`mcp_servers.*`) в `thread/start` и `thread/resume`; каталог запрашивается лениво (только если что-то убрано).
 - **Каталог «Инструменты» (`server.ts`, `bridge/route-service.ts`, `launcher/mcp-filter.ts`):** серверный RPC
-  `catalogSources` (`bb tools sources --json`, кэш 60 с) сопоставляет убранные MCP-серверы с каталогом и
-  добавляет агенту заметку, какие из них доступны через `tool_search`/`tool_call` / `bb tools call`, а каких нет.
+  `catalogSources` вызывает `bb tools sources --json` с `BB_THREAD_ID` треда (кэш по треду 60 с) и возвращает
+  `{ ok, sources }`; при сбое чтения заметка прямо сообщает «список каталога не прочитан — проверь `bb tools sources`».
 - **Neon `bb-bridge` (`launcher/acp-relay.ts`, `launcher/protocol.ts`, `launcher/remote.ts`, `launcher/agent-source.ts`):**
-  поскольку `bb tools call` не исполняет инструменты плагинов BB (`kb_search`, `image_generate`), в `session/new|load|resume`
-  запись `bb-bridge` заменяется на локальный stdio-шим на ступени без токена и без пути к файлу инструментов;
-  реальный процесс `bb-bridge` запускается на машине треда, а обмен JSON-RPC идёт через кадры `MB`/`MR`
-  существующего PTY-канала.
-- **Доставка навыков по кускам (`sync/skills.ts`):** предел времени `deadlineMs` (15 с) теперь проверяется
+  поскольку `bb tools call` не исполняет инструменты плагинов BB (`kb_search`, `image_generate`), путь шима
+  `bbBridgeShimPath` выбирается заранее и передаётся в `BeginHeader` (без подмены текста в потоке — не рвётся на
+  границе 3000-байтного кадра); реальный `bb-bridge` запускается на машине треда и пробрасывается кадрами `MB`/`MR`,
+  временные файлы шима и сокета удаляются при выходе.
+- **Доставка навыков по кускам (`sync/skills.ts`):** предел времени `deadlineMs` (15 с) проверяется
   и между чанками одного навыка; недокачанный навык не попадает в собранный корень.
-- **Тесты:** `launcher/parity-080.test.ts` и `bridge/parity-080-wiring.test.ts` (через настоящий `server.ts`
-  и сквозной `remote.ts` + `agent-source.ts`).
+- **Тесты:** `launcher/parity-080.test.ts`, `launcher/parity-080-fixes.test.ts` (включая реальный дочерний `bb`
+  с проверкой `BB_THREAD_ID` и разрыв на границе 3000 байт) и `bridge/parity-080-wiring.test.ts`.

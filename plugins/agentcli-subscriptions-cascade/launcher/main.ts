@@ -11,7 +11,7 @@
 // (без каскада) запускаются только служебные вызовы CLI и запуск вне треда.
 import { stageImages } from './stage-images.ts';
 import { imageDir, remoteImages } from './remote-images.ts';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { PassThrough } from 'node:stream';
@@ -685,7 +685,7 @@ export function stopWith(io: Pick<LauncherIo, 'signal'>, child: StageChild): Sta
  */
 export function startStageChild(io: LauncherIo, provider: NativeProvider, route: RunRoute, args: string[], onLine: (line: string) => void,
   onInputWritten?: (receipt: string) => Promise<void>, overrides?: RemoteArgsOverrides,
-  remoteExtras?: { catalogSources?: readonly CatalogSourceInfo[] | null; bbBridge?: { onStageData(data: Buffer): void; setReplyWriter(write: (data: Buffer) => void): void } }): StageChild {
+  remoteExtras?: { catalogSources?: readonly CatalogSourceInfo[] | null; bbBridge?: { shimPath: string; onStageData(data: Buffer): void; setReplyWriter(write: (data: Buffer) => void): void } }): StageChild {
   const split = () => {
     let rest = '';
     return {
@@ -790,7 +790,15 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
     if (provider !== 'claude-code') return withAtt;
     return filterClaudeStdinLine(withAtt, { catalog: remoteExtras?.catalogSources, log: m => logLine(io, m) }).line;
   };
-  return { write: (line, receipt) => sink.write(transform(line), receipt), end: sink.end, kill: () => controller.abort(), done };
+  return {
+    write: (line, receipt) => {
+      const next = transform(line);
+      if (next) sink.write(next, receipt);
+    },
+    end: sink.end,
+    kill: () => controller.abort(),
+    done,
+  };
 }
 
 /** Codex: app-server на всё время runtime. Ступень — на старте процесса. */
@@ -834,15 +842,12 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
   const child = stopWith(io, startStageChild(io, 'codex', route, args, line => relay.onChildLine(line),
     receipt => confirmTurnInput(io, threadId, receipt)));
   let codexPersonalInstructions: string | null = null;
-  let codexCatalog: CatalogSourceInfo[] | null = null;
-  if (!route.local) {
-    codexCatalog = await fetchCatalogSources(io, threadId);
-    if (bundlesEnabled(io.env) && io.env.HOME) {
-      const personal = collectPersonalBundles(io.env.HOME);
-      if (personal.instructionFiles.some(f => f.endsWith('AGENTS.md'))) {
-        const stageHashes = await fetchStageInstructionHashes(io, threadId, runRoute.hostId);
-        codexPersonalInstructions = readPersonalInstructionsFor('codex', stageHashes, io.env.HOME)?.text ?? null;
-      }
+  let codexCatalogCache: CatalogSourceInfo[] | null | undefined;
+  if (!route.local && bundlesEnabled(io.env) && io.env.HOME) {
+    const personal = collectPersonalBundles(io.env.HOME);
+    if (personal.instructionFiles.some(f => f.endsWith('AGENTS.md'))) {
+      const stageHashes = await fetchStageInstructionHashes(io, threadId, runRoute.hostId);
+      codexPersonalInstructions = readPersonalInstructionsFor('codex', stageHashes, io.env.HOME)?.text ?? null;
     }
   }
   const relay = startCodexRelay({
@@ -870,7 +875,10 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     log: line => logLine(io, line),
     whereNote: [route.whereNote, route.whereNoteMore, route.whereNoteFolder].filter(Boolean).join('\n') || null,
     personalInstructions: codexPersonalInstructions,
-    catalogSources: route.local ? null : codexCatalog,
+    getCatalogSources: route.local ? undefined : async () => {
+      if (codexCatalogCache === undefined) codexCatalogCache = await fetchCatalogSources(io, threadId);
+      return codexCatalogCache;
+    },
     mapSkillRoots: !route.local && bundlesEnabled(io.env)
       ? roots => deliverStageSkillRoots(io, threadId, runRoute.hostId, runRoute.stage.machine, roots, 'codex')
       : undefined,
@@ -926,12 +934,13 @@ function deliveryDeadlineMs(env: NodeJS.ProcessEnv): number {
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_DELIVERY_DEADLINE_MS;
 }
 
-async function fetchCatalogSources(io: LauncherIo, threadId: string): Promise<CatalogSourceInfo[]> {
+async function fetchCatalogSources(io: LauncherIo, threadId: string): Promise<CatalogSourceInfo[] | null> {
   try {
-    const out = await callServer<{ sources?: CatalogSourceInfo[] }>(io, 'catalogSources', { threadId }, 5_000);
-    return Array.isArray(out?.sources) ? out.sources : [];
+    const out = await callServer<{ ok?: boolean; sources?: CatalogSourceInfo[] }>(io, 'catalogSources', { threadId }, 5_000);
+    if (out?.ok === false) return null;
+    return Array.isArray(out?.sources) ? out.sources : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -1186,7 +1195,9 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
     proc.on('exit', code => { if (bbBridgeProc === proc) bbBridgeProc = null; logLine(io, `bb-bridge exit ${code ?? '-'}`); });
     for (const buf of bbBridgePending.splice(0)) proc.stdin?.write(buf);
   };
+  const bbBridgeShimPath = `/tmp/bb-cascade-shim-${randomBytes(8).toString('hex')}.mjs`;
   const bbBridgePort = {
+    shimPath: bbBridgeShimPath,
     onStageData(data: Buffer) {
       if (bbBridgeProc?.stdin?.writable) bbBridgeProc.stdin.write(data);
       else bbBridgePending.push(data);
@@ -1205,6 +1216,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
     personalInstructions: acpPersonalInstructions,
     personalSkillsPrompt,
     catalogSources: acpCatalog,
+    bbBridgeShimPath,
     onBbBridgeSpec: startLocalBbBridge,
     images: remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
       (path, local) => fetchStageImage(io, threadId, hostId, path, local), undefined, line => logLine(io, line)),

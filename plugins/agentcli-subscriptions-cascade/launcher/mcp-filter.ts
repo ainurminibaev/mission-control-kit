@@ -1,9 +1,10 @@
-// 0.8.0: очистка MCP-конфигураций перед отправкой на чужую ступень.
-// Логины, ключи (env, headers, http_headers), адреса localhost и команды машины треда
-// на ступень не уходят. Неизвестная форма записи отбрасывается с записью имени сервера в журнал.
-// Значения секретов никуда не пишутся и не логируются.
-
-export const BB_BRIDGE_SHIM_PLACEHOLDER = '__CASCADE_BB_BRIDGE_SHIM__';
+// 0.8.0: очистка MCP-конфигураций перед отправкой на чужую ступень по строгому списку разрешённого.
+// Проходят только bb-bridge (type: "sdk") и публичные HTTPS-серверы без query/hash, без логина
+// и только с разрешёнными безопасными полями. Всё остальное (env, headers, headersHelper,
+// env_http_headers, bearer_token*, oauth, http://, частные сети, localhost, stdio, неизвестные
+// поля/формы) отбрасывается. Значения секретов никуда не пишутся и не логируются.
+import { isIP } from 'node:net';
+import { sanitizeClaudeSettings } from './cli-args.ts';
 
 export interface CatalogSourceInfo {
   id: string;
@@ -25,61 +26,79 @@ export type McpVerdict = { action: 'keep' } | { action: 'drop'; reason: McpDropR
 
 type Json = Record<string, unknown>;
 
+const ALLOWED_SDK_KEYS = new Set(['type', 'name']);
+const ALLOWED_HTTP_KEYS = new Set(['type', 'url', 'name', 'tool_timeout_sec', 'timeout', 'enabled']);
+const SECRET_LIKE_KEYS = new Set(['headers', 'http_headers', 'headersHelper', 'env_http_headers', 'bearer_token', 'bearer_token_env_var', 'oauth']);
+
 function rec(v: unknown): Json {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {};
 }
 
-function hasNonEmptyRecord(v: unknown): boolean {
-  if (Array.isArray(v)) return v.length > 0;
-  if (v !== null && typeof v === 'object') return Object.keys(v as Json).length > 0;
+function isPrivateOrLocalIp(host: string): boolean {
+  const ipVer = isIP(host);
+  if (ipVer === 4) {
+    const parts = host.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local
+    if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true; // RFC1918
+    if (a === 192 && b === 168) return true; // RFC1918
+    if (a === 100 && b !== undefined && b >= 64 && b <= 127) return true; // CGNAT
+    if (a !== undefined && a >= 224) return true; // multicast/reserved
+    return false;
+  }
+  if (ipVer === 6) {
+    const lower = host.toLowerCase();
+    if (lower === '::' || lower === '::1') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:') || lower.startsWith('::ffff:')) return true;
+    return false;
+  }
   return false;
 }
 
-function isLocalhostUrl(raw: string): boolean {
+/** Разрешает только публичный HTTPS URL без логина/пароля, без query (?…) и без фрагмента (#…). */
+function isPublicHttpsUrl(raw: string): boolean {
   let u: URL;
-  try { u = new URL(raw); } catch { return true; }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
-  if (u.username || u.password) return true;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false;
+  if (u.search || u.hash) return false;
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
-  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0' || host.endsWith('.local') || host.endsWith('.localhost')) {
-    return true;
-  }
-  if (/^127\./u.test(host)) return true;
-  return false;
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  if (isIP(host)) return !isPrivateOrLocalIp(host);
+  // Одноуровневое имя хоста без точки (например, `intranet`) — внутренняя сеть.
+  if (!host.includes('.')) return false;
+  return true;
 }
 
 /**
- * Классифицирует одну запись MCP-сервера (Claude, Codex или ACP).
- * Правило fail-closed: любая неизвестная форма → drop('unknown').
+ * Классифицирует одну запись MCP-сервера по строгому списку разрешённого (allowlist).
  */
 export function classifyMcpServer(name: string, raw: unknown): McpVerdict {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return { action: 'drop', reason: 'unknown' };
   }
   const entry = raw as Json;
+  const keys = Object.keys(entry);
   const type = typeof entry.type === 'string' ? entry.type : null;
 
-  // Claude SDK in-process MCP (bb-bridge): идёт по stdin/stdout на машине треда, без секретов.
-  if (type === 'sdk' && (name === 'bb-bridge' || entry.name === 'bb-bridge')) {
+  // Claude SDK in-process MCP (bb-bridge): только разрешённые поля (type, name).
+  if (type === 'sdk' && (name === 'bb-bridge' || entry.name === 'bb-bridge') && keys.every(k => ALLOWED_SDK_KEYS.has(k))) {
     return { action: 'keep' };
   }
 
-  // Явные секреты в заголовках или окружении.
-  if (hasNonEmptyRecord(entry.headers) || hasNonEmptyRecord(entry.http_headers) || hasNonEmptyRecord(entry.bearer_token_env_var)) {
-    return { action: 'drop', reason: 'headers' };
-  }
-  if (hasNonEmptyRecord(entry.env)) {
-    return { action: 'drop', reason: 'env' };
-  }
+  // Сначала даём понятную причину для частых небезопасных случаев (в журнал идёт только имя и причина).
+  if (keys.some(k => SECRET_LIKE_KEYS.has(k))) return { action: 'drop', reason: 'headers' };
+  if ('env' in entry) return { action: 'drop', reason: 'env' };
+  if (type === 'stdio' || typeof entry.command === 'string') return { action: 'drop', reason: 'stdio' };
 
-  // Stdio-сервер (команда машины треда) на чужой ступени не запускаем.
-  if (type === 'stdio' || typeof entry.command === 'string') {
-    return { action: 'drop', reason: 'stdio' };
-  }
+  // Любое поле вне разрешённого списка — отказ.
+  if (!keys.every(k => ALLOWED_HTTP_KEYS.has(k))) return { action: 'drop', reason: 'unknown' };
 
-  // HTTP / SSE сервер: допускаем только публичный URL без заголовков и учётных данных.
+  // Разрешаем только публичный HTTPS без query/hash.
   if ((type === null || type === 'http' || type === 'sse') && typeof entry.url === 'string' && entry.url.trim().length > 0) {
-    if (isLocalhostUrl(entry.url.trim())) return { action: 'drop', reason: 'localhost' };
+    if (!isPublicHttpsUrl(entry.url.trim())) return { action: 'drop', reason: 'localhost' };
     return { action: 'keep' };
   }
 
@@ -90,7 +109,10 @@ export function classifyMcpServer(name: string, raw: unknown): McpVerdict {
 export function formatMcpCatalogNote(droppedNames: readonly string[], catalog: readonly CatalogSourceInfo[] | null | undefined): string | null {
   const unique = [...new Set(droppedNames.filter(Boolean))];
   if (unique.length === 0) return null;
-  const active = (catalog ?? []).filter(s => !s.disabled && s.status === 'ok');
+  if (catalog === null || catalog === undefined) {
+    return `[MCP-серверы машины треда не копируются на ступень: ${unique.join(', ')}. Список каталога «Инструменты» не прочитан — проверь \`bb tools sources\` или вызови нужный инструмент через \`bb tools search\` / tool_search.]`;
+  }
+  const active = catalog.filter(s => !s.disabled && s.status === 'ok');
   const inCatalog: string[] = [];
   const missing: string[] = [];
   for (const name of unique) {
@@ -108,6 +130,43 @@ export function formatMcpCatalogNote(droppedNames: readonly string[], catalog: r
   return `[${parts.join(' ')}]`;
 }
 
+function filterMcpContainer(
+  raw: unknown,
+  tag: string,
+  log?: (line: string) => void,
+): { value: unknown; dropped: string[] } {
+  const dropped: string[] = [];
+  if (Array.isArray(raw)) {
+    const kept: unknown[] = [];
+    for (const item of raw) {
+      const entry = rec(item);
+      const name = typeof entry.name === 'string' && entry.name ? entry.name : '<unnamed>';
+      const v = classifyMcpServer(name, item);
+      if (v.action === 'keep') kept.push(item);
+      else {
+        dropped.push(name);
+        log?.(`mcp(${tag}) skipped ${name}: ${v.reason}`);
+      }
+    }
+    return { value: kept, dropped };
+  }
+  if (raw !== null && typeof raw === 'object') {
+    const kept: Record<string, unknown> = {};
+    for (const [name, cfg] of Object.entries(raw as Json)) {
+      const v = classifyMcpServer(name, cfg);
+      if (v.action === 'keep') kept[name] = cfg;
+      else {
+        dropped.push(name);
+        log?.(`mcp(${tag}) skipped ${name}: ${v.reason}`);
+      }
+    }
+    return { value: kept, dropped };
+  }
+  // Неизвестная форма (строка, число и т.д.) — не пропускаем.
+  log?.(`mcp(${tag}) skipped <unknown-shape>: unknown`);
+  return { value: undefined, dropped: ['<unknown-shape>'] };
+}
+
 /** Очищает inline JSON флага `--mcp-config` Claude перед передачей на ступень. */
 export function filterMcpConfigArg(
   raw: string,
@@ -118,71 +177,127 @@ export function filterMcpConfigArg(
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return { value: null, dropped: [] }; }
   const obj = rec(parsed);
-  const servers = rec(obj.mcpServers);
-  const kept: Record<string, unknown> = {};
-  const dropped: string[] = [];
-  for (const [name, cfg] of Object.entries(servers)) {
-    const v = classifyMcpServer(name, cfg);
-    if (v.action === 'keep') kept[name] = cfg;
-    else {
-      dropped.push(name);
-      options?.log?.(`mcp(claude-arg) skipped ${name}: ${v.reason}`);
-    }
-  }
-  if (Object.keys(kept).length === 0) return { value: null, dropped };
-  return { value: JSON.stringify({ ...obj, mcpServers: kept }), dropped };
+  if (obj.mcpServers === undefined) return { value: null, dropped: [] };
+  const res = filterMcpContainer(obj.mcpServers, 'claude-arg', options?.log);
+  const empty = Array.isArray(res.value) ? res.value.length === 0 : !res.value || Object.keys(res.value as Json).length === 0;
+  if (empty) return { value: null, dropped: res.dropped };
+  return { value: JSON.stringify({ ...obj, mcpServers: res.value }), dropped: res.dropped };
 }
 
 /**
  * Очищает строку stdin Claude (`control_request` `initialize` / `mcp_set_servers`) перед отправкой
- * на чужую ступень: убирает небезопасные MCP из `request.mcpServers` и дописывает заметку о каталоге.
+ * на чужую ступень:
+ * - фильтрует `request.mcpServers` (объект, массив или неизвестная форма);
+ * - очищает `request.settings` через `sanitizeClaudeSettings`;
+ * - фильтрует `request.agents[*].mcpServers`;
+ * - неразобранную строку, содержащую `mcpServers`/`mcp_set_servers`, не пропускает.
  */
 export function filterClaudeStdinLine(
   line: string,
   options?: { catalog?: readonly CatalogSourceInfo[] | null; log?: (line: string) => void },
 ): { line: string; dropped: string[] } {
-  if (!line.includes('"mcpServers"') && !line.includes('"mcp_set_servers"')) {
+  const hasMcp = line.includes('"mcpServers"') || line.includes('"mcp_set_servers"');
+  const mayNeedScrub = hasMcp || line.includes('"settings"') || line.includes('"agents"');
+  if (!mayNeedScrub) return { line, dropped: [] };
+
+  let parsed: Json;
+  try {
+    parsed = rec(JSON.parse(line));
+  } catch {
+    if (hasMcp) {
+      options?.log?.('mcp(claude-stdin) dropped unparseable line containing mcpServers');
+      return { line: '', dropped: ['<unparseable>'] };
+    }
     return { line, dropped: [] };
   }
-  let parsed: Json;
-  try { parsed = rec(JSON.parse(line)); } catch { return { line, dropped: [] }; }
+
   if (parsed.type !== 'control_request') return { line, dropped: [] };
   const req = rec(parsed.request);
   const subtype = req.subtype;
   if (subtype !== 'initialize' && subtype !== 'mcp_set_servers') return { line, dropped: [] };
 
-  const field = subtype === 'initialize' ? 'mcpServers' : 'servers';
-  const rawServers = req[field];
-  if (!rawServers || typeof rawServers !== 'object' || Array.isArray(rawServers)) {
-    return { line, dropped: [] };
-  }
-
-  const kept: Record<string, unknown> = {};
+  const nextReq: Json = { ...req };
   const dropped: string[] = [];
-  for (const [name, cfg] of Object.entries(rawServers as Json)) {
-    const v = classifyMcpServer(name, cfg);
-    if (v.action === 'keep') kept[name] = cfg;
-    else {
-      dropped.push(name);
-      options?.log?.(`mcp(claude-${subtype}) skipped ${name}: ${v.reason}`);
+  let changed = false;
+
+  const field = subtype === 'initialize' ? 'mcpServers' : 'servers';
+  if (field in req && req[field] !== undefined) {
+    const res = filterMcpContainer(req[field], `claude-${subtype}`, options?.log);
+    if (res.dropped.length > 0) {
+      if (res.value === undefined) delete nextReq[field];
+      else nextReq[field] = res.value;
+      dropped.push(...res.dropped);
+      changed = true;
     }
   }
 
-  if (dropped.length === 0) return { line, dropped: [] };
-
-  const nextReq: Json = { ...req, [field]: kept };
   if (subtype === 'initialize') {
-    const note = formatMcpCatalogNote(dropped, options?.catalog);
-    if (note) {
-      if (typeof nextReq.appendSystemPrompt === 'string') {
-        nextReq.appendSystemPrompt = `${nextReq.appendSystemPrompt.trimEnd()}\n\n${note}`;
-      } else if (Array.isArray(nextReq.appendSystemPrompt)) {
-        nextReq.appendSystemPrompt = [...nextReq.appendSystemPrompt, note];
+    // Очистка request.settings через sanitizeClaudeSettings (убирает env, apiKeyHelper, hooks, секреты).
+    if ('settings' in req && req.settings !== undefined) {
+      if (typeof req.settings === 'string' || (req.settings !== null && typeof req.settings === 'object')) {
+        const rawStr = typeof req.settings === 'string' ? req.settings : JSON.stringify(req.settings);
+        const cleanJson = sanitizeClaudeSettings(rawStr);
+        if (cleanJson) nextReq.settings = JSON.parse(cleanJson);
+        else delete nextReq.settings;
+        changed = true;
       } else {
-        nextReq.appendSystemPrompt = note;
+        delete nextReq.settings;
+        changed = true;
+      }
+    }
+
+    // Очистка request.agents[*].mcpServers (объект или массив агентов).
+    if ('agents' in req && req.agents !== undefined) {
+      if (Array.isArray(req.agents)) {
+        const nextAgents = req.agents.map((ag, idx) => {
+          const obj = rec(ag);
+          if (!('mcpServers' in obj) || obj.mcpServers === undefined) return ag;
+          const res = filterMcpContainer(obj.mcpServers, `claude-agent-${idx}`, options?.log);
+          if (res.dropped.length > 0) {
+            dropped.push(...res.dropped);
+            changed = true;
+            const copy = { ...obj };
+            if (res.value === undefined) delete copy.mcpServers;
+            else copy.mcpServers = res.value;
+            return copy;
+          }
+          return ag;
+        });
+        nextReq.agents = nextAgents;
+      } else if (req.agents !== null && typeof req.agents === 'object') {
+        const nextAgents: Json = { ...(req.agents as Json) };
+        for (const [agentName, ag] of Object.entries(req.agents as Json)) {
+          const obj = rec(ag);
+          if (!('mcpServers' in obj) || obj.mcpServers === undefined) continue;
+          const res = filterMcpContainer(obj.mcpServers, `claude-agent:${agentName}`, options?.log);
+          if (res.dropped.length > 0) {
+            dropped.push(...res.dropped);
+            changed = true;
+            const copy = { ...obj };
+            if (res.value === undefined) delete copy.mcpServers;
+            else copy.mcpServers = res.value;
+            nextAgents[agentName] = copy;
+          }
+        }
+        nextReq.agents = nextAgents;
+      }
+    }
+
+    if (dropped.length > 0) {
+      const note = formatMcpCatalogNote(dropped, options?.catalog);
+      if (note) {
+        if (typeof nextReq.appendSystemPrompt === 'string') {
+          nextReq.appendSystemPrompt = `${nextReq.appendSystemPrompt.trimEnd()}\n\n${note}`;
+        } else if (Array.isArray(nextReq.appendSystemPrompt)) {
+          nextReq.appendSystemPrompt = [...nextReq.appendSystemPrompt, note];
+        } else {
+          nextReq.appendSystemPrompt = note;
+        }
       }
     }
   }
+
+  if (!changed) return { line, dropped: [] };
   return { line: JSON.stringify({ ...parsed, request: nextReq }), dropped };
 }
 
@@ -222,7 +337,6 @@ export function filterCodexConfig(
   return { config: out, dropped };
 }
 
-/** Извлекает параметры запуска `bb-bridge` из записи ACP `mcpServers` (для запуска на машине треда). */
 function extractBbBridgeSpec(entry: Json): BbBridgeSpawnSpec | null {
   if (typeof entry.command !== 'string' || !entry.command) return null;
   const args = Array.isArray(entry.args) ? entry.args.filter((a): a is string => typeof a === 'string') : [];
@@ -242,12 +356,13 @@ function extractBbBridgeSpec(entry: Json): BbBridgeSpawnSpec | null {
 
 /**
  * Очищает массив `params.mcpServers` в ACP (`session/new`, `session/load`, `session/resume`):
- * - `bb-bridge` заменяет на шим-заглушку без токена и без пути к файлу инструментов (а реальный spec отдаёт запускателю);
- * - остальные небезопасные MCP удаляет и возвращает их имена для заметки о каталоге.
+ * - `bb-bridge` заменяет на шим по заранее выбранному пути `bbBridgeShimPath` (без подмены в потоке,
+ *   без токена и без пути к файлу инструментов), а реальный spec отдаёт запускателю;
+ * - остальные MCP фильтрует по allowlist.
  */
 export function filterAcpMcpServers(
   servers: readonly unknown[],
-  options?: { enableBbBridgeShim?: boolean; log?: (line: string) => void },
+  options?: { bbBridgeShimPath?: string; log?: (line: string) => void },
 ): { servers: unknown[]; dropped: string[]; bbBridgeSpec: BbBridgeSpawnSpec | null } {
   const out: unknown[] = [];
   const dropped: string[] = [];
@@ -258,9 +373,9 @@ export function filterAcpMcpServers(
     const name = typeof entry.name === 'string' && entry.name ? entry.name : '<unnamed>';
     if (name === 'bb-bridge') {
       const spec = extractBbBridgeSpec(entry);
-      if (options?.enableBbBridgeShim && spec) {
+      if (options?.bbBridgeShimPath && spec) {
         bbBridgeSpec = spec;
-        out.push({ name: 'bb-bridge', command: 'node', args: [BB_BRIDGE_SHIM_PLACEHOLDER], env: [] });
+        out.push({ name: 'bb-bridge', command: 'node', args: [options.bbBridgeShimPath], env: [] });
       } else {
         dropped.push(name);
         options?.log?.('mcp(acp) skipped bb-bridge: shim unavailable');

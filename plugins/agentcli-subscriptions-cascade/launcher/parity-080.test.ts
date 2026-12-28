@@ -156,6 +156,7 @@ test('0.8.0 security (Neon ACP): strips secrets from session/new|load|resume and
     finish: async () => {},
     log: m => logs.push(m),
     catalogSources: CATALOG,
+    bbBridgeShimPath: '/tmp/bb-cascade-shim-unit.mjs',
     onBbBridgeSpec: spec => capturedSpecs.push(spec),
   });
 

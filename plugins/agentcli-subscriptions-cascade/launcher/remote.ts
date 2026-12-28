@@ -55,6 +55,7 @@ export interface RemoteRunOptions {
   stageRewrite?: 'codex';
   /** 0.8.0: проброс stdio bb-bridge (ACP) через кадры MB/MR на машину треда. */
   bbBridge?: {
+    shimPath: string;
     onStageData(data: Buffer): void;
     setReplyWriter(write: (data: Buffer) => void): void;
   };
@@ -172,7 +173,7 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
     ...(ackWindow > 0 ? { ackWindow } : {}),
     ...(base ? { sessionBase: base } : {}),
     ...(options.stageRewrite ? { stageRewrite: options.stageRewrite } : {}),
-    ...(options.bbBridge ? { bbBridgeShim: true } : {}),
+    ...(options.bbBridge ? { bbBridgeShimPath: options.bbBridge.shimPath } : {}),
   });
   if (options.bbBridge) {
     options.bbBridge.setReplyWriter(data => {

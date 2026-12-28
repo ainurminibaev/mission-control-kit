@@ -86,6 +86,8 @@ export interface CodexRelayPorts {
   personalInstructions?: string | null;
   /** 0.8.0: источники каталога «Инструменты» для заметки об убранных MCP на чужой ступени. */
   catalogSources?: readonly CatalogSourceInfo[] | null;
+  /** 0.8.0: ленивый запрос каталога (вызывается, только если что-то убрано). */
+  getCatalogSources?: () => Promise<readonly CatalogSourceInfo[] | null>;
   log(line: string): void;
 }
 
@@ -166,7 +168,8 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
           const filtered = filterCodexConfig(params.config as Json, { log: ports.log });
           if (filtered.dropped.length > 0) {
             nextParams = { ...nextParams, config: filtered.config };
-            mcpNote = formatMcpCatalogNote(filtered.dropped, ports.catalogSources);
+            const catalog = ports.getCatalogSources ? await ports.getCatalogSources() : ports.catalogSources;
+            mcpNote = formatMcpCatalogNote(filtered.dropped, catalog);
             changed = true;
           }
         }

@@ -33,14 +33,19 @@ import { registerSyncServer, syncModeOf } from './sync/service.ts';
 
 const execFileAsync = promisify(execFile);
 
-/** 0.8.0: читает список источников каталога «Инструменты» через `bb tools sources --json` (кэш 60 с). */
-let catalogSourcesCache: { at: number; sources: Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }> } | null = null;
-export async function readCatalogSources(): Promise<Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }>> {
+/** 0.8.0: читает список источников каталога «Инструменты» через `bb tools sources --json` с BB_THREAD_ID (кэш по треду 60 с). */
+const catalogSourcesCache = new Map<string, { at: number; ok: boolean; sources: Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }> }>();
+export async function readCatalogSources(threadId: string): Promise<{ ok: boolean; sources: Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }> }> {
   const now = Date.now();
-  if (catalogSourcesCache && now - catalogSourcesCache.at < 60_000) return catalogSourcesCache.sources;
+  const cached = catalogSourcesCache.get(threadId);
+  if (cached && now - cached.at < 60_000) return { ok: cached.ok, sources: cached.sources };
   try {
     const cli = process.env.BB_CLI || 'bb';
-    const { stdout } = await execFileAsync(cli, ['tools', 'sources', '--json'], { timeout: 5_000, maxBuffer: 2 * 1024 * 1024 });
+    const { stdout } = await execFileAsync(cli, ['tools', 'sources', '--json'], {
+      timeout: 5_000,
+      maxBuffer: 2 * 1024 * 1024,
+      env: { ...process.env, BB_THREAD_ID: threadId },
+    });
     const parsed = JSON.parse(stdout) as unknown;
     const list = Array.isArray(parsed)
       ? parsed
@@ -54,10 +59,15 @@ export async function readCatalogSources(): Promise<Array<{ id: string; server: 
           }))
           .filter(x => x.id && x.server)
       : [];
-    catalogSourcesCache = { at: now, sources: list };
-    return list;
+    catalogSourcesCache.set(threadId, { at: now, ok: true, sources: list });
+    if (catalogSourcesCache.size > 200) {
+      const oldest = catalogSourcesCache.keys().next().value;
+      if (oldest) catalogSourcesCache.delete(oldest);
+    }
+    return { ok: true, sources: list };
   } catch {
-    return catalogSourcesCache?.sources ?? [];
+    if (cached && cached.ok) return { ok: true, sources: cached.sources };
+    return { ok: false, sources: [] };
   }
 }
 

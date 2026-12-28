@@ -119,12 +119,14 @@ test('0.8.0 end-to-end (real remote.ts + agent-source.ts): Neon bb-bridge execut
   const stdoutLines: string[] = [];
 
   try {
+    const bbBridgeShimPath = join(tmpdir(), `bb-cascade-shim-e2e-${Date.now()}.mjs`);
     const relay = startAcpRelay({
       toChild: line => stdin.write(`${line}\n`),
       toBridge: line => stdoutLines.push(line),
       bridgeCwd: work,
       stageCwd: work,
       finish: async () => {},
+      bbBridgeShimPath,
       onBbBridgeSpec: spec => {
         localBridgeProc = spawn(spec.command, spec.args, { env: { ...process.env, ...spec.env }, stdio: ['pipe', 'pipe', 'inherit'] });
         localBridgeProc.stdout?.on('data', (d: Buffer) => replyWriter?.(d));
@@ -148,6 +150,7 @@ test('0.8.0 end-to-end (real remote.ts + agent-source.ts): Neon bb-bridge execut
       },
       stderr: { write() {} },
       bbBridge: {
+        shimPath: bbBridgeShimPath,
         onStageData(data: Buffer) {
           if (localBridgeProc?.stdin?.writable) localBridgeProc.stdin.write(data);
           else pendingToBridge.push(data);
