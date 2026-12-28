@@ -954,6 +954,18 @@ Freehand 0.2.0 (28 декабря 2026, плагин `freehand-icons`): закр
 обнаружение повторяется, ход ждёт до 15 с. Тест — `server.test.ts` («0.6.27»). Откат — тег
 `agentcli-subscriptions-cascade/v0.6.26`.
 
+Каскад подписок 0.8.0 (28 декабря 2026): Выпуск 2 паритета — защита секретов MCP, подсказка каталога
+«Инструменты» и `bb-bridge` для Neon на чужой ступени. На чужую машину не уходят MCP с `env`, `headers`/
+`http_headers`, `localhost`-адресами, локальными stdio-командами и неизвестной формой (`launcher/mcp-filter.ts`,
+fail-closed; локальный ход не меняется). У Claude очищаются `initialize`/`mcp_set_servers` в stdin и
+`--mcp-config` с сохранением `bb-bridge` (`type: "sdk"`), у Codex — `config.mcp_servers.*` в `thread/start`
+и `thread/resume`, у Neon — `mcpServers` в `session/new|load|resume`. Для убранных серверов через серверный
+RPC `catalogSources` (`bb tools sources --json`, кэш 60 с) агенту добавляется заметка о доступности через
+каталог (`tool_search`/`tool_call` / `bb tools call`). Для Neon `bb-bridge` исполняется на машине треда и
+пробрасывается на ступень кадрами `MB`/`MR` без передачи токена и пути к файлу инструментов. В `sync/skills.ts`
+лимит 15 с проверяется и между чанками. Тесты — `launcher/parity-080.test.ts`, `bridge/parity-080-wiring.test.ts`,
+`bridge/launcher-compat.test.ts`. Откат — тег `agentcli-subscriptions-cascade/v0.7.1`.
+
 Каскад подписок 0.7.1 (28 декабря 2026): доставка навыков из 0.7.0 подключена в `server.ts`
 (в 0.7.0 не работала); тест — `server.test.ts`.
 

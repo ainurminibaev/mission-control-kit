@@ -10,6 +10,7 @@ export const AGENT_SOURCE = String.raw`
 'use strict';
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const os = require('node:os');
 const zlib = require('node:zlib');
@@ -41,8 +42,33 @@ function backpressure() {
   if (child && queue.length - qHead > 2048) { child.stdout.pause(); child.stderr.pause(); }
 }
 const fail = msg => { out('F ' + b64(String(msg).slice(0, 2000))); finish(70); };
+let bridgeSrv = null, bridgeSock = null, bridgeSockPath = null, bridgeShimPath = null;
+function cleanupBridge() {
+  try { if (bridgeSock) bridgeSock.destroy(); } catch {}
+  try { if (bridgeSrv) bridgeSrv.close(); } catch {}
+  try { if (bridgeSockPath) fs.unlinkSync(bridgeSockPath); } catch {}
+  try { if (bridgeShimPath) fs.unlinkSync(bridgeShimPath); } catch {}
+  bridgeSrv = bridgeSock = bridgeSockPath = bridgeShimPath = null;
+}
+function setupBridgeShim() {
+  if (bridgeShimPath) return bridgeShimPath;
+  const tag = process.pid + '-' + crypto.randomBytes(4).toString('hex');
+  bridgeSockPath = path.join(os.tmpdir(), 'bb-cascade-bridge-' + tag + '.sock');
+  bridgeShimPath = path.join(os.tmpdir(), 'bb-cascade-shim-' + tag + '.mjs');
+  bridgeSrv = net.createServer(sock => {
+    bridgeSock = sock;
+    sock.on('data', d => { for (let i = 0; i < d.length; i += CHUNK) emit('MB ' + b64(d.subarray(i, i + CHUNK))); });
+    sock.on('close', () => { if (bridgeSock === sock) bridgeSock = null; });
+    sock.on('error', () => {});
+  });
+  bridgeSrv.listen(bridgeSockPath, () => { try { fs.chmodSync(bridgeSockPath, 0o600); } catch {} });
+  const shim = 'import net from "node:net";const s=net.createConnection(' + JSON.stringify(bridgeSockPath) + ');process.stdin.pipe(s);s.pipe(process.stdout);s.on("close",()=>process.exit(0));s.on("error",()=>process.exit(1));\n';
+  fs.writeFileSync(bridgeShimPath, shim, { mode: 0o600 });
+  return bridgeShimPath;
+}
 function finish(code) {
   if (exiting) return; exiting = true;
+  cleanupBridge();
   process.stdout.write('', () => process.exit(code));
   setTimeout(() => process.exit(code), 2000).unref();
 }
@@ -137,6 +163,9 @@ function codexStageLine(line) {
 }
 /** Ввод CLI: без stageRewrite — как есть; с ним — целыми строками (\n), каждая через codexStageLine. */
 function stageInput(data) {
+  if (bridgeShimPath && data.includes('__CASCADE_BB_BRIDGE_SHIM__')) {
+    data = Buffer.from(data.toString('utf8').split('__CASCADE_BB_BRIDGE_SHIM__').join(bridgeShimPath), 'utf8');
+  }
   if (!header || header.stageRewrite !== 'codex') return data;
   inBuf = inBuf.length ? Buffer.concat([inBuf, data]) : data;
   const nl = inBuf.lastIndexOf(10);
@@ -190,6 +219,7 @@ function start() {
     if (next.join('\0') !== args.join('\0')) { args = next; emit('E ' + b64('cascade: сессия ' + id + ' есть на машине ступени — продолжение (--resume)\n')); }
   }
   childEnv = stageEnv(process.env, h.env || {});
+  if (h.bbBridgeShim) setupBridgeShim();
   // 0.6.2: правило root — только для Claude; agy (ступень Neon) запускается с флагами customAgents как есть.
   const finalArgs = path.basename(h.command) === 'claude' ? rootSafeArgs(args) : args;
   child = spawn(h.command, finalArgs, { cwd: h.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -267,6 +297,7 @@ process.stdin.on('data', chunk => {
     else if (type === 'J') trackedInput(a, b, c, d);
     else if (type === 'C') { if (child) { if (inBuf.length) { child.stdin.write(inBuf); inBuf = Buffer.alloc(0); } child.stdin.end(); } }
     else if (type === 'A') { const n = Number(a); if (Number.isInteger(n) && n > acked) { acked = n; flush(); } }
+    else if (type === 'MR') { if (bridgeSock && !bridgeSock.destroyed) bridgeSock.write(Buffer.from(a, 'base64')); }
     else if (type === 'K') { if (child) child.kill(a || 'SIGTERM'); else finish(0); }
   }
 });

@@ -565,6 +565,7 @@ export function registerExecutor(bb: BbPluginApi, deps: ExecutorDeps): ExecutorR
     stageSkillAssemble: input => routes.stageSkillAssemble(input),
     stageBundleFile: input => routes.stageBundleFile(input),
     stageInstructionHashes: input => routes.stageInstructionHashes(input),
+    catalogSources: input => routes.catalogSources(input),
     rememberRefusedInput: ({ threadId }) => routes.rememberRefusedInput(threadId),
     nativeSessions: async ({ threadId, sessions }) => {
       const result = await routes.nativeSessions(threadId, sessions);

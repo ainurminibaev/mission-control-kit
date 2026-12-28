@@ -25,6 +25,7 @@ import { rewriteLine, runParkedCodex, startCodexRelay } from './codex-relay.ts';
 import { isAcpQuotaError, startAcpRelay } from './acp-relay.ts';
 import type { PathPair } from './path-map.ts';
 import { bundlesEnabled, claudeSessionInfo, claudeSessionPath, flagValue, forkSessionLines, hasConversation, probeArgs, remoteArgs, remoteEnv, replaceModel, resumeOrStart, sanitizeClaudeSettings, type RemoteArgsOverrides } from './cli-args.ts';
+import { filterClaudeStdinLine, filterMcpConfigArg, type BbBridgeSpawnSpec, type CatalogSourceInfo } from './mcp-filter.ts';
 import {
   collectPersonalBundles,
   DEFAULT_DELIVERY_DEADLINE_MS,
@@ -547,15 +548,19 @@ async function runStreamSession(io: LauncherIo, provider: NativeProvider, args: 
   const finishInfo = (r: RunRoute) => ({ threadId, projectId: io.env.BB_PROJECT_ID ?? null, stepId: r.stepId, hostId: r.hostId, probe: false });
   let profile = requestedModel;
   const stageOverrides = new Map<string, RemoteArgsOverrides>();
+  let cachedCatalog: CatalogSourceInfo[] | null = null;
   return runSessionRelay(idle, sessionArgs, sessionId, {
-    start: (r, childArgs, onLine) => stopWith(io, startStageChild(io, provider, r, childArgs, onLine, receipt => confirmTurnInput(io, threadId, receipt), stageOverrides.get(r.hostId))),
+    start: (r, childArgs, onLine) => stopWith(io, startStageChild(io, provider, r, childArgs, onLine, receipt => confirmTurnInput(io, threadId, receipt), stageOverrides.get(r.hostId), { catalogSources: cachedCatalog })),
     sessionExists: r => localSessionFile(io, sessionId, r.cwd) !== null,
     prepareSession: async r => {
       materializeSeed({ ...io, log: line => logLine(io, line) }, r, sessionId);
       await pullInterruptedSession(io, threadId, sessionId, r);
-      if (!r.local && provider === 'claude-code' && bundlesEnabled(io.env)) {
-        const overrides = await prepareClaudeStageOverrides(io, threadId, r, sessionArgs);
-        if (overrides) stageOverrides.set(r.hostId, overrides);
+      if (!r.local && provider === 'claude-code') {
+        if (cachedCatalog === null) cachedCatalog = await fetchCatalogSources(io, threadId);
+        if (bundlesEnabled(io.env)) {
+          const overrides = await prepareClaudeStageOverrides(io, threadId, r, sessionArgs);
+          if (overrides) stageOverrides.set(r.hostId, overrides);
+        }
       }
     },
     // Каждое новое сообщение пользователя — новый ход со своим turnKey.
@@ -679,7 +684,8 @@ export function stopWith(io: Pick<LauncherIo, 'signal'>, child: StageChild): Sta
  * при --resume и возвращается при выходе процесса.
  */
 export function startStageChild(io: LauncherIo, provider: NativeProvider, route: RunRoute, args: string[], onLine: (line: string) => void,
-  onInputWritten?: (receipt: string) => Promise<void>, overrides?: RemoteArgsOverrides): StageChild {
+  onInputWritten?: (receipt: string) => Promise<void>, overrides?: RemoteArgsOverrides,
+  remoteExtras?: { catalogSources?: readonly CatalogSourceInfo[] | null; bbBridge?: { onStageData(data: Buffer): void; setReplyWriter(write: (data: Buffer) => void): void } }): StageChild {
   const split = () => {
     let rest = '';
     return {
@@ -750,7 +756,7 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
     api: httpTerminalApi(io.env.BB_SERVER_URL ?? '', io.fetch), hostId: route.hostId, cwd: route.cwd ?? io.cwd,
     command: provider === 'codex' ? 'codex' : provider === 'acp' ? io.env[ACP_ENV.command] || 'agy' : 'claude', args: filtered, env: { ...remoteEnv(io.env), ...route.env },
     ...(provider === 'codex' ? { watchdogMs: 300_000, stageRewrite: 'codex' as const } : {}),
-    ...(provider === 'acp' ? { watchdogMs: 300_000 } : {}),
+    ...(provider === 'acp' ? { watchdogMs: 300_000, ...(remoteExtras?.bbBridge ? { bbBridge: remoteExtras.bbBridge } : {}) } : {}),
     inputReceipt: sink.receiptFor, onInputWritten,
     session: session?.sessionId ? { id: session.sessionId, put, get: !session.ephemeral } : null,
     stdin: sink.stream, stdout: { write: (d: Buffer) => out.push(d) }, stderr: io.stderr,
@@ -776,10 +782,15 @@ export function startStageChild(io: LauncherIo, provider: NativeProvider, route:
     io.stderr.write(`Каскад подписок: ход на ${route.stage.machine} прерван — ${message}\n`);
     return { code: error instanceof RemoteRunError && error.kind === 'start' ? 75 : 1, transportError: message, sessionOnStage: error instanceof RemoteRunError && error.kind === 'transport' };
   });
-  // 0.4.16: пути вложений — к хранилищу треда на исполнителе, если исходное там недосягаемо.
+  // 0.4.16: пути вложений — к хранилищу треда на исполнителе; 0.8.0: очистка MCP-секретов из initialize Claude.
   const rewrite = attachmentRewriter(provider === 'claude-code' ? route.attachmentPaths : undefined);
   if (route.attachmentPaths) logLine(io, `attachments: ${route.attachmentPaths.from} → ${route.attachmentPaths.to}`);
-  return { write: (line, receipt) => sink.write(rewrite(line), receipt), end: sink.end, kill: () => controller.abort(), done };
+  const transform = (line: string): string => {
+    const withAtt = rewrite(line);
+    if (provider !== 'claude-code') return withAtt;
+    return filterClaudeStdinLine(withAtt, { catalog: remoteExtras?.catalogSources, log: m => logLine(io, m) }).line;
+  };
+  return { write: (line, receipt) => sink.write(transform(line), receipt), end: sink.end, kill: () => controller.abort(), done };
 }
 
 /** Codex: app-server на всё время runtime. Ступень — на старте процесса. */
@@ -823,11 +834,15 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
   const child = stopWith(io, startStageChild(io, 'codex', route, args, line => relay.onChildLine(line),
     receipt => confirmTurnInput(io, threadId, receipt)));
   let codexPersonalInstructions: string | null = null;
-  if (!route.local && bundlesEnabled(io.env) && io.env.HOME) {
-    const personal = collectPersonalBundles(io.env.HOME);
-    if (personal.instructionFiles.some(f => f.endsWith('AGENTS.md'))) {
-      const stageHashes = await fetchStageInstructionHashes(io, threadId, runRoute.hostId);
-      codexPersonalInstructions = readPersonalInstructionsFor('codex', stageHashes, io.env.HOME)?.text ?? null;
+  let codexCatalog: CatalogSourceInfo[] | null = null;
+  if (!route.local) {
+    codexCatalog = await fetchCatalogSources(io, threadId);
+    if (bundlesEnabled(io.env) && io.env.HOME) {
+      const personal = collectPersonalBundles(io.env.HOME);
+      if (personal.instructionFiles.some(f => f.endsWith('AGENTS.md'))) {
+        const stageHashes = await fetchStageInstructionHashes(io, threadId, runRoute.hostId);
+        codexPersonalInstructions = readPersonalInstructionsFor('codex', stageHashes, io.env.HOME)?.text ?? null;
+      }
     }
   }
   const relay = startCodexRelay({
@@ -855,6 +870,7 @@ async function runCodex(io: LauncherIo, rawArgs: string[], threadId: string): Pr
     log: line => logLine(io, line),
     whereNote: [route.whereNote, route.whereNoteMore, route.whereNoteFolder].filter(Boolean).join('\n') || null,
     personalInstructions: codexPersonalInstructions,
+    catalogSources: route.local ? null : codexCatalog,
     mapSkillRoots: !route.local && bundlesEnabled(io.env)
       ? roots => deliverStageSkillRoots(io, threadId, runRoute.hostId, runRoute.stage.machine, roots, 'codex')
       : undefined,
@@ -908,6 +924,15 @@ function stageSkillRpc(io: LauncherIo, threadId: string, hostId: string): SkillR
 function deliveryDeadlineMs(env: NodeJS.ProcessEnv): number {
   const raw = Number(env.CASCADE_BUNDLE_TIMEOUT_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_DELIVERY_DEADLINE_MS;
+}
+
+async function fetchCatalogSources(io: LauncherIo, threadId: string): Promise<CatalogSourceInfo[]> {
+  try {
+    const out = await callServer<{ sources?: CatalogSourceInfo[] }>(io, 'catalogSources', { threadId }, 5_000);
+    return Array.isArray(out?.sources) ? out.sources : [];
+  } catch {
+    return [];
+  }
 }
 
 async function fetchStageInstructionHashes(io: LauncherIo, threadId: string, hostId: string): Promise<InstructionHashes | null> {
@@ -965,6 +990,7 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
   const promptFiles: Record<string, string> = {};
   const addDirs: Record<string, string> = {};
   let settings: string | null = null;
+  let mcpConfig: string | null = null;
   let extraAppendSystemPromptFile: string | null = null;
   const remainingMs = deliveryBudget(deliveryDeadlineMs(io.env));
   let noticed = false;
@@ -1002,6 +1028,8 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
       }
     } else if (name === '--settings') {
       settings = sanitizeClaudeSettings(value);
+    } else if (name === '--mcp-config') {
+      mcpConfig = filterMcpConfigArg(value, { log: m => logLine(io, m) }).value;
     } else if (name === '--append-system-prompt-file' || name === '--system-prompt-file') {
       try {
         if (name === '--append-system-prompt-file' && personalInstr) {
@@ -1043,10 +1071,10 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
     }
   }
 
-  if (!Object.keys(pluginDirs).length && !extraPluginDirs.length && !settings && !Object.keys(promptFiles).length && !extraAppendSystemPromptFile && !Object.keys(addDirs).length) {
+  if (!Object.keys(pluginDirs).length && !extraPluginDirs.length && !settings && !mcpConfig && !Object.keys(promptFiles).length && !extraAppendSystemPromptFile && !Object.keys(addDirs).length) {
     return null;
   }
-  return { pluginDirs, extraPluginDirs, settings, promptFiles, extraAppendSystemPromptFile, addDirs };
+  return { pluginDirs, extraPluginDirs, settings, mcpConfig, promptFiles, extraAppendSystemPromptFile, addDirs };
 }
 
 /**
@@ -1142,6 +1170,29 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
       acpPersonalInstructions = readPersonalInstructionsFor('acp', stageHashes, io.env.HOME)?.text ?? null;
     }
   }
+  const acpCatalog = io.env[ACP_ENV.skillRoots] || io.env.HOME ? await fetchCatalogSources(io, threadId) : null;
+  // 0.8.0: локальный процесс bb-bridge (ACP) на машине треда + проброс MB/MR к шиму на ступени.
+  let bbBridgeProc: ReturnType<typeof spawn> | null = null;
+  let bbBridgeReply: ((data: Buffer) => void) | null = null;
+  const bbBridgePending: Buffer[] = [];
+  const startLocalBbBridge = (spec: BbBridgeSpawnSpec) => {
+    if (bbBridgeProc) { try { bbBridgeProc.kill('SIGTERM'); } catch { /* ignore */ } }
+    logLine(io, `acp bb-bridge local spawn on thread machine (${spec.command})`);
+    const proc = spawn(spec.command, spec.args, { cwd: io.cwd, env: { ...process.env, ...spec.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    bbBridgeProc = proc;
+    proc.stdout?.on('data', (chunk: Buffer) => { bbBridgeReply?.(chunk); });
+    proc.stderr?.on('data', (chunk: Buffer) => { logLine(io, `bb-bridge stderr: ${chunk.toString('utf8').trim().slice(0, 300)}`); });
+    proc.on('error', err => logLine(io, `bb-bridge spawn error: ${err.message}`));
+    proc.on('exit', code => { if (bbBridgeProc === proc) bbBridgeProc = null; logLine(io, `bb-bridge exit ${code ?? '-'}`); });
+    for (const buf of bbBridgePending.splice(0)) proc.stdin?.write(buf);
+  };
+  const bbBridgePort = {
+    onStageData(data: Buffer) {
+      if (bbBridgeProc?.stdin?.writable) bbBridgeProc.stdin.write(data);
+      else bbBridgePending.push(data);
+    },
+    setReplyWriter(write: (data: Buffer) => void) { bbBridgeReply = write; },
+  };
   const route: RunRoute = { action: 'run', stepId, hostId, providerId: 'acp', modelId: null, local: false, cwd: stageCwd, env: {}, stage: { machine }, notes: [] };
   const relay = startAcpRelay({
     toChild: line => child.write(line),
@@ -1153,6 +1204,8 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
     whereNote: [prepared.whereNote, prepared.whereNoteMore, prepared.whereNoteFolder].filter(Boolean).join('\n') || null,
     personalInstructions: acpPersonalInstructions,
     personalSkillsPrompt,
+    catalogSources: acpCatalog,
+    onBbBridgeSpec: startLocalBbBridge,
     images: remoteImages(imageDir(io.env.BB_THREAD_STORAGE, threadId),
       (path, local) => fetchStageImage(io, threadId, hostId, path, local), undefined, line => logLine(io, line)),
     now: io.now,
@@ -1167,7 +1220,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
       await sendFeed(io, threadId, out.notes ?? []);
     },
   });
-  const child = stopWith(io, startStageChild(io, 'acp', route, args, line => relay.onChildLine(line)));
+  const child = stopWith(io, startStageChild(io, 'acp', route, args, line => relay.onChildLine(line), undefined, undefined, { bbBridge: bbBridgePort }));
   let rest = '';
   io.stdin.on('data', (chunk: Buffer | string) => {
     rest += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -1177,6 +1230,8 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
   });
   io.stdin.on('end', () => { if (rest) relay.onBridgeLine(rest); rest = ''; child.end(); });
   const done = await child.done;
+  const liveBridge = bbBridgeProc as ReturnType<typeof spawn> | null;
+  if (liveBridge) { try { liveBridge.kill('SIGTERM'); } catch { /* ignore */ } bbBridgeProc = null; }
   if (relay.pendingTurns() > 0) {
     const reason = `Ход прерван: Каскад подписок → Neon (${machine}): ${done.transportError ? `связь с машиной ступени: ${done.transportError}` : `агент на машине ступени завершился (код ${done.code})`}`;
     logLine(io, reason);

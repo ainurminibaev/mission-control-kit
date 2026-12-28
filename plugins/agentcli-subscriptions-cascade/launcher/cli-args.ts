@@ -122,6 +122,8 @@ export interface RemoteArgsOverrides {
   extraPluginDirs?: readonly string[];
   /** Очищенный JSON для `--settings` (сохраняет `autoMemoryEnabled`, `sandbox` и др.). */
   settings?: string | null;
+  /** 0.8.0: очищенный JSON для `--mcp-config` (только bb-bridge sdk и публичные HTTP без headers). */
+  mcpConfig?: string | null;
   /** Карта `--append-system-prompt-file` / `--system-prompt-file`: путь треда → путь ступени. */
   promptFiles?: Readonly<Record<string, string>>;
   /** Дополнительный файл инструкций (например, личный `~/.claude/CLAUDE.md` в кеше ступени). */
@@ -155,6 +157,11 @@ export function remoteArgs(args: readonly string[], overrides?: RemoteArgsOverri
       }
       if (overrides && name === '--settings' && overrides.settings) {
         out.push('--settings', overrides.settings);
+        if (inlineValue === null) i += 1;
+        continue;
+      }
+      if (overrides && name === '--mcp-config' && overrides.mcpConfig) {
+        out.push('--mcp-config', overrides.mcpConfig);
         if (inlineValue === null) i += 1;
         continue;
       }

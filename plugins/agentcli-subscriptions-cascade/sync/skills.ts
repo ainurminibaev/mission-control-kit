@@ -837,7 +837,13 @@ export async function deliverSkillRoot(
     }
     const uploadId = randomUUID().replace(/-/gu, '');
     const buf = skill.packed.archive;
+    let skillComplete = true;
     for (let offset = 0; offset < buf.length; offset += chunkSize) {
+      if (offset > 0 && deadlineMs && deadlineMs > 0 && performance.now() - started >= deadlineMs) {
+        partial = true;
+        skillComplete = false;
+        break;
+      }
       const slice = buf.subarray(offset, Math.min(offset + chunkSize, buf.length));
       await call('syncSkillPut', {
         ...base,
@@ -848,6 +854,7 @@ export async function deliverSkillRoot(
         data: slice.toString('base64'),
       });
     }
+    if (!skillComplete) break;
     readySet.add(skill.packed.hash);
     transferredSkills += 1;
     transferredBytes += buf.length;

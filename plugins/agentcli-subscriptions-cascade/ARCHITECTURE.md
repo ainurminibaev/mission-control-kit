@@ -2408,3 +2408,27 @@ RPC `stageSkill*` отвечали «unavailable», ход шёл без нав�
 поэтому типы молчали, а тесты 0.7.0 подставляли доставку сами. Теперь объект проверяется
 на полноту полей при компиляции (`satisfies`); тест «0.7.1: доставка навыков подключена в server.ts»
 вызывает RPC через настоящий `server.ts`.
+
+## 0.8.0 — защита секретов MCP, каталог «Инструменты» и Neon `bb-bridge` на чужой машине (Выпуск 2)
+
+На пути к чужой ступени секреты MCP (`env`, `headers`, `http_headers`), адреса `localhost`/`127.0.0.1`,
+stdio-команды машины треда и записи неизвестной формы не отправляются (`launcher/mcp-filter.ts`, fail-closed;
+в журнал пишется только имя сервера и причина, без значений). На своей машине поведение не меняется.
+
+- **Claude (`launcher/cli-args.ts`, `launcher/main.ts`):** очищаются `control_request` (`initialize`,
+  `mcp_set_servers`) в stdin и флаг `--mcp-config`; `bb-bridge` (`type: "sdk"`) и публичные HTTP без заголовков
+  сохраняются.
+- **Codex (`launcher/codex-relay.ts`):** на чужой ступени (`stageCwd !== null`) очищается `params.config`
+  (`mcp_servers.*`) в `thread/start` и `thread/resume`; на локальном ходе не трогается.
+- **Каталог «Инструменты» (`server.ts`, `bridge/route-service.ts`, `launcher/mcp-filter.ts`):** серверный RPC
+  `catalogSources` (`bb tools sources --json`, кэш 60 с) сопоставляет убранные MCP-серверы с каталогом и
+  добавляет агенту заметку, какие из них доступны через `tool_search`/`tool_call` / `bb tools call`, а каких нет.
+- **Neon `bb-bridge` (`launcher/acp-relay.ts`, `launcher/protocol.ts`, `launcher/remote.ts`, `launcher/agent-source.ts`):**
+  поскольку `bb tools call` не исполняет инструменты плагинов BB (`kb_search`, `image_generate`), в `session/new|load|resume`
+  запись `bb-bridge` заменяется на локальный stdio-шим на ступени без токена и без пути к файлу инструментов;
+  реальный процесс `bb-bridge` запускается на машине треда, а обмен JSON-RPC идёт через кадры `MB`/`MR`
+  существующего PTY-канала.
+- **Доставка навыков по кускам (`sync/skills.ts`):** предел времени `deadlineMs` (15 с) теперь проверяется
+  и между чанками одного навыка; недокачанный навык не попадает в собранный корень.
+- **Тесты:** `launcher/parity-080.test.ts` и `bridge/parity-080-wiring.test.ts` (через настоящий `server.ts`
+  и сквозной `remote.ts` + `agent-source.ts`).

@@ -1,6 +1,8 @@
 // Сервер плагина «Каскад подписок»: настройки, обнаружение аккаунтов,
 // регистрация провайдера с динамическим списком моделей, мастер «Настроить».
 // Исполнитель хода — bridge/ (мост, маршрутизатор) и launcher/ (запуск CLI на машине ступени).
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { defaultRegistry } from './adapters.ts';
@@ -28,6 +30,36 @@ import { MUTAGEN_LABEL } from './sync/mutagen.ts';
 import { timelineExtensionKinds } from './timeline/contract.ts';
 import { registerTimelineServer } from './timeline/server.ts';
 import { registerSyncServer, syncModeOf } from './sync/service.ts';
+
+const execFileAsync = promisify(execFile);
+
+/** 0.8.0: читает список источников каталога «Инструменты» через `bb tools sources --json` (кэш 60 с). */
+let catalogSourcesCache: { at: number; sources: Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }> } | null = null;
+export async function readCatalogSources(): Promise<Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }>> {
+  const now = Date.now();
+  if (catalogSourcesCache && now - catalogSourcesCache.at < 60_000) return catalogSourcesCache.sources;
+  try {
+    const cli = process.env.BB_CLI || 'bb';
+    const { stdout } = await execFileAsync(cli, ['tools', 'sources', '--json'], { timeout: 5_000, maxBuffer: 2 * 1024 * 1024 });
+    const parsed = JSON.parse(stdout) as unknown;
+    const list = Array.isArray(parsed)
+      ? parsed
+          .filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object')
+          .map(x => ({
+            id: String(x.id ?? ''),
+            server: String(x.server ?? ''),
+            ...(typeof x.host === 'string' ? { host: x.host } : {}),
+            status: String(x.status ?? ''),
+            ...(typeof x.disabled === 'boolean' ? { disabled: x.disabled } : {}),
+          }))
+          .filter(x => x.id && x.server)
+      : [];
+    catalogSourcesCache = { at: now, sources: list };
+    return list;
+  } catch {
+    return catalogSourcesCache?.sources ?? [];
+  }
+}
 
 export const CATALOG_KEY = 'provider:catalog:last';
 const catalogModelSchema = z.object({
@@ -210,6 +242,8 @@ export default async function plugin(bb: BbPluginApi) {
     sync: { copyThreadAttachments: fileSync.copyThreadAttachments, readStageImage: fileSync.readStageImage, attachmentPaths: fileSync.attachmentPaths, threadStoragePaths: fileSync.threadStoragePaths, homePaths: fileSync.homePaths, deliverServerAttachments: fileSync.deliverServerAttachments, worktreeOnAnchor: fileSync.worktreeOnAnchor, projectFolderOn: fileSync.projectFolderOn, refreshProjectNote: fileSync.refreshProjectNote, prepareTurn: (t, s, progress) => fileSync.prepareTurn(t, s, progress), finishTurn: (t, s) => fileSync.finishTurn(t, s), refreshReplica: (t, hostId) => fileSync.refreshReplica(t, hostId), writerOf: t => fileSync.writerOf(t), modeOf: (config, projectId) => syncModeOf(config, projectId),
       // 0.7.1: доставка навыков и инструкций на машину ступени — в 0.7.0 сюда не передавалась и не работала.
       skillHas: fileSync.skillHas, skillPut: fileSync.skillPut, skillAssemble: fileSync.skillAssemble, bundleFile: fileSync.bundleFile, instructionHashes: fileSync.instructionHashes,
+      // 0.8.0: список источников каталога «Инструменты» (кэш 60 с) для заметки об убранных MCP на ступени.
+      catalogSources: readCatalogSources,
       // Поля SyncPort необязательны ради тестов; здесь забытое поле — ошибка компиляции (folderOn пока не подключён).
     } satisfies { [K in Exclude<keyof SyncPort, 'folderOn'>]: SyncPort[K] },
   });

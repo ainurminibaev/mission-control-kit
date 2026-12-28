@@ -455,6 +455,19 @@ export const executorRpcContract = defineRpcContract({
     input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).max(128) }),
     output: z.object({ claude: z.string().nullable(), codex: z.string().nullable(), gemini: z.record(z.string(), z.string()) }),
   },
+  // 0.8.0: список источников каталога «Инструменты» для заметки об убранных MCP на чужой ступени.
+  catalogSources: {
+    input: z.object({ threadId: z.string().min(1) }),
+    output: z.object({
+      sources: z.array(z.object({
+        id: z.string(),
+        server: z.string(),
+        host: z.string().optional(),
+        status: z.string(),
+        disabled: z.boolean().optional(),
+      })),
+    }),
+  },
   rememberRefusedInput: { input: z.object({ threadId: z.string().min(1) }), output: z.object({ ok: z.boolean() }) },
   routeTurn: { input: routeTurnInputSchema, output: routeTurnAsyncOutputSchema },
   /** Решение по билету `routeTurn` (ждёт до ~20 с): готово — решение, иначе снова pending. */

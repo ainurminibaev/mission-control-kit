@@ -1,4 +1,5 @@
 import type { RemoteImages } from './remote-images.ts';
+import { filterCodexConfig, formatMcpCatalogNote, type CatalogSourceInfo } from './mcp-filter.ts';
 // Реле JSON-RPC между штатным мостом Codex и app-server на машине ступени.
 //
 // - Пути: мост шлёт пути машины треда (cwd worktree на опоре); на машине ступени
@@ -83,6 +84,8 @@ export interface CodexRelayPorts {
   mapSkillRoots?: (roots: readonly string[]) => Promise<string[] | null>;
   /** 0.7.0: личные инструкции `~/.codex/AGENTS.md` (уже дедуплицированные со ступенью). */
   personalInstructions?: string | null;
+  /** 0.8.0: источники каталога «Инструменты» для заметки об убранных MCP на чужой ступени. */
+  catalogSources?: readonly CatalogSourceInfo[] | null;
   log(line: string): void;
 }
 
@@ -154,12 +157,30 @@ export function startCodexRelay(ports: CodexRelayPorts): { onChildLine(line: str
           continue;
         }
       }
-      if ((message?.method === 'thread/start' || message?.method === 'thread/resume') && ports.personalInstructions) {
+      if (message?.method === 'thread/start' || message?.method === 'thread/resume') {
         const params = (message.params ?? {}) as Json;
-        const existing = typeof params.developerInstructions === 'string' ? params.developerInstructions.trim() : '';
-        const merged = existing ? `${existing}\n\n${ports.personalInstructions}` : ports.personalInstructions;
-        ports.toChild(toStage(JSON.stringify({ ...message, params: { ...params, developerInstructions: merged } })));
-        continue;
+        let nextParams: Json = params;
+        let changed = false;
+        let mcpNote: string | null = null;
+        if (ports.stageCwd && params.config && typeof params.config === 'object' && !Array.isArray(params.config)) {
+          const filtered = filterCodexConfig(params.config as Json, { log: ports.log });
+          if (filtered.dropped.length > 0) {
+            nextParams = { ...nextParams, config: filtered.config };
+            mcpNote = formatMcpCatalogNote(filtered.dropped, ports.catalogSources);
+            changed = true;
+          }
+        }
+        const extra = [ports.personalInstructions, mcpNote].filter((s): s is string => Boolean(s));
+        if (extra.length > 0) {
+          const existing = typeof nextParams.developerInstructions === 'string' ? nextParams.developerInstructions.trim() : '';
+          const merged = existing ? `${existing}\n\n${extra.join('\n\n')}` : extra.join('\n\n');
+          nextParams = { ...nextParams, developerInstructions: merged };
+          changed = true;
+        }
+        if (changed) {
+          ports.toChild(toStage(JSON.stringify({ ...message, params: nextParams })));
+          continue;
+        }
       }
       if (message?.method === 'skills/extraRoots/set' && ports.mapSkillRoots) {
         const params = (message.params ?? {}) as Json;

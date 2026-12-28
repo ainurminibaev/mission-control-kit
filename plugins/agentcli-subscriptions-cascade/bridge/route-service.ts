@@ -56,6 +56,8 @@ export interface SyncPort {
   skillAssemble?(hostId: string, input: { rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
   bundleFile?(hostId: string, input: { hash: string; name: string; data: string }): Promise<{ path: string }>;
   instructionHashes?(hostId: string): Promise<{ claude: string | null; codex: string | null; gemini: Record<string, string> }>;
+  /** 0.8.0: список источников каталога «Инструменты» (tool-catalog) для заметки об убранных MCP. */
+  catalogSources?(): Promise<Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }>>;
   /** 0.4.16: вложения треда на исполнителе не по исходному пути — откуда и куда переводить пути. */
   attachmentPaths?(threadId: string, sourceHostId: string, targetHostId: string): Promise<{ from: string; to: string } | null>;
   /** 0.6.5: папка треда в хранилище BB машины моста → машины ступени; null — одинаковы или неизвестны. */
@@ -824,6 +826,7 @@ export interface RouteService {
   stageSkillAssemble(input: { threadId: string; hostId: string; rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
   stageBundleFile(input: { threadId: string; hostId: string; hash: string; name: string; data: string }): Promise<{ path: string }>;
   stageInstructionHashes(input: { threadId: string; hostId: string }): Promise<{ claude: string | null; codex: string | null; gemini: Record<string, string> }>;
+  catalogSources(input: { threadId: string }): Promise<{ sources: Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }> }>;
   rememberRefusedInput(threadId: string): Promise<{ ok: boolean }>;
   /** Нативные сессии треда: чтение (sessions = null) и запись. */
   nativeSessions(threadId: string, sessions: NativeSessions | null): Promise<{ sessions: NativeSessions | null }>;
@@ -951,6 +954,14 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
   async function stageInstructionHashes(input: { threadId: string; hostId: string }): Promise<{ claude: string | null; codex: string | null; gemini: Record<string, string> }> {
     if (!deps.sync?.instructionHashes || !(await verifyStageTarget(input.threadId, input.hostId))) return { claude: null, codex: null, gemini: {} };
     return deps.sync.instructionHashes(input.hostId);
+  }
+
+  async function catalogSources(input: { threadId: string }): Promise<{ sources: Array<{ id: string; server: string; host?: string; status: string; disabled?: boolean }> }> {
+    if (!deps.sync?.catalogSources) return { sources: [] };
+    const stored = await deps.load(input.threadId).catch(() => undefined);
+    if (!stored) return { sources: [] };
+    const sources = await deps.sync.catalogSources().catch(() => []);
+    return { sources };
   }
 
   async function confirmTurnInput(threadId: string, receipt: string): Promise<{ ok: boolean }> {
@@ -2450,5 +2461,5 @@ export function createRouteService(rawDeps: RouteDeps): RouteService {
     });
   }
 
-  return { childRule, subthreadHome, subthreadBypass, stageTurnInput, confirmTurnInput, stageImageChunk, stageSkillHas, stageSkillPut, stageSkillAssemble, stageBundleFile, stageInstructionHashes, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
+  return { childRule, subthreadHome, subthreadBypass, stageTurnInput, confirmTurnInput, stageImageChunk, stageSkillHas, stageSkillPut, stageSkillAssemble, stageBundleFile, stageInstructionHashes, catalogSources, rememberRefusedInput, routeTurn, finishTurn, answerConfirmation, chooseProfile, peekProvider, handoffBrief, nativeSessions, threadStatus, threadScheme, retryAvailability, turnLimits, turnModelUnavailable, syncTurn, turnProgress: threadId => prep.note(threadId) };
 }

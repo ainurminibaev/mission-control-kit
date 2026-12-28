@@ -1,4 +1,5 @@
 import type { RemoteImages } from './remote-images.ts';
+import { filterAcpMcpServers, formatMcpCatalogNote, type BbBridgeSpawnSpec, type CatalogSourceInfo } from './mcp-filter.ts';
 // 0.6.2: реле ACP — ступень Neon на другой машине, чем мост треда.
 //
 // Штатный ACP-мост BB (provider-acp) запускает вместо агента этот запускатель (acpLaunchSpec),
@@ -51,6 +52,10 @@ export interface AcpRelayPorts {
   personalInstructions?: string | null;
   /** 0.7.0: список личных навыков машины треда (с путями кеша ступени) для первого `session/prompt`. */
   personalSkillsPrompt?: string | null;
+  /** 0.8.0: источники каталога «Инструменты» для заметки об убранных MCP. */
+  catalogSources?: readonly CatalogSourceInfo[] | null;
+  /** 0.8.0: запуск локального bb-bridge на машине треда для проброса через MB/MR. */
+  onBbBridgeSpec?: (spec: BbBridgeSpawnSpec) => void;
   /** Ход закончился: вернуть файлы на машину треда и записать итог. Ответ мосту — после. */
   finish(outcome: AcpTurnOutcome): Promise<void>;
   now?(): number;
@@ -138,6 +143,7 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
   const finish = (outcome: AcpTurnOutcome) => ports.finish(outcome).catch(error => log(`acp finish: ${error instanceof Error ? error.message : String(error)}`));
 
   let whereSent = false;
+  const droppedMcp: string[] = [];
 
   return {
     onBridgeLine(line) {
@@ -145,14 +151,24 @@ export function startAcpRelay(ports: AcpRelayPorts): AcpRelay {
       let outLine = line;
       try {
         const m = rec(JSON.parse(line));
-        if (m.method === 'session/prompt' && m.id !== undefined && m.id !== null) {
+        if ((m.method === 'session/new' || m.method === 'session/load' || m.method === 'session/resume') && m.params && typeof m.params === 'object') {
+          const params = rec(m.params);
+          if (Array.isArray(params.mcpServers)) {
+            const filtered = filterAcpMcpServers(params.mcpServers, { enableBbBridgeShim: Boolean(ports.onBbBridgeSpec), log });
+            if (filtered.bbBridgeSpec) ports.onBbBridgeSpec?.(filtered.bbBridgeSpec);
+            for (const name of filtered.dropped) droppedMcp.push(name);
+            outLine = JSON.stringify({ ...m, params: { ...params, mcpServers: filtered.servers } });
+          }
+        } else if (m.method === 'session/prompt' && m.id !== undefined && m.id !== null) {
           prompts.set(JSON.stringify(m.id), { id: m.id, at: now() });
-          if (!whereSent && (ports.whereNote || ports.personalInstructions || ports.personalSkillsPrompt)) {
+          const mcpNote = formatMcpCatalogNote(droppedMcp, ports.catalogSources);
+          if (!whereSent && (ports.whereNote || ports.personalInstructions || ports.personalSkillsPrompt || mcpNote)) {
             whereSent = true;
             const params = rec(m.params);
             const prompt = Array.isArray(params.prompt) ? [...params.prompt] : [];
             if (ports.personalInstructions) prompt.push({ type: 'text', text: ports.personalInstructions });
             if (ports.personalSkillsPrompt) prompt.push({ type: 'text', text: ports.personalSkillsPrompt });
+            if (mcpNote) prompt.push({ type: 'text', text: mcpNote });
             if (ports.whereNote) prompt.push({ type: 'text', text: ports.whereNote });
             outLine = JSON.stringify({ ...m, params: { ...params, prompt } });
           }

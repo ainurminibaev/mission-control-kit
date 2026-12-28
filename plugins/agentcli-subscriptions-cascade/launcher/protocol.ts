@@ -44,6 +44,7 @@ export type AgentFrame =
   | { type: 'SE'; sha256: string | null; from: number }
   | { type: 'Q'; bytes: number; sha256: string | null; extendsLocal: boolean }
   | { type: 'D'; receipt: string }
+  | { type: 'MB'; data: Buffer }
   | { type: 'X'; code: number | null; signal: string | null }
   | { type: 'F'; message: string }
   | { type: 'H' };
@@ -74,16 +75,18 @@ export interface BeginHeader {
    * треда, bb и корни записи песочницы машины моста → свои). Нет — ввод идёт как есть.
    */
   stageRewrite?: 'codex';
+  /** 0.8.0: поднять на ступени локальный шим bb-bridge (ACP) с пробросом MB/MR без секретов. */
+  bbBridgeShim?: boolean;
 }
 
 /** Окно по умолчанию: 256 кадров по ≤ 4 КиБ строки ≈ 1 МиБ при прокрутке ~4 МБ. */
 export const ACK_WINDOW_FRAMES = 256;
 /** Кадры, которые идут через окно подтверждений. */
-export const WINDOWED_FRAMES: ReadonlySet<AgentFrame['type']> = new Set(['O', 'E', 'S', 'SE', 'D', 'X']);
+export const WINDOWED_FRAMES: ReadonlySet<AgentFrame['type']> = new Set(['O', 'E', 'S', 'SE', 'D', 'MB', 'X']);
 
 const B64 = /^[A-Za-z0-9+/=]*$/;
 
-export function encodeClientFrame(type: 'B' | 'P' | 'G' | 'I' | 'J' | 'C' | 'K' | 'H' | 'A', payload?: Buffer | string): string {
+export function encodeClientFrame(type: 'B' | 'P' | 'G' | 'I' | 'J' | 'C' | 'K' | 'H' | 'A' | 'MR', payload?: Buffer | string): string {
   if (payload === undefined) return `${FRAME_PREFIX}${type}\n`;
   const text = typeof payload === 'string' ? payload : payload.toString('base64');
   return `${FRAME_PREFIX}${type} ${text}\n`;
@@ -94,7 +97,7 @@ export function beginFrame(header: BeginHeader): string {
 }
 
 /** Режет буфер на кадры заданного типа (I или P). */
-export function chunkFrames(type: 'I' | 'P', data: Buffer, size = FRAME_CHUNK_BYTES): string[] {
+export function chunkFrames(type: 'I' | 'P' | 'MR', data: Buffer, size = FRAME_CHUNK_BYTES): string[] {
   const frames: string[] = [];
   for (let offset = 0; offset < data.length; offset += size) frames.push(encodeClientFrame(type, data.subarray(offset, offset + size)));
   return frames;
@@ -125,7 +128,7 @@ export function parseAgentLine(raw: string): AgentFrame | null {
       const data = b64(b);
       return Number.isInteger(seq) && seq >= 0 && data ? { type: 'O', seq, data } : null;
     }
-    case 'E': case 'S': {
+    case 'E': case 'S': case 'MB': {
       const data = b64(a);
       return data ? { type, data } : null;
     }

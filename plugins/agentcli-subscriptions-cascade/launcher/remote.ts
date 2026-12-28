@@ -53,6 +53,11 @@ export interface RemoteRunOptions {
   pullOnly?: boolean;
   /** 0.6.1: перевод строк JSON-RPC Codex на машину ступени (BeginHeader.stageRewrite). */
   stageRewrite?: 'codex';
+  /** 0.8.0: проброс stdio bb-bridge (ACP) через кадры MB/MR на машину треда. */
+  bbBridge?: {
+    onStageData(data: Buffer): void;
+    setReplyWriter(write: (data: Buffer) => void): void;
+  };
 }
 
 /** 0.4.16: исход забора сессии (`pullOnly`). */
@@ -167,7 +172,14 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
     ...(ackWindow > 0 ? { ackWindow } : {}),
     ...(base ? { sessionBase: base } : {}),
     ...(options.stageRewrite ? { stageRewrite: options.stageRewrite } : {}),
+    ...(options.bbBridge ? { bbBridgeShim: true } : {}),
   });
+  if (options.bbBridge) {
+    options.bbBridge.setReplyWriter(data => {
+      if (data.length === 0) return;
+      void send(chunkFrames('MR', data));
+    });
+  }
   /** Окончательный B, хвост сессии (from — с какого байта; null — не слать), старт CLI. */
   async function begin(from: number | null): Promise<void> {
     ready = true;
@@ -220,6 +232,7 @@ export async function runRemote(options: RemoteRunOptions): Promise<RemoteRunRes
         return;
       case 'E': options.stderr.write(frame.data); return;
       case 'D': await options.onInputWritten?.(frame.receipt); return;
+      case 'MB': options.bbBridge?.onStageData(frame.data); return;
       case 'S': sessionParts.push(frame.data); return;
       case 'SE': {
         sessionDone = true;
