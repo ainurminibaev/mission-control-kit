@@ -28,6 +28,7 @@ import { bundlesEnabled, claudeSessionInfo, claudeSessionPath, flagValue, forkSe
 import {
   collectPersonalBundles,
   DEFAULT_DELIVERY_DEADLINE_MS,
+  deliveryBudget,
   deliverBundleFile,
   deliverBundleText,
   deliverSkillRoot,
@@ -932,12 +933,12 @@ async function deliverStageSkillRoots(io: LauncherIo, threadId: string, hostId: 
       ? personal.skillDirs.filter(d => d.includes('.gemini') || d.includes('.agents') || d.includes('.claude'))
       : personal.skillDirs.filter(d => d.includes('.claude') || d.includes('.agents'));
   const all = [...new Set([...roots, ...extraDirs])];
-  const deadlineMs = deliveryDeadlineMs(io.env);
+  const remainingMs = deliveryBudget(deliveryDeadlineMs(io.env));
   let noticed = false;
   for (const dir of all) {
     try {
       const report = await deliverSkillRoot(call, dir, {
-        deadlineMs,
+        deadlineMs: remainingMs(),
         onTransferStart: info => {
           if (noticed) return;
           noticed = true;
@@ -965,7 +966,7 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
   const addDirs: Record<string, string> = {};
   let settings: string | null = null;
   let extraAppendSystemPromptFile: string | null = null;
-  const deadlineMs = deliveryDeadlineMs(io.env);
+  const remainingMs = deliveryBudget(deliveryDeadlineMs(io.env));
   let noticed = false;
   const onTransferStart = (info: { missing: number; bytes: number }) => {
     if (noticed) return;
@@ -989,7 +990,7 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
     if (!value) continue;
     if (name === '--plugin-dir' || name === '--plugin-dir-no-mcp') {
       try {
-        const report = await deliverSkillRoot(call, value, { asPlugin: true, deadlineMs, onTransferStart });
+        const report = await deliverSkillRoot(call, value, { asPlugin: true, deadlineMs: remainingMs(), onTransferStart });
         logSkippedSkills(io, 'claude', report.skipped);
         if (report.deliveredNames.length > 0) pluginDirs[value] = report.rootPath;
         if (report.partial) {
@@ -1034,7 +1035,7 @@ async function prepareClaudeStageOverrides(io: LauncherIo, threadId: string, rou
   // Личные навыки ~/.claude/skills и ~/.agents/skills собираются в валидный --plugin-dir с манифестом и skills/.
   for (const dir of personal.skillDirs.filter(d => d.includes('.claude') || d.includes('.agents'))) {
     try {
-      const report = await deliverSkillRoot(call, dir, { asPlugin: true, deadlineMs, onTransferStart });
+      const report = await deliverSkillRoot(call, dir, { asPlugin: true, deadlineMs: remainingMs(), onTransferStart });
       logSkippedSkills(io, 'claude-personal', report.skipped);
       if (report.deliveredNames.length > 0) extraPluginDirs.push(report.rootPath);
     } catch (error) {
@@ -1087,7 +1088,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
   let acpPersonalInstructions: string | null = null;
   if (bundlesEnabled(io.env)) {
     const call = stageSkillRpc(io, threadId, hostId);
-    const deadlineMs = deliveryDeadlineMs(io.env);
+    const remainingMs = deliveryBudget(deliveryDeadlineMs(io.env));
     let noticed = false;
     const onTransferStart = (info: { missing: number; bytes: number }) => {
       if (noticed) return;
@@ -1102,7 +1103,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
           for (const root of roots) {
             if (typeof root !== 'string' || !root) continue;
             try {
-              const report = await deliverSkillRoot(call, root, { deadlineMs, onTransferStart });
+              const report = await deliverSkillRoot(call, root, { deadlineMs: remainingMs(), onTransferStart });
               logSkippedSkills(io, 'acp', report.skipped);
               if (report.deliveredNames.length > 0) skillPairs.push({ from: root, to: report.rootPath });
               if (report.partial) {
@@ -1124,7 +1125,7 @@ async function runAcp(io: LauncherIo, args: string[]): Promise<number> {
     const deliveredPersonal: Array<{ sourceDir: string; stageRoot: string; layout: 'plugin' | 'flat'; skillNames: string[] }> = [];
     for (const dir of personal.skillDirs.filter(d => d.includes('.gemini') || d.includes('.agents') || d.includes('.claude'))) {
       try {
-        const report = await deliverSkillRoot(call, dir, { deadlineMs, onTransferStart });
+        const report = await deliverSkillRoot(call, dir, { deadlineMs: remainingMs(), onTransferStart });
         logSkippedSkills(io, 'acp-personal', report.skipped);
         if (report.deliveredNames.length > 0) {
           deliveredPersonal.push({ sourceDir: dir, stageRoot: report.rootPath, layout: report.layout, skillNames: report.deliveredNames });

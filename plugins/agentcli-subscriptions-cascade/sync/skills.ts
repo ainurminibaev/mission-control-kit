@@ -791,6 +791,15 @@ export interface DeliverSkillRootOptions {
   onTransferStart?: (info: { missing: number; bytes: number }) => void;
 }
 
+/**
+ * Один предел времени на все корни навыков хода: возвращает остаток для очередного корня.
+ * Не меньше 1 мс — 0 означал бы «без предела».
+ */
+export function deliveryBudget(totalMs: number, now: () => number = () => performance.now()): () => number {
+  const end = now() + totalMs;
+  return () => Math.max(1, end - now());
+}
+
 export async function deliverSkillRoot(
   call: SkillRpcCall,
   sourceDir: string,

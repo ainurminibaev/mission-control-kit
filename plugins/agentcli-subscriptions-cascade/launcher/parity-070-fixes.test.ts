@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import {
   deliverSkillRoot,
+  deliveryBudget,
   formatPersonalSkillsBlock,
   localInstructionHashes,
   scanSkillRoot,
@@ -249,5 +250,42 @@ test('0.7.0 fix 6: deliverSkillRoot reports progress on cold transfer, respects 
     assert.ok(existsSync(join(second.rootPath, 'large-b', 'SKILL.md')));
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('0.7.0: предел доставки общий на все корни хода, а не на каждый', async () => {
+  let clock = 0;
+  const remaining = deliveryBudget(100, () => clock);
+  assert.equal(remaining(), 100);
+  clock = 70;
+  assert.equal(remaining(), 30);
+  clock = 500;
+  assert.equal(remaining(), 1); // исчерпан, но не 0: ноль снял бы предел
+
+  const cache = tempDir('cascade-budget-');
+  const roots = [0, 1, 2].map(n => {
+    const dir = tempDir('cascade-budget-src-');
+    for (const k of ['a', 'b', 'c']) {
+      mkdirSync(join(dir, `s${n}${k}`));
+      writeFileSync(join(dir, `s${n}${k}`, 'SKILL.md'), `---\nname: s${n}${k}\ndescription: d\n---\n${n}${k}`);
+    }
+    return dir;
+  });
+  const local = makeLocalRpc(cache);
+  let puts = 0;
+  const slow = async (method: string, input: Record<string, unknown>) => {
+    if (method === 'syncSkillPut') { puts += 1; await new Promise(r => setTimeout(r, 60)); }
+    else await new Promise(r => setTimeout(r, 5));
+    return local(method, input);
+  };
+  try {
+    const budget = deliveryBudget(90);
+    const reports = [];
+    for (const dir of roots) reports.push(await deliverSkillRoot(slow, dir, { deadlineMs: budget() }));
+    assert.ok(puts <= 2, `передач: ${puts}`); // раньше каждый корень получал свой предел
+    assert.equal(reports[2]!.partial, true);
+    assert.equal(reports[2]!.transferredSkills, 0);
+  } finally {
+    for (const d of [cache, ...roots]) rmSync(d, { recursive: true, force: true });
   }
 });
