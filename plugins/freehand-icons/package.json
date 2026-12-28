@@ -1,0 +1,39 @@
+{
+  "name": "bb-plugin-freehand-icons",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Freehand in BB: icons for both providers, the installed version on every machine and its update.",
+  "engines": {
+    "bb": ">=0.49",
+    "bbPluginSdk": ">=0.6.132"
+  },
+  "bb": {
+    "name": "Freehand",
+    "description": "Значки Freehand Codex и Freehand Gemini, версия Freehand на машинах и её обновление.",
+    "branding": {
+      "icon": "./icon.svg"
+    },
+    "app": "./app.tsx",
+    "server": "./server.ts",
+    "skills": [
+      "skills"
+    ],
+    "host": "./host.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "embed": "node scripts/embed.mjs",
+    "test": "node --test *.test.ts *.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "react": "^19.0.0",
+    "typescript": "^5.7.0",
+    "@types/react-dom": "^19.0.0"
+  },
+  "dependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "zod": "^4.6.5"
+  }
+}

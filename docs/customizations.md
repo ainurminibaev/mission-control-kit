@@ -922,6 +922,17 @@ Thread Account Usage 0.6.1 (28 декабря 2026): шапка тредов Fre
 нарушится. В каскаде ступеней Freehand нет. Тест — `freehand.test.ts`. Откат — тег
 `thread-account-usage/v0.6.0`.
 
+Freehand 0.2.0 (28 декабря 2026, плагин `freehand-icons`): закреплён Freehand 0.2.0, раньше 0.1.3.
+Штатный раздел обновлений CLI в BB агентов из `customAgents` не ведёт, реестр ACP нашу обёртку не
+заменяет, поэтому обновлением занимается плагин. Он ставится из Git-тегов, новую версию BB показывает
+сам; внутри плагина — установщик `plugins/freehand-acp` (`component.generated.ts`, `npm run embed`).
+Версии по машинам и кнопка — Settings → Plugins → Freehand, команды — `bb freehand status|update`.
+Само не обновляется; при открытом треде Freehand откажет. Откат — тег с прежним закреплением и та же кнопка.
+
+Паспорт каскада (28 декабря 2026): Thread Account Usage 0.6.2, Limit Guard 0.10.5, File Local Open
+0.4.3, Project Open 0.5.2 принимают ступень любого ACP-агента. Ступеней Freehand в каскаде пока нет;
+когда появятся, шапка треда покажет их квоту без новой правки.
+
 Общее чтение квоты Claude (22 декабря 2026): Thread Account Usage 0.5.0, Limit Guard 0.10.3,
 Каскад подписок 0.6.26. Раньше каждый плагин запрашивал квоту Claude сам, и Anthropic отвечал 429.
 Теперь спрашивает только Thread Account Usage: автоматически раз в 5 минут на машину, после
@@ -5435,8 +5446,8 @@ Microsoft Freehand (`github.com/microsoft/FreeHand`, MIT) подключён к 
 **Закреплённая версия Freehand.** Релиз `freehand-ai 0.1.3` на PyPI не содержит
 подкоманду `freehand acp`. Скрипт установки `plugins/freehand-acp/install.py`
 ставит закреплённый upstream-коммит
-`c6dbc2f34c87cfe62bab71ac62a9408dffc6135e` через
-`uv tool install --force --python 3.12 git+https://github.com/microsoft/FreeHand@c6dbc2f34c87cfe62bab71ac62a9408dffc6135e`.
+`51617ce7b2dd50bf6e340a920ecb166b28b30683` через
+`uv tool install --force --python 3.12 git+https://github.com/microsoft/FreeHand@51617ce7b2dd50bf6e340a920ecb166b28b30683`.
 Перейти на PyPI, когда выйдет релиз с ACP. Прослойка в `--check` и установщик в
 `--check` сверяют установленный SHA из `direct_url.json` с закреплённым.
 
@@ -5459,7 +5470,7 @@ Microsoft Freehand (`github.com/microsoft/FreeHand`, MIT) подключён к 
      и вызывает внутренний `session/load` того же `sessionId`, подавляя повторный
      replay `session/update`.
 - Поддерживает семейства:
-  - `codex` (`--provider openai-responses`, модели Codex по умолчанию `gpt-6.3-astra` (effort medium),
+  - `codex` (`--provider openai-responses`, модели Codex по умолчанию `gpt-6.2-astra`,
     вход через подписку ChatGPT командой `freehand login --no-browser` отдельно на
     каждой машине);
   - `gemini` (`--provider openai-chat --api-base http://127.0.0.1:8317/v1
@@ -5469,7 +5480,7 @@ Microsoft Freehand (`github.com/microsoft/FreeHand`, MIT) подключён к 
 
 **Совместимость и тесты.** Опирается на: `provider-acp` (`customAgents` в настройках
 плагина, провайдер `acp-<id>`), Freehand коммит
-`c6dbc2f34c87cfe62bab71ac62a9408dffc6135e` (ACP v1 stdio и поля `workdir`, `model`,
+`51617ce7b2dd50bf6e340a920ecb166b28b30683` (ACP v1 stdio и поля `workdir`, `model`,
 `reasoning_effort` в `~/.freehand/sessions/<id>/config.json`). Юнит-тесты прослойки
 (с фейковым дочерним ACP-агентом):
 `python3 -m unittest discover -s plugins/freehand-acp/tests -v`.
@@ -5490,6 +5501,60 @@ bb provider models acp-freehand-codex --machine <Machine>
 Откат: удалить `~/.local/bin/freehand-acp-shim`, при необходимости
 `uv tool uninstall freehand-ai` и убрать запись `freehand-codex` / `freehand-gemini`
 из `provider-acp` `customAgents`.
+
+## Freehand ACP: неурезанный режим, раздельный Reasoning Gemini и прокси машин (8 декабря 2026)
+
+Доработка `plugins/freehand-acp/` (`freehand-acp-shim` v0.3.0, `freehand-web` v0.2.0, `install.py`):
+- **Раздельный Reasoning для `acp-freehand-gemini`:** в пикере 3 базовые модели (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`) и отдельный переключатель **Reasoning** (`Low`, `Medium`, `High`, `Extra`, как у Codex); внутри прослойка маппит пару `(model, effort)` на wire-модель `CLIProxyAPI` (`gemini-4-*-<effort>`, для Carbon `xhigh → high`) и обратно нормализует сохранённые сессии.
+- **Прокси машин (`~/.freehand/agent.env`, `0600`):** `install.py --apply` копирует только прокси-переменные из `~/.codex/.env` в `~/.freehand/agent.env` (решает 403 OpenAI на iTAB BI; секреты в Git и общие настройки BB не попадают).
+- **Веб-поиск, чтение страниц и картинки Gemini (`~/.local/bin/freehand-web`):** `search` через локальный `CLIProxyAPI` (`/v1beta` Google Search Grounding + параллельный резолв URL, с автоматическим BB-relay на Tru для машин без локального шлюза), `fetch` (direct → Jina Reader → Google fallback), `image` (нативная генерация/редактирование через `gemini-nano-banana-3` / `gemini-3.1-flash-image`).
+- **`context-mode` MCP + `~/.freehand/AGENTS.md` + `~/.freehand/skills/`:** `install.py --apply` аккуратно объединяет `~/.freehand/config.json` (`bash_timeout_s: 180`, `mcp_servers.context-mode` с `"persistent": true`), ставит управляемый `~/.freehand/AGENTS.md` и скиллы (`web-search`, `context-mode`, симлинки на `telegram-cli` / `security-audit`).
+- **Тесты:** `python3 -m unittest discover -s plugins/freehand-acp/tests -v` (17 юнит-тестов) + проверены живые ходы на Tru (Gemini и Codex) и iTAB BI (Codex через прокси).
+
+## Freehand Icons — отдельные иконки Freehand Codex и Freehand Gemini (8 декабря 2026)
+
+Лёгкий фронтенд-плагин `plugins/freehand-icons/` (SDK `0.6.216`, `app.slots.experimental_providerIcon`) задаёт раздельные иконки, читаемые в 16px (0.1.1: крупный знак семейства и маленькая «F»):
+- `acp-freehand-codex` — знак OpenAI и зелёная «F» в углу;
+- `acp-freehand-gemini` — звезда Gemini и такая же «F».
+
+Не дублирует `provider-acp` и сохраняет `acp-freehand-codex` / `acp-freehand-gemini` для существующих тредов и будущих ступеней каскада. Установка: `bb plugin build plugins/freehand-icons && bb plugin install --yes plugins/freehand-icons`. Тесты: `(cd plugins/freehand-icons && npm run typecheck && npm test)`. Шаг обновления: `docs/releases/next/freehand-icons.{json,md}`. Откат: `bb plugin uninstall freehand-icons`.
+
+## sharp-search — веб-поиск и чтение страниц в каталоге инструментов (8 декабря 2026)
+
+Источник каталога `bb-config/sharp-search` описан в `.bb/tool-sources.json` этого
+репозитория: MCP-сервер [sharp-search](https://github.com/Belluxx/sharp-search)
+1.2.1 (MIT) — инструменты `search` (SearXNG внутри контейнера, несколько
+поисковиков) и `fetch` (страница как Markdown, TLS-отпечаток Safari, решение
+бот-проверок в песочнице Deno без прав, при блокировке — повтор как превью
+Slack/iMessage). Ключей и аккаунтов нет.
+
+- Запуск: на каждый вызов `docker run -i --rm` на хосте, где лежит checkout
+  bb-config (у автора — Tru), с `--read-only --tmpfs /tmp --cap-drop ALL
+  --security-opt no-new-privileges --memory 512m`. Образ закреплён по digest
+  (`ghcr.io/belluxx/sharp-search-mcp@sha256:c287…600d3` = тег 1.2.1), без
+  `--pull=always`: обновление только правкой digest после просмотра изменений.
+- Проверка кода (1.2.1): `fetch` ходит только на публичные IP, адрес
+  закрепляется после DNS (нет доступа к localhost/LAN), сторонние скрипты
+  бот-проверок исполняются в Deno без файлов, сети и процессов; телеметрии нет.
+- Доступ: источник по умолчанию проектный (bb-config). Сделать общим для всех
+  проектов может только проект-администратор каталога:
+  `bb tools share bb-config/sharp-search` и
+  `bb tools grant bb-config/sharp-search --project '*' --read-only`
+  (оба инструмента с `readOnlyHint`).
+- Проверка: `bb tools search поиск в интернете` показывает
+  `bb-config/sharp-search.search`/`.fetch`; `bb tools call
+  bb-config/sharp-search.fetch --args '{"url":"https://old.reddit.com/"}'`.
+  8 декабря: поиск — 3/3 результата; old.reddit и Zillow прочитаны, новый
+  reddit — только заголовок, G2 и Etsy (DataDome) — HTTP 403.
+- Восстановление: нужен Docker на хосте checkout'а и `bb tools refresh
+  bb-config/sharp-search`; образ скачается при первом вызове (~140 МБ).
+  Откат: удалить запись из `.bb/tool-sources.json`, `bb tools refresh --all`,
+  `docker rmi` образа.
+- Когда что: встроенные WebSearch/WebFetch — быстрые разовые запросы к
+  обычным сайтам; sharp-search — когда WebFetch получает 403/капчу
+  (Reddit, сайты за Cloudflare/PerimeterX) и для поиска из Codex/других CLI
+  без своего поиска; Scrapling stealth/браузер — только если нужен JS-рендер
+  или вход в аккаунт (тяжелее, ~1,2 ГБ).
 
 ## Разбор обновлений BB — предложения владельцу после каждого обновления (16 декабря 2026)
 

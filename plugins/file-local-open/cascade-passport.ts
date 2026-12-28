@@ -16,9 +16,9 @@ export const CASCADE_PLUGIN_ID = 'agentcli-subscriptions-cascade';
 export const CASCADE_PROVIDER_ID = 'subscriptions-cascade';
 export const CASCADE_STATUS_METHOD = 'threadStatus';
 
-/** Провайдеры ступеней; `acp-antigravity-acp` — ступень Neon (Google Antigravity). */
-const STEP_PROVIDERS = ['claude-code', 'codex', 'acp-antigravity-acp'] as const;
-export type CascadeStepProvider = (typeof STEP_PROVIDERS)[number];
+/** Провайдеры ступеней: Claude Code, Codex и любой ACP-агент (`acp-antigravity-acp` — Neon, `acp-freehand-*`). */
+export type CascadeStepProvider = 'claude-code' | 'codex' | `acp-${string}`;
+const isStepProvider = (v: unknown): v is CascadeStepProvider => v === 'claude-code' || v === 'codex' || (typeof v === 'string' && /^acp-./.test(v));
 export interface CascadeStep {
   hostId: string;
   providerId: CascadeStepProvider;
@@ -50,7 +50,7 @@ export function parsePassport(raw: unknown): CascadePassport | null {
   let step: CascadeStep | null = null;
   if (s) {
     const hostId = str(s.hostId);
-    const providerId = STEP_PROVIDERS.find(id => id === s.providerId) ?? null;
+    const providerId = isStepProvider(s.providerId) ? s.providerId : null;
     // Неизвестный вид ступени не угадываем: без квоты провайдера он ведёт себя как шлюз.
     const kind = s.kind === 'subscription' ? 'subscription' : 'gateway';
     if (hostId && providerId) step = { hostId, providerId, model: str(s.model), accountKey: str(s.accountKey), kind };

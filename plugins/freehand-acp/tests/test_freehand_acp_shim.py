@@ -18,6 +18,7 @@ PLUGIN_DIR = Path(__file__).resolve().parent.parent
 SHIM_PATH = PLUGIN_DIR / "freehand_acp_shim.py"
 sys.path.insert(0, str(PLUGIN_DIR))
 import freehand_acp_shim as shim_mod  # noqa: E402
+import install as install_mod  # noqa: E402
 
 
 FAKE_CHILD_CODE = r'''#!/usr/bin/env python3
@@ -55,6 +56,8 @@ with log_file.open("a", encoding="utf-8") as fh:
         "api_base": api_base,
         "api_key_env": api_key_env,
         "api_key_val": os.environ.get(api_key_env) if api_key_env else None,
+        "https_proxy": os.environ.get("HTTPS_PROXY"),
+        "no_proxy": os.environ.get("NO_PROXY"),
     }) + "\n")
 
 write_lock = threading.Lock()
@@ -410,11 +413,23 @@ class TestFreehandAcpShim(unittest.TestCase):
         r2, _ = c.recv_until_id(2)
         self.assertEqual(r2["result"]["models"]["currentModelId"], "gemini-4-neon")
         model_ids = [m["modelId"] for m in r2["result"]["models"]["availableModels"]]
-        self.assertIn("gemini-4-carbon-high", model_ids)
-        self.assertIn("gemini-4-hydrogen-xhigh", model_ids)
+        self.assertEqual(model_ids, ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"])
+        opts = {o["id"]: o for o in r2["result"]["configOptions"]}
+        self.assertIn("thought_level", opts)
+        self.assertEqual(opts["thought_level"]["currentValue"], "medium")
+        self.assertEqual([o["value"] for o in opts["thought_level"]["options"]], ["low", "medium", "high", "xhigh"])
+
+        sid = r2["result"]["sessionId"]
+        c.send({"jsonrpc": "2.0", "id": 3, "method": "session/set_config_option",
+                "params": {"sessionId": sid, "configId": "thought_level", "value": "high"}})
+        r3, _ = c.recv_until_id(3)
+        self.assertNotIn("error", r3)
+        saved = json.loads((self.sessions_dir / sid / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["model"], "gemini-4-neon-high")
+        self.assertEqual(saved["reasoning_effort"], "high")
 
         starts = self.read_child_starts()
-        self.assertEqual(len(starts), 1)
+        self.assertEqual(len(starts), 2)
         self.assertEqual(starts[0]["provider"], "openai-chat")
         self.assertEqual(starts[0]["api_base"], "http://127.0.0.1:8317/v1")
         self.assertEqual(starts[0]["api_key_env"], "CLIPROXYAPI_API_KEY")
@@ -425,6 +440,74 @@ class TestFreehandAcpShim(unittest.TestCase):
         ok, info = shim_mod.run_check(str(self.fake_bin), pinned_sha="deadbeef")
         self.assertFalse(ok)
         self.assertEqual(info["pinnedSha"], "deadbeef")
+
+    def test_agent_env_file_passed_to_child_and_api_key_file_takes_precedence(self) -> None:
+        env_file = self.tmp / "agent.env"
+        env_file.write_text(
+            "# comment\n"
+            "HTTPS_PROXY=http://proxy-user:proxy-pass@127.0.0.1:8888\n"
+            "export NO_PROXY='localhost,127.0.0.1'\n"
+            "CLIPROXYAPI_API_KEY=from-agent-env\n",
+            encoding="utf-8",
+        )
+        os.chmod(env_file, 0o600)
+        key_file = self.tmp / "client.key"
+        key_file.write_text("from-key-file\n", encoding="utf-8")
+        os.chmod(key_file, 0o600)
+
+        c = self.start_shim([
+            "--family", "gemini",
+            "--api-base", "http://127.0.0.1:8317/v1",
+            "--api-key-env", "CLIPROXYAPI_API_KEY",
+            "--api-key-file", str(key_file),
+            "--env-file", str(env_file),
+        ])
+        c.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}}})
+        c.recv_until_id(1)
+        c.send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(self.tmp), "mcpServers": []}})
+        c.recv_until_id(2)
+
+        starts = self.read_child_starts()
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0]["https_proxy"], "http://proxy-user:proxy-pass@127.0.0.1:8888")
+        self.assertEqual(starts[0]["no_proxy"], "localhost,127.0.0.1")
+        self.assertEqual(starts[0]["api_key_val"], "from-key-file")
+
+    def test_install_sync_agent_env_filters_proxies_sets_0600_and_hides_values(self) -> None:
+        codex_env = self.tmp / "codex.env"
+        secret_proxy = "http://user:supersecret@10.0.0.1:3128"
+        codex_env.write_text(
+            f"HTTPS_PROXY={secret_proxy}\n"
+            "NO_PROXY=localhost,127.0.0.1\n"
+            "OPENAI_API_KEY=should-not-be-copied\n",
+            encoding="utf-8",
+        )
+        agent_env = self.tmp / "freehand" / "agent.env"
+        agent_env.parent.mkdir(parents=True)
+        agent_env.write_text("CUSTOM_VAR=keep-me\n", encoding="utf-8")
+        os.chmod(agent_env, 0o644)
+
+        before = install_mod.check_agent_env(codex_env, agent_env)
+        self.assertFalse(before["ok"])
+        self.assertIn("HTTPS_PROXY", before["missingOrOutdatedKeys"])
+        self.assertNotIn(secret_proxy, json.dumps(before))
+
+        after = install_mod.sync_agent_env(codex_env, agent_env)
+        self.assertTrue(after["ok"])
+        self.assertEqual(stat.S_IMODE(agent_env.stat().st_mode), 0o600)
+        self.assertNotIn(secret_proxy, json.dumps(after))
+        parsed = shim_mod.load_env_file(agent_env)
+        self.assertEqual(parsed.get("HTTPS_PROXY"), secret_proxy)
+        self.assertEqual(parsed.get("NO_PROXY"), "localhost,127.0.0.1")
+        self.assertEqual(parsed.get("CUSTOM_VAR"), "keep-me")
+        self.assertNotIn("OPENAI_API_KEY", parsed)
+
+    def test_install_check_agent_env_ok_when_no_codex_proxy(self) -> None:
+        codex_env = self.tmp / "missing.env"
+        agent_env = self.tmp / "missing-agent.env"
+        info = install_mod.check_agent_env(codex_env, agent_env)
+        self.assertTrue(info["ok"])
+        self.assertFalse(info["exists"])
 
 
 if __name__ == "__main__":

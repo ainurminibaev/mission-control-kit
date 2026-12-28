@@ -233,6 +233,14 @@ export default function plugin(bb: BbPluginApi) {
     pending.set(hostId, job);
     try { return await job; } finally { pending.delete(hostId); }
   }
+  /** Freehand Codex с чужим или непрочитанным входом: квоту Codex машины ему не приписываем. */
+  async function freehandProblem(providerId: string, hostId: string, account: Account | null): Promise<string | null> {
+    if (providerId !== 'acp-freehand-codex') return null;
+    // Older host bundles lack this method: the login is unknown, the quota is not claimed.
+    const login = (await hostClient.call('freehandLogin', null, { hostId, signal: AbortSignal.timeout(5_000) }).catch(() => null))?.email ?? null;
+    return freehandMatches(providerId, login, account?.email ?? null) ? null
+      : login ? 'Freehand вошёл не под тем аккаунтом, что Codex на этой машине' : 'Не удалось прочитать вход Freehand';
+  }
   async function threadSnapshot(threadId: string, refresh: boolean): Promise<Snapshot> {
     const thread = await bb.sdk.threads.get({ threadId });
     // Тред каскада: кольцо по текущей ступени. Каскад не ответил — как раньше (провайдер без лимитов).
@@ -246,8 +254,10 @@ export default function plugin(bb: BbPluginApi) {
       // Аккаунт VClaude — тот, чьим ключом ходит машина ступени (маршрут с хешем ключа).
       if (viaVClaude) await hostRoute(step.hostId, hostName ?? step.hostId);
       const account = viaVClaude ? await vclaudeAccount(refresh, step.hostId).catch(() => null)
-        : step.kind === 'subscription' ? (await readHost(step.hostId, hostName ?? step.hostId, refresh)).find(a => a.providerId === step.providerId) ?? null
+        : step.kind === 'subscription' ? (await readHost(step.hostId, hostName ?? step.hostId, refresh)).find(a => a.providerId === quotaProvider(step.providerId)) ?? null
         : null;
+      const problem = account ? await freehandProblem(step.providerId, step.hostId, account) : null;
+      if (problem) return { ...cascadeSnapshot(threadId, step, passport.profileId, hostName, null, false), message: problem };
       return cascadeSnapshot(threadId, step, passport.profileId, hostName, account, viaVClaude);
     }
     const base: Snapshot = { threadId, providerId: thread.providerId, model: null, hostId: null,
@@ -283,13 +293,8 @@ export default function plugin(bb: BbPluginApi) {
     }
     const accounts = await readHost(host.id, host.name, refresh);
     const account = accounts.find(a => a.providerId === quotaOf) ?? null;
-    if (freehand) {
-      // Older host bundles lack this method: the login is unknown, the quota is not claimed.
-      const login = thread.providerId === 'acp-freehand-codex'
-        ? (await hostClient.call('freehandLogin', null, { hostId: host.id, signal: AbortSignal.timeout(5_000) }).catch(() => null))?.email ?? null : null;
-      if (!freehandMatches(thread.providerId, login, account?.email ?? null))
-        return { ...base, binding: 'uncertain', message: login ? 'Freehand вошёл не под тем аккаунтом, что Codex на этой машине' : 'Не удалось прочитать вход Freehand' };
-    }
+    const problem = await freehandProblem(thread.providerId, host.id, account);
+    if (problem) return { ...base, binding: 'uncertain', message: problem };
     return { ...base, binding: account?.email ? 'host-cli' : 'uncertain', account,
       message: account?.email ? null : 'CLI не сообщил идентификатор аккаунта',
       exhausted: acp ? await exhaustedState(threadId, account, base.model) : null };

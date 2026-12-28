@@ -10,6 +10,10 @@
     "install": "bb plugin install 'git:https://github.com/ainurminibaev/bb-agent-roster.git@semver:^0.6.0' --yes",
     "note": "Agents: roster of agent and orchestrator roles; installed from its own repository"
   },
+  "codex-delegation-watch": {
+    "home": "bb-config",
+    "note": "own repository ainurminibaev/bb-codex-delegation (GitHub releases vX.Y.Z, installed from Git); settings in the private snapshot; the old copy plugins/codex-delegation-watch (0.4.0) was removed"
+  },
   "codex-hook-trust": {
     "home": "project",
     "project": "bb-codex-hook-trust",
@@ -28,6 +32,14 @@
     "home": "bb-config",
     "note": "own plugin: keeps context-mode in Claude Code and Codex on every BB machine"
   },
+  "design-studio": {
+    "home": "bb-config",
+    "note": "own plugin: one design-studio router skill for all agents + pinned vendored design skills"
+  },
+  "freehand-icons": {
+    "home": "bb-config",
+    "note": "own plugin: icons of both Freehand providers, Freehand version on every machine and its update"
+  },
   "image-gen": {
     "home": "bb-config",
     "note": "own plugin: picture generation for every agent; sources in plugins/image-gen, tags image-gen/vX.Y.Z; the author's install moved from the old private repository to this one on 2026-12-03 (old repository archived)"
@@ -38,10 +50,6 @@
     "source": "https://github.com/ainurminibaev/bb-personal-assistant",
     "install": "bb plugin install git:https://github.com/ainurminibaev/bb-personal-assistant.git@^0.2.8 --subdirectory plugins/knowledge-base --tag-prefix knowledge-base/ --yes",
     "note": "Since 2026-11-20 in the assistant repository, plugins/knowledge-base; own tags knowledge-base/vX.Y.Z since 2026-12-21"
-  },
-  "codex-delegation-watch": {
-    "home": "bb-config",
-    "note": "own repository ainurminibaev/bb-codex-delegation (GitHub releases vX.Y.Z, installed from Git); settings in the private snapshot; the old copy plugins/codex-delegation-watch (0.4.0) was removed"
   },
   "local-transcribe": {
     "home": "bb-config",
@@ -79,9 +87,5 @@
   },
   "thread-description": {
     "home": "bb-config"
-  },
-  "design-studio": {
-    "home": "bb-config",
-    "note": "own plugin: one design-studio router skill for all agents + pinned vendored design skills"
   }
 }

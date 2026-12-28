@@ -20,6 +20,7 @@ import glob
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -31,8 +32,10 @@ from typing import Any
 
 # Pinned upstream commit until PyPI releases a version of freehand-ai that includes `freehand acp`.
 # Перейти на PyPI, когда выйдет релиз с ACP.
-PINNED_FREEHAND_SHA = "c6dbc2f34c87cfe62bab71ac62a9408dffc6135e"
-SHIM_VERSION = "0.1.0"
+PINNED_FREEHAND_SHA = "51617ce7b2dd50bf6e340a920ecb166b28b30683"
+SHIM_VERSION = "0.3.0"
+DEFAULT_AGENT_ENV_PATH = Path.home() / ".freehand" / "agent.env"
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 CODEX_MODELS: list[dict[str, str]] = [
     {"id": "gpt-6.3-astra", "name": "GPT-6.3-Astra"},
@@ -56,18 +59,52 @@ CODEX_EFFORTS: list[dict[str, str]] = [
 GEMINI_DEFAULT_MODELS: list[dict[str, str]] = [
     {"id": "gemini-4-neon", "name": "Gemini 4 Neon"},
     {"id": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
-    {"id": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"},
-    {"id": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"},
-    {"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
-    {"id": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"},
-    {"id": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)"},
-    {"id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"},
-    {"id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)"},
-    {"id": "gemini-4-hydrogen-low", "name": "Gemini 4 Hydrogen (Low)"},
-    {"id": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)"},
-    {"id": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)"},
-    {"id": "gemini-4-hydrogen-xhigh", "name": "Gemini 4 Hydrogen (XHigh)"},
+    {"id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"},
 ]
+
+GEMINI_EFFORTS: list[dict[str, str]] = [
+    {"value": "low", "name": "Low"},
+    {"value": "medium", "name": "Medium"},
+    {"value": "high", "name": "High"},
+    {"value": "xhigh", "name": "Extra"},
+]
+
+# CLIProxyAPI Antigravity effort-suffixed model mapping for Gemini 4 models.
+GEMINI_EFFORT_WIRE_BASES: dict[str, tuple[str, ...]] = {
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-carbon": ("low", "medium", "high"),
+    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+}
+
+
+def resolve_wire_model(family: str, model: str, effort: str | None) -> str:
+    """Map logical (model, effort) to the concrete wire model ID expected by CLIProxyAPI."""
+    if family != "gemini":
+        return model
+    supported = GEMINI_EFFORT_WIRE_BASES.get(model)
+    if not supported:
+        return model
+    eff = effort or "medium"
+    if eff == "xhigh" and "xhigh" not in supported:
+        eff = "high"
+    if eff in supported:
+        return f"{model}-{eff}"
+    return f"{model}-medium"
+
+
+def split_wire_model(family: str, raw_model: str, raw_effort: str | None) -> tuple[str, str | None]:
+    """Normalize a stored wire model ID (e.g. gemini-4-neon-high) back to logical (model, effort)."""
+    if family != "gemini":
+        return raw_model, raw_effort
+    for base, levels in GEMINI_EFFORT_WIRE_BASES.items():
+        if raw_model == base:
+            return base, raw_effort or "medium"
+        prefix = f"{base}-"
+        if raw_model.startswith(prefix):
+            suffix = raw_model[len(prefix):]
+            if suffix in levels:
+                return base, suffix
+    return raw_model, raw_effort
 
 VALID_EFFORT_VALUES = {"none", "low", "medium", "high", "xhigh", "max"}
 
@@ -179,9 +216,9 @@ def parse_models_spec(
         default_effort = "medium"
     elif family == "gemini":
         models = [dict(m) for m in GEMINI_DEFAULT_MODELS]
-        efforts = []
+        efforts = [dict(e) for e in GEMINI_EFFORTS]
         default_model = models[0]["id"]
-        default_effort = None
+        default_effort = "medium"
     else:
         models = []
         efforts = []
@@ -310,12 +347,44 @@ def atomic_write_json_preserving_mode(path: Path, data: dict[str, Any]) -> None:
         raise
 
 
+def load_env_file(path: Path | None) -> dict[str, str]:
+    """Parse KEY=VALUE lines from an env file (missing file -> empty dict).
+
+    Never includes values in error messages.
+    """
+    if path is None or not path.exists():
+        return {}
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ShimRpcError(-32000, f"Failed to read agent env file {path}: {exc.strerror or type(exc).__name__}") from exc
+    result: dict[str, str] = {}
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[7:].strip()
+        if "=" not in stripped:
+            continue
+        key, val = stripped.split("=", 1)
+        key = key.strip()
+        if not ENV_KEY_RE.match(key):
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        result[key] = val
+    return result
+
+
 class FreehandAcpShim:
     def __init__(
         self,
         *,
         freehand_bin: str,
         provider: str,
+        family: str = "custom",
         models: list[dict[str, str]],
         default_model: str,
         efforts: list[dict[str, str]],
@@ -323,6 +392,7 @@ class FreehandAcpShim:
         api_base: str | None = None,
         api_key_env: str | None = None,
         api_key_file: str | None = None,
+        env_file: Path | None = None,
         sessions_dir: Path | None = None,
         extra_args: list[str] | None = None,
         stdin: Any = None,
@@ -331,6 +401,7 @@ class FreehandAcpShim:
     ):
         self.freehand_bin = freehand_bin
         self.provider = provider
+        self.family = family
         self.models = models
         self.default_model = default_model
         self.efforts = efforts
@@ -338,6 +409,7 @@ class FreehandAcpShim:
         self.api_base = api_base
         self.api_key_env = api_key_env
         self.api_key_file = api_key_file
+        self.env_file = env_file if env_file is not None else (Path.home() / ".freehand" / "agent.env")
         self.sessions_dir = sessions_dir or (Path.home() / ".freehand" / "sessions")
         self.extra_args = list(extra_args or [])
 
@@ -370,7 +442,8 @@ class FreehandAcpShim:
         self._closing = False
 
     def _build_child_argv(self, model: str, effort: str | None) -> list[str]:
-        argv = [self.freehand_bin, "--provider", self.provider, "--model", model]
+        wire_model = resolve_wire_model(self.family, model, effort)
+        argv = [self.freehand_bin, "--provider", self.provider, "--model", wire_model]
         if effort:
             argv.extend(["--effort", effort])
         if self.api_base:
@@ -394,6 +467,9 @@ class FreehandAcpShim:
 
     def _build_child_env(self) -> dict[str, str]:
         env = dict(os.environ)
+        agent_env = load_env_file(self.env_file)
+        if agent_env:
+            env.update(agent_env)
         if self.api_key_file:
             if not self.api_key_env:
                 raise ShimRpcError(-32602, "--api-key-file requires --api-key-env.")
@@ -574,7 +650,7 @@ class FreehandAcpShim:
             cfg = validate_session_config(cfg_path)
             model = cfg.get("model") or self._current_child_model
             effort = cfg.get("reasoning_effort") if cfg.get("reasoning_effort") is not None else self._current_child_effort
-            return str(model), (str(effort) if effort is not None else None)
+            return split_wire_model(self.family, str(model), str(effort) if effort is not None else None)
         except ShimRpcError:
             return self._current_child_model, self._current_child_effort
 
@@ -677,8 +753,9 @@ class FreehandAcpShim:
 
         # Re-read and atomically update only model / reasoning_effort, preserving permissions.
         cfg = validate_session_config(config_path)
-        if new_model is not None:
-            cfg["model"] = target_model
+        wire_model = resolve_wire_model(self.family, target_model, target_effort)
+        if new_model is not None or (self.family == "gemini" and new_effort is not None):
+            cfg["model"] = wire_model
         if new_effort is not None:
             cfg["reasoning_effort"] = target_effort
         atomic_write_json_preserving_mode(config_path, cfg)
@@ -843,6 +920,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--models-file", default=None, help="JSON file defining models list / defaults")
     parser.add_argument("--models", default=None, help="JSON array or comma-separated id[=Name] list")
     parser.add_argument("--freehand-bin", default=None, help="Path to freehand executable")
+    parser.add_argument(
+        "--env-file",
+        default=None,
+        help="Optional machine-local env file (default: ~/.freehand/agent.env)",
+    )
     parser.add_argument("--sessions-dir", default=None, help="Override ~/.freehand/sessions directory")
     parser.add_argument("--check", action="store_true", help="Verify Freehand binary and pinned commit SHA")
     parser.add_argument("--json", action="store_true", help="Output --check result as JSON")
@@ -881,6 +963,7 @@ def main(argv: list[str] | None = None) -> int:
     shim = FreehandAcpShim(
         freehand_bin=freehand_bin,
         provider=provider,
+        family=args.family,
         models=models,
         default_model=default_model,
         efforts=efforts,
@@ -888,6 +971,7 @@ def main(argv: list[str] | None = None) -> int:
         api_base=args.api_base,
         api_key_env=args.api_key_env,
         api_key_file=args.api_key_file,
+        env_file=Path(args.env_file).expanduser() if args.env_file else None,
         sessions_dir=Path(args.sessions_dir) if args.sessions_dir else None,
     )
 

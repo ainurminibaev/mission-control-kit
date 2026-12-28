@@ -609,5 +609,12 @@
     "enabled": true,
     "name": "Design Studio",
     "source": "path:plugins/design-studio"
+  },
+  {
+    "id": "freehand-icons",
+    "version": "0.2.0",
+    "enabled": true,
+    "name": "Freehand",
+    "source": "path:plugins/freehand-icons"
   }
 ]

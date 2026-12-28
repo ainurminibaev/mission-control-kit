@@ -1,0 +1,20 @@
+{
+  "id": "freehand-icons",
+  "title": "Freehand Icons — отдельные иконки Freehand Codex и Freehand Gemini",
+  "component": "freehand-icons",
+  "apply": [
+    "bb",
+    "plugin",
+    "install",
+    "--yes",
+    "plugins/freehand-icons"
+  ],
+  "check": [
+    "bb",
+    "plugin",
+    "source",
+    "freehand-icons"
+  ],
+  "rerun": "Безопасно: повторная установка/перезагрузка обновляет собранный фронтенд-бандл без изменения настроек provider-acp.",
+  "rollback": "Выполните `bb plugin uninstall freehand-icons` — BB вернёт стандартную иконку ACP."
+}
