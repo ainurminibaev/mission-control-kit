@@ -1,0 +1,11 @@
+{
+  "id": "voice-mode-keeper-0218",
+  "title": "Plugin Keeper 0.2.18 — разовый сбой проверки больше не показывает ложное предупреждение о Voice Mode",
+  "component": "voice-mode-keeper",
+  "where": "server",
+  "kind": "local-plugin",
+  "plugin": "voice-mode-keeper",
+  "requiresPlugins": [],
+  "rerun": "Безопасно: шаг сверяет версию и источник Keeper; совпадающая установка не переставляется.",
+  "rollback": "Переустановить Plugin Keeper из папки предыдущего выпуска набора (bb plugin install path:<выпуск>/plugins/voice-mode-keeper --yes)."
+}

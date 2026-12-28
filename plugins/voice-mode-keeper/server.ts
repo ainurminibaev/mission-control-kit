@@ -86,6 +86,8 @@ async function runPatchKeeper(cliPath: string, serverUrl: string, forceRules: st
   });
 }
 
+const FAILURES_BEFORE_NOTICE = 3;
+
 async function runWorker(script: string, cliPath: string, serverUrl: string, signal: AbortSignal, snapshot = false): Promise<KeeperStatus> {
   return new Promise((resolveResult, reject) => {
     // The CLI otherwise targets the default port, which on a machine with a
@@ -138,6 +140,7 @@ export default async function keeper(bb: BbPluginApi) {
   });
   let status = (await bb.storage.kv.get<KeeperStatus>("status")) ?? INITIAL;
   let observed = "";
+  let failures = 0;
   let preferences = (await bb.storage.kv.get<Record<string, string | number | boolean>>("preferences")) ?? {};
   let preferenceInstall = (await bb.storage.kv.get<string>("preference-install")) ?? "";
   const script = workerPath();
@@ -220,8 +223,18 @@ export default async function keeper(bb: BbPluginApi) {
               }
             }
           }
-        } catch {
-          if (!signal.aborted) await publish({ state: "attention", message: "Не удалось проверить обновление Voice Mode. Исходный плагин продолжает работать.", version: "", kept: [] });
+          failures = 0;
+        } catch (error) {
+          if (!signal.aborted) {
+            failures += 1;
+            bb.log.warn(`Проверка Voice Mode не прошла (${failures} подряд): ${String(error)}`);
+            // One failed call (BB busy, plugins being updated) is not news: the next pass retries in 30 s.
+            if (failures >= FAILURES_BEFORE_NOTICE) {
+              // Forget the last good check, so that the next successful pass replaces this notice.
+              observed = "";
+              await publish({ state: "attention", message: "Не удалось проверить обновление Voice Mode. Исходный плагин продолжает работать.", version: "", kept: [] });
+            }
+          }
         }
         // Needs You and Tokenomics: re-apply their small fixes after updates.
         try {
