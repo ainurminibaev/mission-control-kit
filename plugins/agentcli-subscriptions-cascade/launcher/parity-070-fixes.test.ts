@@ -26,7 +26,7 @@ function tempDir(prefix: string): string {
 
 function makeLocalRpc(cache: string) {
   return async (method: string, input: Record<string, unknown>) => {
-    if (method === 'syncSkillHas') return skillHas(cache, input.hashes as string[]);
+    if (method === 'syncSkillHas') return skillHas(cache, input.hashes as string[], { names: input.names as string[] });
     if (method === 'syncSkillPut') return skillPut(cache, input as unknown as Parameters<typeof skillPut>[1]);
     if (method === 'syncSkillAssemble') return skillAssemble(cache, input as unknown as Parameters<typeof skillAssemble>[1]);
     throw new Error(`unexpected ${method}`);

@@ -231,7 +231,7 @@ test('0.8.0 fix: deliverSkillRoot enforces deadlineMs between chunks and exclude
 
     let chunkCalls = 0;
     const rpc = async (method: string, input: Record<string, unknown>) => {
-      if (method === 'syncSkillHas') return skillHas(cache, input.hashes as string[]);
+      if (method === 'syncSkillHas') return skillHas(cache, input.hashes as string[], { names: input.names as string[] });
       if (method === 'syncSkillPut') {
         chunkCalls += 1;
         if (chunkCalls >= 2) await new Promise(r => setTimeout(r, 80));

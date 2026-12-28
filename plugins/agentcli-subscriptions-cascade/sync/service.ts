@@ -42,7 +42,7 @@ export interface SyncService {
   /** 0.6.12: кусок картинки на машине ступени (`syncImageRead`). */
   readStageImage(hostId: string, path: string, offset: number): Promise<{ size: number | null; data: string | null }>;
   /** 0.7.0: поштучный кеш навыков и бандлов на машине ступени (без SSH). */
-  skillHas?(hostId: string, hashes: readonly string[]): Promise<{ present: string[]; cacheRoot: string }>;
+  skillHas?(hostId: string, hashes: readonly string[], names?: readonly string[]): Promise<{ present: string[]; cacheRoot: string; seededFromBb?: number }>;
   skillPut?(hostId: string, input: { hash: string; uploadId: string; offset: number; total: number; data: string }): Promise<{ done: boolean; bytes: number }>;
   skillAssemble?(hostId: string, input: { rootHash: string; layout: 'plugin' | 'flat'; entries: ReadonlyArray<{ name: string; hash: string }>; meta?: ReadonlyArray<{ path: string; data: string }> }): Promise<{ rootPath: string }>;
   bundleFile?(hostId: string, input: { hash: string; name: string; data: string }): Promise<{ path: string }>;
@@ -440,9 +440,9 @@ export function createSyncService(bb: BbPluginApi, loadConfig: () => Promise<{ c
       const out = await call(hostId, 'syncImageRead', { path, offset, length: ATTACHMENT_CHUNK_BYTES });
       return { size: out.size, data: out.data };
     },
-    skillHas: async (hostId, hashes) => {
-      const out = await call(hostId, 'syncSkillHas', { hashes: [...hashes] });
-      return { present: out.present, cacheRoot: out.cacheRoot };
+    skillHas: async (hostId, hashes, names) => {
+      const out = await call(hostId, 'syncSkillHas', { hashes: [...hashes], ...(names?.length ? { names: [...names] } : {}) });
+      return { present: out.present, cacheRoot: out.cacheRoot, ...(typeof out.seededFromBb === 'number' ? { seededFromBb: out.seededFromBb } : {}) };
     },
     skillPut: async (hostId, input) => {
       const out = await call(hostId, 'syncSkillPut', input);

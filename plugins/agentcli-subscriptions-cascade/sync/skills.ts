@@ -73,6 +73,7 @@ export interface SkillDeliveryReport {
   totalSkills: number;
   transferredSkills: number;
   cachedSkills: number;
+  seededFromBb?: number;
   transferredBytes: number;
   elapsedMs: number;
   partial: boolean;
@@ -466,17 +467,132 @@ export function formatPersonalSkillsBlock(
   return `Available personal skills (from thread machine):\n${lines.join('\n')}`;
 }
 
+/** Находит каталог `<bbDataDir>/runtime/global-skills` на текущей машине (только для чтения). */
+export function resolveBbGlobalSkillsDir(cacheRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const candidates: string[] = [];
+  const fromPlugin = /^(.*)[\\/]plugins[\\/][^\\/]+[\\/]/u.exec(cacheRoot);
+  if (fromPlugin?.[1]) candidates.push(join(fromPlugin[1], 'runtime', 'global-skills'));
+  const cli = env.BB_CLI || '';
+  const npmMatch = /^(.*)[\\/]npm[\\/]lib[\\/]node_modules[\\/]/u.exec(cli);
+  const verMatch = /^(.*)[\\/]app-versions[\\/][^\\/]+[\\/]/u.exec(cli);
+  const fromCli = npmMatch?.[1] ?? verMatch?.[1];
+  if (fromCli) candidates.push(join(fromCli, 'runtime', 'global-skills'));
+  for (const dir of candidates) {
+    try {
+      if (existsSync(dir) && statSync(dir).isDirectory()) return dir;
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+/**
+ * 0.8.0: ищет недостающие хеши навыков в локальном хранилище BB (`runtime/global-skills/<snap>/skills/<name>`).
+ * Читает терпимо (нет папки или другой формат — 0 ошибок), ничего не меняет в папках BB,
+ * не ссылается на них симлинками, а копирует совпавшие по проверенному sha256 в наш кеш `cacheRoot/skills/<hash>`.
+ */
+function seedSkillsFromBbStore(
+  cacheRoot: string,
+  missing: Set<string>,
+  bbGlobalSkillsDir: string | null,
+  onlyNames?: ReadonlySet<string> | null,
+): string[] {
+  if (!bbGlobalSkillsDir || missing.size === 0) return [];
+  const seeded: string[] = [];
+  let snapshots: Array<{ path: string; mtimeMs: number }> = [];
+  try {
+    if (!existsSync(bbGlobalSkillsDir) || !statSync(bbGlobalSkillsDir).isDirectory()) return [];
+    for (const name of readdirSync(bbGlobalSkillsDir)) {
+      const snapPath = join(bbGlobalSkillsDir, name);
+      try {
+        const st = statSync(snapPath);
+        if (st.isDirectory()) snapshots.push({ path: snapPath, mtimeMs: st.mtimeMs });
+      } catch { /* ignore */ }
+    }
+  } catch {
+    return [];
+  }
+  // Проверяем до 2 самых свежих снимков BB (обычно совпадения в последнем).
+  snapshots.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  snapshots = snapshots.slice(0, 2);
+
+  const tmpBase = join(cacheRoot, 'tmp');
+  const skillsBase = join(cacheRoot, 'skills');
+
+  for (const snap of snapshots) {
+    if (missing.size === 0) break;
+    const container = existsSync(join(snap.path, 'skills')) ? join(snap.path, 'skills') : snap.path;
+    let skillDirs: string[] = [];
+    try {
+      if (!statSync(container).isDirectory()) continue;
+      skillDirs = onlyNames && onlyNames.size > 0
+        ? [...onlyNames].filter(n => existsSync(join(container, n)))
+        : readdirSync(container);
+    } catch { continue; }
+
+    for (const skillName of skillDirs) {
+      if (missing.size === 0) break;
+      if (skillName.startsWith('.')) continue;
+      const full = join(container, skillName);
+      try {
+        if (!statSync(full).isDirectory() || !existsSync(join(full, 'SKILL.md'))) continue;
+        const packed = packSkillDir(full);
+        if (!missing.has(packed.hash)) continue;
+        const finalDir = join(skillsBase, packed.hash);
+        if (!existsSync(finalDir)) {
+          mkdirSync(tmpBase, { recursive: true });
+          mkdirSync(skillsBase, { recursive: true });
+          const unpackTmp = join(tmpBase, `seed-${packed.hash}-${randomUUID()}.dir`);
+          try {
+            // Копия в наш кеш с проверкой sha256 (никаких ссылок на папку BB).
+            unpackSkillArchive(packed.archive, packed.hash, unpackTmp);
+            try {
+              renameSync(unpackTmp, finalDir);
+            } catch (err) {
+              if (existsSync(finalDir)) rmSync(unpackTmp, { recursive: true, force: true });
+              else throw err;
+            }
+          } catch {
+            rmSync(unpackTmp, { recursive: true, force: true });
+            continue;
+          }
+        }
+        missing.delete(packed.hash);
+        seeded.push(packed.hash);
+      } catch {
+        // Нечитаемый или нестандартный каталог BB — пропускаем терпимо.
+      }
+    }
+  }
+  return seeded;
+}
+
 // ---- Хост-обработчики на стороне машины ступени ----
 
-export async function skillHas(cacheRoot: string, hashes: readonly string[]): Promise<{ present: string[]; cacheRoot: string }> {
+export async function skillHas(
+  cacheRoot: string,
+  hashes: readonly string[],
+  options?: { bbGlobalSkillsDir?: string | null; names?: readonly string[] },
+): Promise<{ present: string[]; cacheRoot: string; seededFromBb: number }> {
   const skillsBase = join(cacheRoot, 'skills');
   const present: string[] = [];
+  const missing = new Set<string>();
   for (const h of hashes) {
     if (!SHA256_RE.test(h)) continue;
     const dir = join(skillsBase, h);
     if (existsSync(dir)) present.push(h);
+    else missing.add(h);
   }
-  return { present, cacheRoot };
+  let seededFromBb = 0;
+  if (missing.size > 0) {
+    const bbDir = options?.bbGlobalSkillsDir !== undefined
+      ? options.bbGlobalSkillsDir
+      : resolveBbGlobalSkillsDir(cacheRoot);
+    const onlyNames = options?.names?.length ? new Set(options.names) : null;
+    const seeded = seedSkillsFromBbStore(cacheRoot, missing, bbDir, onlyNames);
+    seededFromBb = seeded.length;
+    for (const h of seeded) present.push(h);
+  }
+  return { present, cacheRoot, seededFromBb };
 }
 
 export interface SkillPutInput {
@@ -812,8 +928,10 @@ export async function deliverSkillRoot(
   const deadlineMs = options?.deadlineMs;
 
   const hashes = scanned.skills.map(s => s.packed.hash);
-  const hasRes = (await call('syncSkillHas', { ...base, hashes })) as { present: string[] };
+  const names = scanned.skills.map(s => s.name);
+  const hasRes = (await call('syncSkillHas', { ...base, hashes, names })) as { present: string[]; seededFromBb?: number };
   const presentSet = new Set(hasRes.present ?? []);
+  const seededFromBb = typeof hasRes.seededFromBb === 'number' ? hasRes.seededFromBb : 0;
 
   // Сортируем недостающие от меньших к большим: мелкие навыки успевают приехать первыми до лимита времени.
   const missing = scanned.skills
@@ -881,6 +999,7 @@ export async function deliverSkillRoot(
     totalSkills: scanned.skills.length,
     transferredSkills,
     cachedSkills: presentSet.size,
+    ...(seededFromBb > 0 ? { seededFromBb } : {}),
     transferredBytes,
     elapsedMs: Math.round(performance.now() - started),
     partial,

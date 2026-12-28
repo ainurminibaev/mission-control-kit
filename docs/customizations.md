@@ -963,8 +963,10 @@ Freehand 0.2.0 (28 декабря 2026, плагин `freehand-icons`): закр
 `session/new|load|resume`. Серверный RPC `catalogSources` вызывает `bb tools sources --json` с `BB_THREAD_ID`
 (кэш по треду 60 с; при сбое чтения агент получает предупреждение о непрочитанном каталоге). Для Neon путь
 шима `bbBridgeShimPath` задаётся заранее в `BeginHeader` (без подмены в потоке), реальный `bb-bridge`
-работает на машине треда через кадры `MB`/`MR`. В `sync/skills.ts` лимит 15 с проверяется и между чанками.
-Тесты — `launcher/parity-080.test.ts`, `launcher/parity-080-fixes.test.ts`, `bridge/parity-080-wiring.test.ts`,
+работает на машине треда через кадры `MB`/`MR`. В `sync/skills.ts` лимит 15 с проверяется и между чанками,
+а `syncSkillHas` до передачи по сети копирует совпавшие по `sha256` навыки из локального `runtime/global-skills/`
+ступени (без ссылок на папки BB; при полном совпадении — 0 байт по сети).
+Тесты — `sync/skills.test.ts`, `launcher/parity-080.test.ts`, `launcher/parity-080-fixes.test.ts`, `bridge/parity-080-wiring.test.ts`,
 `bridge/launcher-compat.test.ts`. Откат — тег `agentcli-subscriptions-cascade/v0.7.1`.
 
 Каскад подписок 0.7.1 (28 декабря 2026): доставка навыков из 0.7.0 подключена в `server.ts`

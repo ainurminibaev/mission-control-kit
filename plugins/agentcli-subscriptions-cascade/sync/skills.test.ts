@@ -36,7 +36,7 @@ test('0.7.0: per-skill delivery transfers all on cold cache, 0 on warm, and only
     makeFakeSkillRoot(source);
 
     const call = async (method: string, input: Record<string, unknown>) => {
-      if (method === 'syncSkillHas') return skillHas(cache, input.hashes as string[]);
+      if (method === 'syncSkillHas') return skillHas(cache, input.hashes as string[], { names: input.names as string[] });
       if (method === 'syncSkillPut') return skillPut(cache, input as unknown as Parameters<typeof skillPut>[1]);
       if (method === 'syncSkillAssemble') return skillAssemble(cache, input as unknown as Parameters<typeof skillAssemble>[1]);
       throw new Error(`unexpected ${method}`);
@@ -206,6 +206,73 @@ test('0.7.0: collectPersonalBundles gathers personal skills & instructions but e
     assert.equal(allPaths.includes('.credentials.json'), false);
     assert.equal(allPaths.includes('auth.json'), false);
     assert.equal(allPaths.includes('config.toml'), false);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('0.8.0: syncSkillHas seeds matching skills from local BB global-skills (partial, full 0B, missing store) by copy without symlinking BB dirs', async () => {
+  const work = tempDir('cascade-bb-seed-');
+  try {
+    const source = join(work, 'tru-skills');
+    const bbStore = join(work, 'stage-bb-global-skills');
+    mkdirSync(join(source, 'skills', 'same'), { recursive: true });
+    mkdirSync(join(source, 'skills', 'changed'), { recursive: true });
+    mkdirSync(join(source, 'skills', 'brand-new'), { recursive: true });
+    writeFileSync(join(source, 'skills', 'same', 'SKILL.md'), '# Same v1\n');
+    writeFileSync(join(source, 'skills', 'changed', 'SKILL.md'), '# Changed v2\n');
+    writeFileSync(join(source, 'skills', 'brand-new', 'SKILL.md'), '# Brand new\n');
+
+    // Stage BB store has 1 identical skill ('same') and 1 outdated skill ('changed' v1).
+    mkdirSync(join(bbStore, 'snap-old', 'skills', 'same'), { recursive: true });
+    mkdirSync(join(bbStore, 'snap-old', 'skills', 'changed'), { recursive: true });
+    writeFileSync(join(bbStore, 'snap-old', 'skills', 'same', 'SKILL.md'), '# Same v1\n');
+    writeFileSync(join(bbStore, 'snap-old', 'skills', 'changed', 'SKILL.md'), '# Changed v1 OLD\n');
+
+    const makeRpc = (cacheDir: string, storeDir: string | null) => async (method: string, input: Record<string, unknown>) => {
+      if (method === 'syncSkillHas') return skillHas(cacheDir, input.hashes as string[], { bbGlobalSkillsDir: storeDir });
+      if (method === 'syncSkillPut') return skillPut(cacheDir, input as unknown as Parameters<typeof skillPut>[1]);
+      if (method === 'syncSkillAssemble') return skillAssemble(cacheDir, input as unknown as Parameters<typeof skillAssemble>[1]);
+      throw new Error(`unexpected ${method}`);
+    };
+
+    // 1. Partial match: 1 seeded locally from BB store, only 2 differing/new transferred over network.
+    const cachePartial = join(work, 'cache-partial');
+    const partial = await deliverSkillRoot(makeRpc(cachePartial, bbStore), source);
+    assert.equal(partial.totalSkills, 3);
+    assert.equal(partial.seededFromBb, 1);
+    assert.equal(partial.transferredSkills, 2);
+    assert.ok(partial.transferredBytes > 0);
+    // Deleting BB's global-skills dir must NOT break our assembled root (proves copy, not symlink to BB dir!).
+    rmSync(bbStore, { recursive: true, force: true });
+    assert.equal(readFileSync(join(partial.rootPath, 'skills', 'same', 'SKILL.md'), 'utf8'), '# Same v1\n');
+    assert.equal(readFileSync(join(partial.rootPath, 'skills', 'changed', 'SKILL.md'), 'utf8'), '# Changed v2\n');
+
+    // 2. Full match: all skills identical in BB store -> 0 skills, 0 bytes transferred!
+    const bbFull = join(work, 'stage-bb-full');
+    mkdirSync(join(bbFull, 'snap-exact', 'skills', 'same'), { recursive: true });
+    mkdirSync(join(bbFull, 'snap-exact', 'skills', 'changed'), { recursive: true });
+    mkdirSync(join(bbFull, 'snap-exact', 'skills', 'brand-new'), { recursive: true });
+    writeFileSync(join(bbFull, 'snap-exact', 'skills', 'same', 'SKILL.md'), '# Same v1\n');
+    writeFileSync(join(bbFull, 'snap-exact', 'skills', 'changed', 'SKILL.md'), '# Changed v2\n');
+    writeFileSync(join(bbFull, 'snap-exact', 'skills', 'brand-new', 'SKILL.md'), '# Brand new\n');
+
+    const cacheFull = join(work, 'cache-full');
+    const full = await deliverSkillRoot(makeRpc(cacheFull, bbFull), source);
+    assert.equal(full.totalSkills, 3);
+    assert.equal(full.seededFromBb, 3);
+    assert.equal(full.transferredSkills, 0);
+    assert.equal(full.transferredBytes, 0);
+    rmSync(bbFull, { recursive: true, force: true });
+    assert.equal(readFileSync(join(full.rootPath, 'skills', 'brand-new', 'SKILL.md'), 'utf8'), '# Brand new\n');
+
+    // 3. Missing BB store -> falls back cleanly to normal delivery (0 errors).
+    const cacheMissing = join(work, 'cache-missing');
+    const missing = await deliverSkillRoot(makeRpc(cacheMissing, join(work, 'does-not-exist')), source);
+    assert.equal(missing.totalSkills, 3);
+    assert.equal(missing.seededFromBb, undefined);
+    assert.equal(missing.transferredSkills, 3);
+    assert.ok(missing.transferredBytes > 0);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
