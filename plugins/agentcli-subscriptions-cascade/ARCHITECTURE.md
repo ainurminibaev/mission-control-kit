@@ -2400,3 +2400,11 @@ Codex находил их лишь командой `bb skill list`. Тепер�
   без навыков); выключатель `CASCADE_REMOTE_BUNDLES=0` возвращает поведение 0.6.30. В `syncTurnOutputSchema`
   добавлены только необязательные поля (`bridge/launcher-compat.test.ts` зелёный без обновления снимка).
 - **Тесты:** `sync/skills.test.ts`, `launcher/parity-070.test.ts`, `launcher/parity-070-fixes.test.ts`.
+
+## 0.7.1 — доставка навыков 0.7.0 подключена на сервере
+
+В 0.7.0 `server.ts` не передавал мосту `skillHas`/`skillPut`/`skillAssemble`/`bundleFile`/`instructionHashes`:
+RPC `stageSkill*` отвечали «unavailable», ход шёл без навыков, как в 0.6.30. Поля `SyncPort` необязательны,
+поэтому типы молчали, а тесты 0.7.0 подставляли доставку сами. Теперь объект проверяется
+на полноту полей при компиляции (`satisfies`); тест «0.7.1: доставка навыков подключена в server.ts»
+вызывает RPC через настоящий `server.ts`.

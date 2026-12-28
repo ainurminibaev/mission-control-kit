@@ -16,7 +16,7 @@ import {
 import { catalogFromModels, catalogMissing, toDiscoveredAccount } from './discovery.ts';
 import { registerExecutor } from './bridge/server-register.ts';
 import { describeReading, healthFromReading, LimitMonitor, PollGate, readForReturn, readingFromUsageLimits, readingStale } from './limits.ts';
-import { RETIRED } from './bridge/route-service.ts';
+import { RETIRED, type SyncPort } from './bridge/route-service.ts';
 import { checkStep, isAcpStep, limitsReport, tauStateOf, withReadiness, type StepCheck } from './readiness.ts';
 import { foreignMachineRefusal } from './bridge/route-service.ts';
 import { FOREIGN_MACHINE_ENV } from './bridge/machine-visibility.ts';
@@ -207,7 +207,11 @@ export default async function plugin(bb: BbPluginApi) {
     },
     check: filter => checkSteps(filter),
     observeLimit: (_config, step, event) => monitor.observe(stageOf(step), event, Date.now()),
-    sync: { copyThreadAttachments: fileSync.copyThreadAttachments, readStageImage: fileSync.readStageImage, attachmentPaths: fileSync.attachmentPaths, threadStoragePaths: fileSync.threadStoragePaths, homePaths: fileSync.homePaths, deliverServerAttachments: fileSync.deliverServerAttachments, worktreeOnAnchor: fileSync.worktreeOnAnchor, projectFolderOn: fileSync.projectFolderOn, refreshProjectNote: fileSync.refreshProjectNote, prepareTurn: (t, s, progress) => fileSync.prepareTurn(t, s, progress), finishTurn: (t, s) => fileSync.finishTurn(t, s), refreshReplica: (t, hostId) => fileSync.refreshReplica(t, hostId), writerOf: t => fileSync.writerOf(t), modeOf: (config, projectId) => syncModeOf(config, projectId) },
+    sync: { copyThreadAttachments: fileSync.copyThreadAttachments, readStageImage: fileSync.readStageImage, attachmentPaths: fileSync.attachmentPaths, threadStoragePaths: fileSync.threadStoragePaths, homePaths: fileSync.homePaths, deliverServerAttachments: fileSync.deliverServerAttachments, worktreeOnAnchor: fileSync.worktreeOnAnchor, projectFolderOn: fileSync.projectFolderOn, refreshProjectNote: fileSync.refreshProjectNote, prepareTurn: (t, s, progress) => fileSync.prepareTurn(t, s, progress), finishTurn: (t, s) => fileSync.finishTurn(t, s), refreshReplica: (t, hostId) => fileSync.refreshReplica(t, hostId), writerOf: t => fileSync.writerOf(t), modeOf: (config, projectId) => syncModeOf(config, projectId),
+      // 0.7.1: доставка навыков и инструкций на машину ступени — в 0.7.0 сюда не передавалась и не работала.
+      skillHas: fileSync.skillHas, skillPut: fileSync.skillPut, skillAssemble: fileSync.skillAssemble, bundleFile: fileSync.bundleFile, instructionHashes: fileSync.instructionHashes,
+      // Поля SyncPort необязательны ради тестов; здесь забытое поле — ошибка компиляции (folderOn пока не подключён).
+    } satisfies { [K in Exclude<keyof SyncPort, 'folderOn'>]: SyncPort[K] },
   });
   // Схема каскада в метке ступени — тот же движок и состояние треда, что у исполнителя.
   timeline.provideScheme(threadId => executor.scheme(threadId));

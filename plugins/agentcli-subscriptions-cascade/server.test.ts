@@ -18,10 +18,11 @@ function setup(pluginsList: () => Promise<unknown> = async () => ({ plugins: [] 
   hostsList?: () => Promise<ReturnType<typeof hostsFound>>;
   truUsed?: () => number;
   seed?: (bb: BbPluginApi) => Promise<void>;
+  hostRpc?: (call: { hostId: string; method: string; input: unknown }) => unknown;
 } = {}) {
   const fake = createFakePluginHost({
     pluginId: 'agentcli-subscriptions-cascade',
-    experimental_callHostRpc: call => ({ platform: call.hostId === 'host_mac' ? 'macos' : 'linux', isRoot: call.hostId !== 'host_mac', user: 'u', sharedPathExists: false, sharedPathWritable: false, mutagenVersion: null }),
+    experimental_callHostRpc: call => options.hostRpc?.(call as never) ?? ({ platform: call.hostId === 'host_mac' ? 'macos' : 'linux', isRoot: call.hostId !== 'host_mac', user: 'u', sharedPathExists: false, sharedPathWritable: false, mutagenVersion: null }),
     sdk: {
       hosts: {
         list: options.hostsList ?? (async () => hostsFound()),
@@ -260,4 +261,35 @@ test('0.6.29: каскад скрывается только на машине �
   assert.deepEqual(await names('host_mac'), []);
   assert.deepEqual(await names('host_other', 'thr_1'), [], 'в ход треда признак не попадает');
   assert.deepEqual(await (await make(false))('host_other'), [], 'настроек ещё нет — не скрываем');
+});
+
+test('0.7.1: доставка навыков подключена в server.ts — RPC запускателя доходят до машины ступени', async t => {
+  const hash = 'a'.repeat(64);
+  const calls: string[] = [];
+  const replies: Record<string, unknown> = {
+    syncSkillHas: { present: [hash], cacheRoot: '/c' },
+    syncSkillPut: { done: true, bytes: 1 },
+    syncSkillAssemble: { rootPath: '/c/roots/r' },
+    syncBundleFile: { path: '/c/files/f' },
+    syncInstructionHashes: { claude: hash, codex: null, gemini: {} },
+  };
+  const fake = setup(undefined, {
+    seed: async bb => { await bb.storage.kv.set('exec:thread:thr_a', { v: 1 }); },
+    hostRpc: call => {
+      if (!(call.method in replies)) return undefined;
+      calls.push(`${call.hostId}:${call.method}`);
+      return replies[call.method];
+    },
+  });
+  t.after(() => fake.harness.dispose());
+  await fake.started;
+  await fake.harness.callRpc('state', { refresh: true });
+  const to = { threadId: 'thr_a', hostId: 'host_mac' };
+  assert.deepEqual((await fake.harness.callRpc('stageSkillHas', { ...to, hashes: [hash] }) as { present: string[] }).present, [hash]);
+  await fake.harness.callRpc('stageSkillPut', { ...to, hash, uploadId: 'b'.repeat(32), offset: 0, total: 1, data: 'AA==' });
+  assert.equal((await fake.harness.callRpc('stageSkillAssemble', { ...to, rootHash: hash, layout: 'flat', entries: [{ name: 's', hash }], meta: [] }) as { rootPath: string }).rootPath, '/c/roots/r');
+  assert.equal((await fake.harness.callRpc('stageBundleFile', { ...to, hash, name: 'f.md', data: 'AA==' }) as { path: string }).path, '/c/files/f');
+  assert.equal((await fake.harness.callRpc('stageInstructionHashes', to) as { claude: string | null }).claude, hash);
+  assert.deepEqual(calls, ['syncSkillHas', 'syncSkillPut', 'syncSkillAssemble', 'syncBundleFile', 'syncInstructionHashes'].map(m => `host_mac:${m}`));
+  await assert.rejects(fake.harness.callRpc('stageSkillPut', { threadId: 'thr_unknown', hostId: 'host_mac', hash, uploadId: 'b'.repeat(32), offset: 0, total: 1, data: 'AA==' }), /unavailable/);
 });
