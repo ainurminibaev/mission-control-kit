@@ -914,6 +914,14 @@ Thread Account Usage 0.6.0 (27 декабря 2026): в строках Antigravi
 Тесты — `claude-perks.test.ts`, `cascade-step.test.ts`, `cascade-passport.test.ts`. Откат — тег
 `thread-account-usage/v0.5.1`.
 
+Thread Account Usage 0.6.1 (28 декабря 2026): шапка тредов Freehand показывает квоту подписки,
+которую они тратят. Freehand Codex — лимиты Codex машины, только если почта входа в
+`~/.freehand/auth.json` та же (токены не передаются); иначе «не подтверждён». Freehand Gemini —
+лимиты Antigravity машины: шлюз CLIProxyAPI получает вход того же `agy`
+(`docs/releases/next/cliproxyapi-gemini.md`); если шлюз перевести на другой вход, соответствие
+нарушится. В каскаде ступеней Freehand нет. Тест — `freehand.test.ts`. Откат — тег
+`thread-account-usage/v0.6.0`.
+
 Общее чтение квоты Claude (22 декабря 2026): Thread Account Usage 0.5.0, Limit Guard 0.10.3,
 Каскад подписок 0.6.26. Раньше каждый плагин запрашивал квоту Claude сам, и Anthropic отвечал 429.
 Теперь спрашивает только Thread Account Usage: автоматически раз в 5 минут на машину, после

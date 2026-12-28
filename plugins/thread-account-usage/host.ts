@@ -10,6 +10,7 @@ import { createCodexVolumeReader } from './codex-volume';
 import { claudeBaseHost } from './logic';
 import { claudeCachedReading, claudeEventWindows, CLAUDE_PROBE_GAP_MS, type ClaudeReading } from './claude-fallback';
 import { claudeBoost, claudeResets, type ClaudeBoost, type ClaudeResets } from './claude-perks';
+import { freehandEmail } from './freehand';
 import { vclaudeKeyId } from './vclaude-accounts';
 const readCodexVolume = createCodexVolumeReader();
 
@@ -120,5 +121,7 @@ export default experimental_defineHostEntry({ contract: hostContract, handlers: 
   codexResets: readCodexResets, claudeProfile: readClaudeProfile, claudeRoute: readClaudeRoute,
   claudeFallback: ({ probe: live }) => readClaudeFallback(live),
   antigravity: ({ refresh }) => readAntigravity(refresh),
+  freehandLogin: async () => ({ email: await readFile(join(process.env.FREEHAND_HOME || join(homedir(), '.freehand'), 'auth.json'), 'utf8')
+    .then(text => freehandEmail(JSON.parse(text))).catch(() => null) }),
   codexVolume: () => readCodexVolume().catch(() => []),
 } });

@@ -16,6 +16,7 @@ import { googleComparison, short, volumeFor, type VolumeInputs } from './volumes
 import { accumulate, type MeterReading, type MeterSums } from './token-meter';
 import { CASCADE_PLUGIN_ID, CASCADE_STATUS_METHOD, isCascadeProvider, passportCache } from './cascade-passport';
 import { cascadeSnapshot, isVClaudeStep } from './cascade-step';
+import { freehandMatches, quotaProvider } from './freehand';
 const providers = [{ id: 'claude-code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }];
 // ACP providers backed by the Antigravity CLI; their quotas come from the host entry.
 const antigravityProviders = [
@@ -251,7 +252,8 @@ export default function plugin(bb: BbPluginApi) {
     }
     const base: Snapshot = { threadId, providerId: thread.providerId, model: null, hostId: null,
       hostName: null, binding: 'unavailable', message: null, account: null };
-    if (!supported(thread.providerId)) return { ...base, message: 'Этот провайдер не сообщает поддерживаемые лимиты' };
+    const quotaOf = quotaProvider(thread.providerId), freehand = quotaOf !== thread.providerId;
+    if (!supported(quotaOf)) return { ...base, message: 'Этот провайдер не сообщает поддерживаемые лимиты' };
     if (!thread.environmentId) return { ...base, message: 'У треда ещё нет рабочей машины' };
     const environment = await bb.sdk.environments.get({ environmentId: thread.environmentId });
     const host = await bb.sdk.hosts.get({ hostId: environment.hostId });
@@ -272,7 +274,7 @@ export default function plugin(bb: BbPluginApi) {
     const names = Array.isArray(entries) ? entries.map(e => string(record(e).name)).filter((n): n is string => n !== null) : [];
     const pool = plugins.plugins.some(p => (p.id === 'account-pool' || p.id === 'account-pool-balanced') && p.enabled);
     // Antigravity threads run a fixed command (agy / agy-antig) with that machine's own sign-in.
-    const acp = antigravityProviders.some(p => p.id === thread.providerId);
+    const acp = freehand || antigravityProviders.some(p => p.id === thread.providerId);
     if (!acp && (!resolved.length || pool || riskyOverride(names, thread.providerId))) {
       return { ...base, binding: 'uncertain', message: pool
         ? 'Работает пул аккаунтов. Аккаунт текущего запуска не подтверждён.'
@@ -280,7 +282,14 @@ export default function plugin(bb: BbPluginApi) {
         : 'У треда отдельный профиль или маршрут авторизации. Аккаунт не подтверждён.' };
     }
     const accounts = await readHost(host.id, host.name, refresh);
-    const account = accounts.find(a => a.providerId === thread.providerId) ?? null;
+    const account = accounts.find(a => a.providerId === quotaOf) ?? null;
+    if (freehand) {
+      // Older host bundles lack this method: the login is unknown, the quota is not claimed.
+      const login = thread.providerId === 'acp-freehand-codex'
+        ? (await hostClient.call('freehandLogin', null, { hostId: host.id, signal: AbortSignal.timeout(5_000) }).catch(() => null))?.email ?? null : null;
+      if (!freehandMatches(thread.providerId, login, account?.email ?? null))
+        return { ...base, binding: 'uncertain', message: login ? 'Freehand вошёл не под тем аккаунтом, что Codex на этой машине' : 'Не удалось прочитать вход Freehand' };
+    }
     return { ...base, binding: account?.email ? 'host-cli' : 'uncertain', account,
       message: account?.email ? null : 'CLI не сообщил идентификатор аккаунта',
       exhausted: acp ? await exhaustedState(threadId, account, base.model) : null };

@@ -22,6 +22,9 @@ button also sends one tiny Haiku request (about 1k tokens, at most once per
 `rate_limit_event`. Since 0.4.3 the same request also runs by itself, at most once
 per 12 minutes while Anthropic refuses; never through a gateway route. A reading
 younger than 30 minutes is shown as current (not greyed).
+Since 0.6.1 Freehand threads show the quota they spend: Freehand Codex the machine's Codex account (same
+login only), Freehand Gemini its Antigravity account.
+
 Since 0.6.0 Antigravity rows show Gemini only (5 h and week). A Claude row carries "2x" while an
 Anthropic promotion runs and "+N" for saved limit resets. Both come from `~/.claude.json`; Claude Code
 learns about resets only when `/usage` is opened in its terminal UI on that account's machine, so a
