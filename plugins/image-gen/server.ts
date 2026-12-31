@@ -10,6 +10,7 @@ import { openaiImages } from './core/api.mjs';
 const CHUNK = 1024 * 1024;
 const ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
 const API_EXECUTOR = 'server:openai';
+const PROVIDERS_REFRESH_MS = 10 * 60_000;
 
 export default function plugin(bb: any) {
   const settings = bb.settings.define({
@@ -325,6 +326,12 @@ export default function plugin(bb: any) {
     }
   } });
 
+  // Events keep the thread's provider current; the list only fills the gaps after a start.
+  // It is a slow query on the BB server: never read it on every pass of the loop below.
+  let providersAt = 0;
+  function rememberProvider(t: any) { if (t?.id && t.providerId) providerCache.set(t.id, t.providerId); }
+  for (const event of ['thread.created', 'thread.active']) bb.events.on(event as any, ({ thread }: any) => rememberProvider(thread));
+
   bb.background.service('image-notices-and-retention', { async start(signal: AbortSignal) {
     while (!signal.aborted) {
       try {
@@ -336,8 +343,11 @@ export default function plugin(bb: any) {
             await kv.delete('job:' + job.id);
           }
         }
-        const list = await bb.sdk.threads.list({ limit: 200 }).catch(() => null);
-        for (const t of list?.threads ?? list?.items ?? (Array.isArray(list) ? list : [])) if (t?.id && t.providerId) providerCache.set(t.id, t.providerId);
+        if (now - providersAt >= PROVIDERS_REFRESH_MS) {
+          const list = await bb.sdk.threads.list({ archived: false, limit: 200 }).catch(() => null);
+          if (list) providersAt = now;
+          for (const t of list?.threads ?? list?.items ?? (Array.isArray(list) ? list : [])) rememberProvider(t);
+        }
       } catch (error) { bb.log.warn(String(error)); }
       try { await delay(5000, undefined, { signal }); } catch { break; }
     }

@@ -65,8 +65,10 @@ export function installSidebarView(signal: AbortSignal) {
       .find(node => node.querySelector('button[aria-keyshortcuts]') && node.classList.contains("contents"));
     if (header && header.nextSibling !== control) header.after(control);
   }
+  let askedAt = 0;
   async function refresh() {
     if (busy || signal.aborted) return;
+    askedAt = Date.now();
     try {
       const response = await fetch(ENDPOINT, { signal, cache: "no-store" });
       if (!response.ok) return;
@@ -84,15 +86,28 @@ export function installSidebarView(signal: AbortSignal) {
   attach();
   void refresh();
   // A hidden browser tab does not ask; it asks at once when it is shown again.
-  const timer = window.setInterval(() => { if (document.visibilityState !== "hidden") void refresh(); }, 5000);
+  const timer = window.setInterval(() => {
+    if (document.visibilityState !== "hidden" && providerIsStale(provider, Date.now() - askedAt)) void refresh();
+  }, 5000);
   const onVisible = () => { if (document.visibilityState !== "hidden") void refresh(); };
   document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("focus", onVisible);
   return () => {
     observer.disconnect();
     window.clearInterval(timer);
     document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("focus", onVisible);
     control.remove();
   };
+}
+
+/**
+ * The switch changes a few times a month and other windows show it at once when
+ * they get focus, so a known value is asked again once a minute; an unknown one
+ * (the first request failed) on every tick, because the buttons wait for it.
+ */
+export function providerIsStale(provider: unknown, askedMsAgo: number): boolean {
+  return typeof provider !== "string" || askedMsAgo >= 60_000;
 }
 
 const NAVIGATION = '[data-bb-plugin="navigation"]';

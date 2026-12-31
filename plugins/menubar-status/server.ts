@@ -11,6 +11,7 @@ import {
   buildFeed, chatFromEvents, descendantsFrom, describeActivity, keepRecent, machineNamesFrom, oneLine, sameContent,
   statusFile, type Feed, type FeedThread,
 } from "./feed.ts";
+import { HostGate, isHostUnavailable } from "./host-gate.ts";
 
 const message = z.object({ role: z.enum(["user", "agent", "thread"]), text: z.string(), at: z.number() });
 // The same data the panel reads from files, for the CLI and diagnostics.
@@ -95,6 +96,8 @@ export default async function menubarStatus(bb: BbPluginApi) {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running: Promise<void> | null = null;
   let again = false;
+  // While the Mac sleeps, nothing is computed or read for it (see host-gate.ts).
+  const gate = new HostGate();
 
   async function listThreads(args: Record<string, unknown>): Promise<FeedThread[]> {
     const result = (await bb.sdk.threads.list({ archived: false, limit: 200, ...args } as never)) as unknown;
@@ -205,6 +208,11 @@ export default async function menubarStatus(bb: BbPluginApi) {
       );
       return;
     }
+    if (gate.down) {
+      // One small call tells whether the machine is back, before the thread list is read.
+      await bb.sdk.files.mkdir({ hostId, path: filePath.slice(0, filePath.lastIndexOf("/")), recursive: true });
+      gate.reset();
+    }
     const feed = await compute();
     if (sameContent(last, feed) && Date.now() - lastWriteAt < HEARTBEAT_MS) return;
     const dir = filePath.slice(0, filePath.lastIndexOf("/"));
@@ -279,7 +287,7 @@ export default async function menubarStatus(bb: BbPluginApi) {
   let outboxBusy = false;
   async function processOutbox(): Promise<void> {
     const where = await target();
-    if (!where || outboxBusy || madeChatDirs !== `${where.hostId}:${where.dir}`) return;
+    if (!where || outboxBusy || gate.down || madeChatDirs !== `${where.hostId}:${where.dir}`) return;
     outboxBusy = true;
     try {
       const listing = (await bb.sdk.files.list({ hostId: where.hostId, path: `${where.dir}/outbox`, limit: 50 })) as unknown as
@@ -314,8 +322,9 @@ export default async function menubarStatus(bb: BbPluginApi) {
           }).catch(() => {});
         }
       }
-    } catch {
-      // The machine may be offline; the next tick retries.
+    } catch (error) {
+      // Offline: stop asking every 1.5 s, the refresh probes the machine and resumes this.
+      if (isHostUnavailable(error) && gate.fail()) bb.log.warn("the machine does not answer: paused until it is back");
     } finally {
       outboxBusy = false;
     }
@@ -402,7 +411,8 @@ export default async function menubarStatus(bb: BbPluginApi) {
       })
       .catch((error) => {
         madeStatusDir = "";
-        // The machine may be asleep or offline: the next event or poll retries.
+        // The machine may be asleep or offline: the poll retries after a pause.
+        if (isHostUnavailable(error) && !gate.fail()) return;
         bb.log.warn(`status file not written: ${error instanceof Error ? error.message : String(error)}`);
       })
       .finally(() => {
@@ -415,7 +425,8 @@ export default async function menubarStatus(bb: BbPluginApi) {
   }
 
   function schedule(): void {
-    if (timer) return;
+    // The first refresh after the pause covers every event skipped here.
+    if (timer || gate.paused) return;
     timer = setTimeout(() => {
       timer = null;
       run();
@@ -448,6 +459,7 @@ export default async function menubarStatus(bb: BbPluginApi) {
     madeChatDirs = "";
     chatSignatures.clear();
     chatEvents.clear();
+    gate.reset();
     schedule();
   });
 
@@ -455,7 +467,8 @@ export default async function menubarStatus(bb: BbPluginApi) {
   // Resolved interactions and renames have no event of their own. While an
   // agent works, poll faster so its current step stays fresh.
   const poll = setInterval(() => {
-    if (Date.now() - lastPollAt >= (last?.counts.running ? ACTIVE_POLL_MS : POLL_MS)) {
+    if (gate.paused) return;
+    if (gate.down || Date.now() - lastPollAt >= (last?.counts.running ? ACTIVE_POLL_MS : POLL_MS)) {
       lastPollAt = Date.now();
       schedule();
     }

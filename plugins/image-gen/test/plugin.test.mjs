@@ -25,7 +25,8 @@ function world({ machines = ['hub', 'mac'], codexOn = machines, settings = {}, k
   const threads = { t_claude: { providerId: 'claude-code', environmentId: 'env_hub' }, t_codex: { providerId: 'codex', environmentId: 'env_hub' },
     t_mac: { providerId: 'claude-code', environmentId: 'env_mac' } };
   const sent = [], terminals = reuse?.terminals ?? new Map(), tools = {}, services = [];
-  let rpc, instructions, cli;
+  let rpc, instructions, cli, listCalls = 0;
+  const events = {};
   const values = { accountGroups: '{}', workerHosts: '[]', maxTier: 0, executorModel: '', openaiApiKey: '', apiModel: 'gpt-image-1', keepDays: 30, leaseSeconds: 120, ...settings };
   const env = { mode, delaySec };
   const call = async (method, input, { hostId }) => {
@@ -42,7 +43,7 @@ function world({ machines = ['hub', 'mac'], codexOn = machines, settings = {}, k
     sdk: {
       threads: {
         get: async ({ threadId }) => ({ thread: { id: threadId, ...threads[threadId] } }),
-        list: async () => ({ threads: Object.entries(threads).map(([id, t]) => ({ id, ...t })) }),
+        list: async () => (listCalls += 1, { threads: Object.entries(threads).map(([id, t]) => ({ id, ...t })) }),
         send: async m => { sent.push(m); return { ok: true, delivery: 'queued' }; },
         queuedMessages: { list: async () => [] }, timeline: async () => ({ rows: [] }),
       },
@@ -60,6 +61,7 @@ function world({ machines = ['hub', 'mac'], codexOn = machines, settings = {}, k
         close: async ({ terminalId }) => { terminals.get(terminalId)?.child.kill('SIGKILL'); },
       },
     },
+    events: { on: (name, fn) => { (events[name] ??= []).push(fn); } },
     rpc: { register: (_c, h) => { rpc = h; } },
     agents: { registerTool: t => { tools[t.name] = t; }, contributeInstructions: f => { instructions = f; } },
     cli: { register: r => { cli = r; } },
@@ -71,9 +73,24 @@ function world({ machines = ['hub', 'mac'], codexOn = machines, settings = {}, k
   services.forEach(s => s.start(ac.signal));
   const codexRuns = () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
   const tool = async (name, input, threadId = 't_claude') => JSON.parse(await tools[name].execute(input, { threadId, projectId: 'p', signal: new AbortController().signal }));
-  return { base, dirs, terminals, halt: () => ac.abort(), sent, tools, tool, rpc: () => rpc, instructions: () => instructions, cli: () => cli, kvStore, env, codexRuns, values,
+  return { base, dirs, terminals, halt: () => ac.abort(), sent, tools, tool, rpc: () => rpc, instructions: () => instructions, cli: () => cli, listCalls: () => listCalls, emit: (name, payload) => events[name]?.forEach(fn => fn(payload)), kvStore, env, codexRuns, values,
     stop: () => { ac.abort(); terminals.forEach(t => t.child.kill('SIGKILL')); } };
 }
+
+test('thread list is read once, new threads come from events', async () => {
+  const w = world();
+  try {
+    await new Promise(r => setTimeout(r, 5600)); // one more pass of the 5 s loop
+    assert.equal(w.listCalls(), 1, 'the slow list must not be polled');
+    const forCodex = w.instructions()({ threadId: 't_codex' });
+    const unknown = w.instructions()({ threadId: 't_new' });
+    assert.notDeepEqual(forCodex, unknown);
+    w.emit('thread.created', { thread: { id: 't_new', providerId: 'codex' } });
+    assert.deepEqual(w.instructions()({ threadId: 't_new' }), forCodex);
+    w.emit('thread.active', { thread: { id: 't_new', providerId: 'claude-code' } });
+    assert.deepEqual(w.instructions()({ threadId: 't_new' }), w.instructions()({ threadId: 't_claude' }));
+  } finally { w.stop(); }
+});
 
 test('Claude thread: generate returns the file inline, with provenance, without threads', async () => {
   const w = world();
