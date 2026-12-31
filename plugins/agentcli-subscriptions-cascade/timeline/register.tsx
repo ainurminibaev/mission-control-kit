@@ -105,7 +105,9 @@ export function registerTimelineApp(app: PluginAppBuilder): void {
     // В режиме карточки контекста метку рисует строка карточки — без дубля.
     useVisible: ({ threadId }) => {
       const kind = experimental_useThreadContextKind();
-      return kind === 'banner' && useRouteState(threadId)?.stage != null;
+      // Оба хука зовём всегда: вид меняется на лету, а пропущенный хук роняет метку (React #300).
+      const state = useRouteState(threadId);
+      return kind === 'banner' && state?.stage != null;
     },
   });
   app.slots.experimental_threadContextCardRow({ id: 'cascade-stage', group: experimental_THREAD_INFO_ROW_GROUPS.environment, order: 90, component: StageCardRow });

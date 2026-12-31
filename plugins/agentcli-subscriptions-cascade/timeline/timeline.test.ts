@@ -368,3 +368,56 @@ test('0.4.24: пояс владельца в общих настройках —
   assert.equal(policiesSchema.parse({ ownerTimeZone: 'Europe/Moscow' }).ownerTimeZone, 'Europe/Moscow');
   assert.equal(policiesSchema.safeParse({ ownerTimeZone: 'Mars/Olympus' }).success, false);
 });
+
+test('0.8.1: метка ступени вызывает одни и те же хуки в полосе и в карточке контекста', async () => {
+  // Пропущенный хук при смене вида ронял метку: React #300 «Rendered fewer hooks than expected».
+  const { registerHooks } = await import('node:module');
+  const { transpileModule, JsxEmit, ModuleKind, ScriptTarget } = await import('typescript');
+  const url = new URL('./register.tsx', import.meta.url).href;
+  const calls: string[] = [];
+  const host = { kind: 'banner', state: null as unknown, calls };
+  (globalThis as Record<string, unknown>).__cascadeHookHost = host;
+  const stub = (code: string) => ({ shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(code)}` });
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL !== url) return next(specifier, context);
+      if (specifier === '@get-bb/plugin-sdk/app') return stub(`
+        const host = globalThis.__cascadeHookHost;
+        export const experimental_ThreadContextCardRow = () => null;
+        export const experimental_THREAD_INFO_ROW_GROUPS = { environment: 'environment' };
+        export const experimental_useThreadContextKind = () => { host.calls.push('kind'); return host.kind; };
+        export const experimental_useThreadExtensionState = () => { host.calls.push('state'); return host.state; };`);
+      if (specifier === './views.tsx') return stub(`export const ConfirmFormView = null, DecisionFormView = null, PlanColumn = null,
+        RouteDetails = null, StagePlanHover = null, StageSummary = null, reconnectLine = null;`);
+      if (specifier === './timeline.css') return stub('');
+      return next(specifier, context);
+    },
+    load(current, context, next) {
+      if (current !== url) return next(current, context);
+      const source = transpileModule(readFileSync(new URL(url), 'utf8'), {
+        fileName: 'register.tsx', compilerOptions: { jsx: JsxEmit.ReactJSX, target: ScriptTarget.ESNext, module: ModuleKind.ESNext },
+      }).outputText;
+      return { shortCircuit: true, source, format: 'module' };
+    },
+  });
+  try {
+    const { registerTimelineApp } = await import('./register.tsx');
+    let useVisible: ((input: { threadId: string }) => boolean) | undefined;
+    const slots = new Proxy({}, { get: (_target, slot) => (registration: { useVisible?: typeof useVisible }) => {
+      if (slot === 'experimental_threadContextSegment') useVisible = registration.useVisible;
+    } });
+    registerTimelineApp({ slots } as unknown as Parameters<typeof registerTimelineApp>[0]);
+    assert.ok(useVisible);
+    const order = (kind: string) => {
+      host.kind = kind;
+      calls.length = 0;
+      assert.equal(useVisible!({ threadId: 'thr_test' }), false);
+      return [...calls];
+    };
+    assert.deepEqual(order('banner'), ['kind', 'state']);
+    assert.deepEqual(order('card'), ['kind', 'state']);
+  } finally {
+    hooks.deregister();
+    delete (globalThis as Record<string, unknown>).__cascadeHookHost;
+  }
+});
