@@ -507,11 +507,43 @@ export default function projectCatalog(bb: BbPluginApi) {
       'В конце работы закоммить законченное и вызови project_land.'].join('\n');
   }
   const landing = new Set<string>();
+  /** Record the outcome of a landing. */
+  async function settle(record: Isolation, reason: string, result: LandResult) {
+    if (result.state === 'landed' || result.state === 'gone') {
+      await bb.storage.kv.delete(`iso:${record.threadId}`);
+      if (result.state === 'landed') {
+        await remember(record.projectId, { at: Date.now(), hostId: record.hostId, hostName: (await bb.sdk.hosts.get({ hostId: record.hostId }).catch(() => ({ name: record.hostId }))).name,
+          path: record.main, threadId: record.threadId, apply: true, kind: 'git',
+          repos: [{ path: '', branch: record.branch, action: 'pulled', reason: null, commits: result.commits, behind: 0, ahead: 0, dirty: 0 }] });
+      }
+    } else {
+      await bb.storage.kv.set(`iso:${record.threadId}`, { ...record, lastLand: result, lastLandAt: Date.now() });
+    }
+    if (result.state !== record.lastLand?.state || result.message !== record.lastLand?.message) bb.log.info(`Project Catalog: land ${record.branch} (${reason}): ${result.state} — ${result.message}`);
+  }
+  /** Null when the copy holds work or this is unknown: the ordinary landing decides. */
+  async function removeIfEmpty(record: Isolation): Promise<LandResult | null> {
+    const call = (remove: boolean) => host.call('land', { path: record.main, copy: record.copy, branch: record.branch, removeEmpty: remove, emptyOnly: true }, { hostId: record.hostId, timeoutMs: 120_000 });
+    const look = await call(false);
+    if (look.state === 'gone') return look;
+    if (!look.empty) return null;
+    const copy = record.copy.replace(/\/+$/, '');
+    const inside = (await threadsOn(record.hostId)).some(row => row.id !== record.threadId && row.environmentPath
+      && (row.environmentPath === copy || row.environmentPath.startsWith(`${copy}/`)));
+    if (inside) return { state: 'waiting', message: 'в копии работает другой тред — уберу, когда он закончит', commits: 0 };
+    const done = await call(true);
+    return done.state === 'landed' || done.state === 'gone' ? done : null;
+  }
   /** `removeEmpty`: a copy without new commits goes only when its thread asked or is archived. */
   async function tryLand(record: Isolation, reason: string, removeEmpty: boolean, seen?: ThreadRowLite[]): Promise<LandResult> {
     if (landing.has(record.threadId)) return { state: 'waiting', message: 'вливание уже идёт', commits: 0 };
     landing.add(record.threadId);
     try {
+      // An empty copy of a finished thread goes at once: removing it does not touch the main folder.
+      if (removeEmpty) {
+        const removed = await removeIfEmpty(record).catch(() => null);
+        if (removed) { await settle(record, reason, removed); return removed; }
+      }
       // Unknown neighbours mean "do not touch": a failed thread list must not merge under a running thread.
       let busy: Awaited<ReturnType<typeof neighbours>> | null = null;
       // `seen` (one list per pass) may only say "busy"; "free" is always checked again right before the merge.
@@ -524,17 +556,7 @@ export default function projectCatalog(bb: BbPluginApi) {
         : busy.length
         ? { state: 'waiting', message: `в основной папке сейчас работает ${busy.map(n => `«${n.title}»`).join(', ')} — волью, когда она освободится`, commits: 0 }
         : await host.call('land', { path: record.main, copy: record.copy, branch: record.branch, removeEmpty }, { hostId: record.hostId, timeoutMs: 300_000 });
-      if (result.state === 'landed' || result.state === 'gone') {
-        await bb.storage.kv.delete(`iso:${record.threadId}`);
-        if (result.state === 'landed') {
-          await remember(record.projectId, { at: Date.now(), hostId: record.hostId, hostName: (await bb.sdk.hosts.get({ hostId: record.hostId }).catch(() => ({ name: record.hostId }))).name,
-            path: record.main, threadId: record.threadId, apply: true, kind: 'git',
-            repos: [{ path: '', branch: record.branch, action: 'pulled', reason: null, commits: result.commits, behind: 0, ahead: 0, dirty: 0 }] });
-        }
-      } else {
-        await bb.storage.kv.set(`iso:${record.threadId}`, { ...record, lastLand: result, lastLandAt: Date.now() });
-      }
-      if (result.state !== record.lastLand?.state || result.message !== record.lastLand?.message) bb.log.info(`Project Catalog: land ${record.branch} (${reason}): ${result.state} — ${result.message}`);
+      await settle(record, reason, result);
       return result;
     } finally { landing.delete(record.threadId); }
   }

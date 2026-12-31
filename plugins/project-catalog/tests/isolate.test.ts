@@ -110,6 +110,45 @@ test('an empty copy stays while its thread may still work; removal keeps unmerge
   assert.equal(g(main, 'branch', '--list', names.branch).trim(), '', 'a merged branch is deleted');
 });
 
+test('emptyOnly removes an empty copy beside unfinished edits and never merges', async () => {
+  const main = repo('emptyonly');
+  const names = isolationNames('thr_eo0001', main, join(root, 'data'));
+  assert.equal((await isolate(main, names.target, names.branch, signal, false)).ok, true);
+  writeFileSync(join(main, 'a.txt'), 'unfinished edit\n');
+  const look = await land(main, names.target, names.branch, signal, false, true);
+  assert.equal(look.empty, true);
+  assert.equal(existsSync(names.target), true, 'looking removes nothing');
+  writeFileSync(join(names.target, 'c.txt'), 'work\n');
+  assert.equal((await land(main, names.target, names.branch, signal, true, true)).state, 'uncommitted');
+  g(names.target, 'add', 'c.txt'); g(names.target, 'commit', '-qm', 'work');
+  const kept = await land(main, names.target, names.branch, signal, true, true);
+  assert.deepEqual([kept.state, kept.empty], ['waiting', false]);
+  assert.equal(existsSync(join(names.target, 'c.txt')), true);
+  g(names.target, 'reset', '-q', '--hard', 'HEAD~1');
+  assert.equal((await land(main, names.target, names.branch, signal, true, true)).state, 'landed');
+  assert.equal(existsSync(names.target), false);
+  assert.equal(readFileSync(join(main, 'a.txt'), 'utf8'), 'unfinished edit\n', 'the main folder is untouched');
+});
+
+test('commits already on the server are not new work when the main folder lags behind', async () => {
+  const main = repo('lagging');
+  const remote = join(root, 'lagging.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  const branch = g(main, 'branch', '--show-current').trim();
+  g(main, 'remote', 'add', 'origin', remote); g(main, 'push', '-q', '-u', 'origin', branch);
+  const names = isolationNames('thr_lag001', main, join(root, 'data'));
+  assert.equal((await isolate(main, names.target, names.branch, signal, false)).ok, true);
+  writeFileSync(join(names.target, 'c.txt'), 'work\n'); g(names.target, 'add', 'c.txt'); g(names.target, 'commit', '-qm', 'work');
+  assert.equal((await land(main, names.target, names.branch, signal, true, true)).empty, false, 'not on the server yet');
+  g(names.target, 'push', '-q', 'origin', `HEAD:${branch}`); g(main, 'fetch', '-q');
+  const head = g(main, 'rev-parse', 'HEAD');
+  const done = await land(main, names.target, names.branch, signal, true, true);
+  assert.equal(done.state, 'landed', done.message);
+  assert.equal(existsSync(names.target), false);
+  assert.equal(g(main, 'branch', '--list', names.branch).trim(), '');
+  assert.equal(g(main, 'rev-parse', 'HEAD'), head, 'the main folder did not move');
+});
+
 test('a git failure changes nothing', async () => {
   const main = repo('gitfail');
   const names = isolationNames('thr_gf0001', main, join(root, 'data'));

@@ -510,7 +510,7 @@ export function neighbourNote(neighbours: { id: string; title: string }[]): stri
 // ---------- Isolation of a second thread in a busy folder ----------
 
 export type IsolateResult = { ok: boolean; path: string | null; branch: string | null; base: string | null; message: string; copied: number; setup: string | null };
-export type LandResult = { state: 'landed' | 'waiting' | 'uncommitted' | 'conflict' | 'gone' | 'error'; message: string; commits: number };
+export type LandResult = { state: 'landed' | 'waiting' | 'uncommitted' | 'conflict' | 'gone' | 'error'; message: string; commits: number; /** no work beyond the main folder and its upstream */ empty?: boolean };
 export type Isolation = {
   threadId: string; projectId: string; hostId: string; main: string; copy: string; branch: string; base: string;
   createdAt: number; lastLand: LandResult | null; lastLandAt: number | null;

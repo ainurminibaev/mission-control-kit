@@ -295,20 +295,25 @@ export async function ignoredWork(main: string, copy: string, signal: AbortSigna
  * branch. Conflicts change nothing; any git error changes nothing either.
  * `removeEmpty` false keeps a copy without new commits: its thread may still work there.
  */
-export async function land(main: string, copy: string, branch: string, signal: AbortSignal, removeEmpty = true): Promise<LandResult> {
+export async function land(main: string, copy: string, branch: string, signal: AbortSignal, removeEmpty = true, emptyOnly = false): Promise<LandResult> {
   const out = (state: LandResult['state'], message: string, commits = 0): LandResult => ({ state, message, commits });
   try { await stat(copy); } catch { return out('gone', 'копии уже нет'); }
   const dirty = await git(copy, ['status', '--porcelain'], signal);
   if (dirty === null) return out('error', 'git не ответил в копии — ничего не трогаю');
   if (dirty.trim()) return out('uncommitted', 'в копии есть незакоммиченные правки — сначала закоммитьте законченное');
   const mainBranch = (await git(main, ['branch', '--show-current'], signal))?.trim();
-  if (!mainBranch) return out('waiting', 'основная папка не на ветке (detached) — вливать некуда');
   const mainHead = (await git(main, ['rev-parse', 'HEAD'], signal))?.trim();
   if (!mainHead) return out('error', 'не удалось прочитать HEAD основной папки — ничего не трогаю');
   const count = (await git(copy, ['rev-list', '--count', `${mainHead}..${branch}`], signal))?.trim();
   const ahead = count && /^\d+$/.test(count) ? Number(count) : NaN;
   if (!Number.isFinite(ahead)) return out('error', `не удалось сравнить ветку ${branch} с основной папкой — ничего не трогаю`);
-  if (ahead === 0 && !removeEmpty) return out('waiting', 'новых коммитов нет — копия остаётся, пока тред не в архиве');
+  // The main folder may lag behind the server: commits already in its upstream are not new work.
+  const upstream = (await git(main, ['rev-parse', '--verify', '--quiet', '@{upstream}^{commit}'], signal))?.trim() || null;
+  const unsaved = ahead === 0 || !upstream ? ahead : Number((await git(copy, ['rev-list', '--count', branch, `^${mainHead}`, `^${upstream}`], signal))?.trim() || NaN);
+  if (!Number.isFinite(unsaved)) return out('error', `не удалось сравнить ветку ${branch} с сервером — ничего не трогаю`);
+  const empty = unsaved === 0;
+  if (empty && !removeEmpty) return { ...out('waiting', 'новых коммитов нет — копия остаётся, пока тред не в архиве'), empty };
+  if (emptyOnly && !empty) return { ...out('waiting', `в копии есть новые коммиты: ${unsaved}`), empty };
   const lost = await ignoredWork(main, copy, signal);
   if (lost === null) return out('error', 'git не перечислил игнорируемые файлы копии — ничего не трогаю');
   if (lost.length) return out('uncommitted', `в копии есть игнорируемые файлы, которых нет в основной папке (${lost.slice(0, 10).join(', ')}${lost.length > 10 ? ` и ещё ${lost.length - 10}` : ''}) — перенесите или удалите их, копия оставлена`);
@@ -317,11 +322,19 @@ export async function land(main: string, copy: string, branch: string, signal: A
     const removed = await run(main, ['worktree', 'remove', copy], 60_000, signal);
     if (!removed.ok) return `; копию убрать не удалось: ${removed.err}`;
     const merged = await run(main, ['merge-base', '--is-ancestor', branch, 'HEAD'], 30_000, signal);
+    if (!merged.ok && upstream && (await run(main, ['merge-base', '--is-ancestor', branch, upstream], 30_000, signal)).ok) {
+      // `-d` compares with the lagging local branch and refuses; the exact old value guards against a new commit.
+      const tip = (await git(main, ['rev-parse', '--verify', `refs/heads/${branch}`], signal))?.trim();
+      const dropped = tip && (await run(main, ['merge-base', '--is-ancestor', tip, upstream], 30_000, signal)).ok
+        ? await run(main, ['update-ref', '-d', `refs/heads/${branch}`, tip], 30_000, signal) : null;
+      return dropped?.ok ? '' : `; ветка ${branch} оставлена`;
+    }
     if (!merged.ok) return `; ветка ${branch} оставлена: её коммитов нет в основной ветке`;
     const deleted = await run(main, ['branch', '-d', branch], 30_000, signal);
     return deleted.ok ? '' : `; ветка ${branch} оставлена: ${deleted.err}`;
   };
-  if (ahead === 0) return out('landed', `новых коммитов нет — копия убрана${await remove()}`);
+  if (empty) return out('landed', `новых коммитов нет — копия убрана${await remove()}`);
+  if (!mainBranch) return out('waiting', 'основная папка не на ветке (detached) — вливать некуда');
   const mainDirty = await git(main, ['status', '--porcelain', '--untracked-files=no'], signal);
   if (mainDirty === null) return out('error', 'git не ответил в основной папке — ничего не трогаю');
   if (mainDirty.trim()) return out('waiting', 'в основной папке есть незакоммиченные правки — волью, когда она станет чистой');
@@ -371,8 +384,8 @@ export default experimental_defineHostEntry({
       try { const names = isolationNames(threadId, path, ctx.experimental_paths.dataDir); return await isolate(path, names.target, names.branch, ctx.signal); }
       catch (error) { return { ok: false, path: null, branch: null, base: null, message: String((error as Error).message).slice(0, 300), copied: 0, setup: null }; }
     },
-    land: async ({ path, copy, branch, removeEmpty }, ctx): Promise<LandResult> => {
-      try { return await land(path, copy, branch, ctx.signal, removeEmpty ?? true); }
+    land: async ({ path, copy, branch, removeEmpty, emptyOnly }, ctx): Promise<LandResult> => {
+      try { return await land(path, copy, branch, ctx.signal, removeEmpty ?? true, emptyOnly ?? false); }
       catch (error) { return { state: 'error', message: String((error as Error).message).slice(0, 300), commits: 0 }; }
     },
     pull: async ({ path, apply }, ctx): Promise<PullResult> => {
