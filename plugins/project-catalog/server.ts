@@ -1,4 +1,5 @@
 import { PluginCliError, cliCommand, defineCli, type BbPluginApi } from '@get-bb/plugin-sdk';
+import { LandSweep } from './land-sweep';
 import { z } from 'zod';
 import { hostContract, rpcContract, type Catalog, type ProjectView } from './contract';
 import {
@@ -349,8 +350,13 @@ export default function projectCatalog(bb: BbPluginApi) {
    * running now or in the last 15 minutes. Throws when the list cannot be read: callers then do not pull.
    */
   async function neighbours(threadId: string, hostId: string, path: string) {
+    return neighboursIn(await threadsOn(hostId), threadId, hostId, path);
+  }
+  async function threadsOn(hostId: string): Promise<ThreadRowLite[]> {
     const all = await bb.sdk.threads.list({ archived: false, limit: 500, includeHidden: true, hostId }) as unknown;
-    const rows = (Array.isArray(all) ? all : ((all as { threads?: unknown[] }).threads ?? [])) as ThreadRowLite[];
+    return (Array.isArray(all) ? all : ((all as { threads?: unknown[] }).threads ?? [])) as ThreadRowLite[];
+  }
+  function neighboursIn(rows: ThreadRowLite[], threadId: string, hostId: string, path: string) {
     return rows.filter(row => row.id !== threadId && row.environmentHostId === hostId && row.environmentPath && overlaps(row.environmentPath.replace(/\/+$/, ''), path.replace(/\/+$/, ''))
       && (row.status === 'active' || Date.now() - row.updatedAt < 15 * 60_000))
       .map(row => ({ id: row.id, title: row.title || row.titleFallback || 'без названия', active: row.status === 'active' }));
@@ -502,13 +508,17 @@ export default function projectCatalog(bb: BbPluginApi) {
   }
   const landing = new Set<string>();
   /** `removeEmpty`: a copy without new commits goes only when its thread asked or is archived. */
-  async function tryLand(record: Isolation, reason: string, removeEmpty: boolean): Promise<LandResult> {
+  async function tryLand(record: Isolation, reason: string, removeEmpty: boolean, seen?: ThreadRowLite[]): Promise<LandResult> {
     if (landing.has(record.threadId)) return { state: 'waiting', message: 'вливание уже идёт', commits: 0 };
     landing.add(record.threadId);
     try {
       // Unknown neighbours mean "do not touch": a failed thread list must not merge under a running thread.
       let busy: Awaited<ReturnType<typeof neighbours>> | null = null;
-      try { busy = (await neighbours(record.threadId, record.hostId, record.main)).filter(n => n.active); } catch { busy = null; }
+      // `seen` (one list per pass) may only say "busy"; "free" is always checked again right before the merge.
+      try {
+        busy = seen ? neighboursIn(seen, record.threadId, record.hostId, record.main).filter(n => n.active) : [];
+        if (!busy.length) busy = (await neighbours(record.threadId, record.hostId, record.main)).filter(n => n.active);
+      } catch { busy = null; }
       const result: LandResult = busy === null
         ? { state: 'waiting', message: 'не удалось узнать, кто работает в основной папке — волью позже', commits: 0 }
         : busy.length
@@ -524,19 +534,24 @@ export default function projectCatalog(bb: BbPluginApi) {
       } else {
         await bb.storage.kv.set(`iso:${record.threadId}`, { ...record, lastLand: result, lastLandAt: Date.now() });
       }
-      bb.log.info(`Project Catalog: land ${record.branch} (${reason}): ${result.state} — ${result.message}`);
+      if (result.state !== record.lastLand?.state || result.message !== record.lastLand?.message) bb.log.info(`Project Catalog: land ${record.branch} (${reason}): ${result.state} — ${result.message}`);
       return result;
     } finally { landing.delete(record.threadId); }
   }
   /**
    * Land copies whose work is finished: the thread called project_land, or it is
    * archived or gone. An idle thread between turns is not finished — its copy stays.
-   * Called when threads go idle or are archived, and every 30 minutes.
+   * Called for one project when its thread goes idle or is archived, and for all every 30 minutes.
    */
-  async function landPending(reason: string) {
+  async function landPending(projects: ReadonlySet<string> | null, reason: string) {
+    const lists = new Map<string, Promise<ThreadRowLite[] | undefined>>();
+    const listOnce = (hostId: string) => {
+      if (!lists.has(hostId)) lists.set(hostId, threadsOn(hostId).catch(() => undefined));
+      return lists.get(hostId)!;
+    };
     for (const key of await bb.storage.kv.list('iso:')) {
       const record = await bb.storage.kv.get<Isolation>(key);
-      if (!record) continue;
+      if (!record || (projects && !projects.has(record.projectId))) continue;
       let thread: Awaited<ReturnType<typeof bb.sdk.threads.get>> | null | undefined;
       try { thread = await bb.sdk.threads.get({ threadId: record.threadId }); }
       catch (error) { thread = /not.?found|404/i.test(String(error)) ? null : undefined; }
@@ -544,11 +559,13 @@ export default function projectCatalog(bb: BbPluginApi) {
       const finished = thread === null || Boolean((thread as { archivedAt?: number | null }).archivedAt);
       if (!finished && (!record.landRequested || thread?.status === 'active')) continue;
       if (record.lastLand?.state === 'conflict' && record.lastLandAt && Date.now() - record.lastLandAt < 6 * 60 * 60_000) continue;
-      await tryLand(record, reason, finished).catch(error => bb.log.warn(`Project Catalog: land failed: ${String(error)}`));
+      await tryLand(record, reason, finished, await listOnce(record.hostId)).catch(error => bb.log.warn(`Project Catalog: land failed: ${String(error)}`));
     }
   }
-  bb.events.on('thread.idle', () => { void landPending('тред затих'); });
-  bb.events.on('thread.archived', () => { void landPending('тред в архиве'); });
+  const landSweep = new LandSweep(landPending);
+  bb.onDispose(() => landSweep.stop());
+  bb.events.on('thread.idle', ({ thread }) => landSweep.request('тред затих', thread.projectId));
+  bb.events.on('thread.archived', ({ thread }) => landSweep.request('тред в архиве', thread.projectId));
 
   bb.agents.registerTool({
     name: 'project_isolate',
@@ -626,7 +643,8 @@ export default function projectCatalog(bb: BbPluginApi) {
     await Promise.all([...byHost].map(([hostId, paths]) => host.call('fetch', { paths: paths.slice(0, 100) }, { hostId, timeoutMs: 600_000 })
       .catch(error => bb.log.warn(`Project Catalog: background fetch failed: ${String(error)}`))));
     for (const projectId of recent) await runScan(projectId).catch(() => undefined);
-    await landPending('плановая проверка');
+    landSweep.request('плановая проверка', null);
+    await landSweep.flush();
     if (!cleanupMissing) return;
     for (const item of await worktrees(null, 'exists')) {
       if (item.state !== 'missing' || item.liveThreads > 0 || !online.has(item.hostId)) continue;
