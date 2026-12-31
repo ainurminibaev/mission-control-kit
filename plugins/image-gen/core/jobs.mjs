@@ -64,21 +64,6 @@ export function retentionExpired(job, now, { keepDays = 30 } = {}) {
   return TERMINAL.has(job.state) && now - (job.updatedAt ?? job.createdAt) > keepDays * 86400000;
 }
 
-/** Text appended to every thread's instructions. Different for Codex and others. */
-export function instructionsFor(providerId, { codexDirect = true } = {}) {
-  const common = 'Генерация изображений в BB: плагин image-gen. Не генерируй картинку кодом (SVG/PIL), если просят именно изображение.';
-  const codex = 'Ты Codex со встроенным image_gen: генерируй сам через навык imagegen (встроенный инструмент, не CLI/API fallback), ' +
-    'затем скопируй выбранный файл из $CODEX_HOME/generated_images в рабочую папку проекта. Не создавай треды для генерации. ' +
-    'Каскад: если image_gen недоступен в этой сессии или вернул лимит/ошибку доступа — один раз вызови image_generate с reason=codex_unavailable|codex_limited ' +
-    '(при лимите передай excludeCurrentAccount=true), не повторяй встроенный вызов в цикле.';
-  const other = 'Своего генератора у тебя нет: для новой картинки вызови image_generate, для правки существующей — image_edit (CLI: bb image-gen generate|edit). Он выполнит генерацию Codex на подходящей машине ' +
-    'без новых тредов и положит файлы в указанную папку. Если вернулся jobId без результата — заверши ход: уведомление придёт один раз. ' +
-    'Не повторяй вызов при неизвестном исходе; повтор только по явной просьбе пользователя (image_retry).';
-  if (providerId === 'codex' && codexDirect) return `${common} ${codex}`;
-  if (providerId) return `${common} ${other}`;
-  return `${common} Если ты Codex со встроенным image_gen — ${codex} Иначе — ${other}`;
-}
-
 /** Completion notice with a stable marker so a restart never sends it twice. */
 export function noticeText(job) {
   const marker = `[image-gen:${job.id}:${job.state}]`;

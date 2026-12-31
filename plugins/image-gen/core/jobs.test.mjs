@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { candidates, afterAttempt, requestKey, instructionsFor, notifyJob, retentionExpired } from './jobs.mjs';
+import { candidates, afterAttempt, requestKey, notifyJob, retentionExpired } from './jobs.mjs';
 
 const ex = [
   { id: 'server:codex', hostId: 'server', name: 'Server', backend: 'codex', accountGroup: 'chatgpt-A', tier: 0, ready: true },
@@ -38,14 +38,6 @@ test('idempotency key ignores nothing relevant and honours client keys', () => {
   assert.equal(a, requestKey({ threadId: 't', prompt: 'cat' }));
   assert.notEqual(a, requestKey({ threadId: 't', prompt: 'dog' }));
   assert.equal(requestKey({ threadId: 't', clientKey: 'k', prompt: 'cat' }), requestKey({ threadId: 't', clientKey: 'k', prompt: 'dog' }));
-});
-
-test('instructions differ for Codex and other providers', () => {
-  assert.match(instructionsFor('codex'), /встроенным image_gen/);
-  assert.match(instructionsFor('codex'), /Каскад/);
-  assert.doesNotMatch(instructionsFor('claude-code'), /генерируй сам/);
-  assert.match(instructionsFor('claude-code'), /image_generate/);
-  assert.match(instructionsFor(null), /Если ты Codex/);
 });
 
 function fakes() {

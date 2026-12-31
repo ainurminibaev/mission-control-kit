@@ -77,18 +77,15 @@ function world({ machines = ['hub', 'mac'], codexOn = machines, settings = {}, k
     stop: () => { ac.abort(); terminals.forEach(t => t.child.kill('SIGKILL')); } };
 }
 
-test('thread list is read once, new threads come from events', async () => {
+test('threads are not listed and nothing is added to their instructions; the rule is in the descriptions', async () => {
   const w = world();
   try {
     await new Promise(r => setTimeout(r, 5600)); // one more pass of the 5 s loop
-    assert.equal(w.listCalls(), 1, 'the slow list must not be polled');
-    const forCodex = w.instructions()({ threadId: 't_codex' });
-    const unknown = w.instructions()({ threadId: 't_new' });
-    assert.notDeepEqual(forCodex, unknown);
-    w.emit('thread.created', { thread: { id: 't_new', providerId: 'codex' } });
-    assert.deepEqual(w.instructions()({ threadId: 't_new' }), forCodex);
-    w.emit('thread.active', { thread: { id: 't_new', providerId: 'claude-code' } });
-    assert.deepEqual(w.instructions()({ threadId: 't_new' }), w.instructions()({ threadId: 't_claude' }));
+    assert.equal(w.listCalls(), 0, 'the slow list must not be read');
+    assert.equal(w.instructions(), undefined);
+    assert.match(w.tools.image_generate.description, /do not draw it in code.*Codex.*built-in/);
+    const skill = readFileSync(new URL('../skills/image-gen/SKILL.md', import.meta.url), 'utf8');
+    assert.match(skill.match(/^description: (.*)$/m)[1], /не рисуй её кодом.*Codex.*image_generate/);
   } finally { w.stop(); }
 });
 
@@ -220,16 +217,6 @@ test('BB server restart during generation: finishes without a second generation'
     assert.equal(s.state, 'completed', JSON.stringify(s));
     assert.equal(w2.codexRuns().length, 1, 'no second generation after restart');
   } finally { w2.stop(); }
-});
-
-test('instructions: Codex thread generates itself, Claude thread uses image_generate/image_edit', async () => {
-  const w = world();
-  try {
-    await delay(5500); // provider cache refresh
-    assert.match(w.instructions()({ threadId: 't_codex' }), /встроенным image_gen/);
-    assert.match(w.instructions()({ threadId: 't_claude' }), /image_edit/);
-    assert.doesNotMatch(w.instructions()({ threadId: 't_claude' }), /генерируй сам/);
-  } finally { w.stop(); }
 });
 
 test('CLI: bb image-gen services / generate', async () => {

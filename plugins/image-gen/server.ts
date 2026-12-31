@@ -4,13 +4,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { basename, extname, join } from 'node:path';
 import { z } from 'zod';
 import { hostContract, rpcContract, generateSchema, editSchema } from './contract.js';
-import { candidates, afterAttempt, requestKey, instructionsFor, notifyJob, retentionExpired, missingHint, ACTIVE, TERMINAL } from './core/jobs.mjs';
+import { candidates, afterAttempt, requestKey, notifyJob, retentionExpired, missingHint, ACTIVE, TERMINAL } from './core/jobs.mjs';
 import { openaiImages } from './core/api.mjs';
 
 const CHUNK = 1024 * 1024;
 const ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
 const API_EXECUTOR = 'server:openai';
-const PROVIDERS_REFRESH_MS = 10 * 60_000;
 
 export default function plugin(bb: any) {
   const settings = bb.settings.define({
@@ -25,7 +24,6 @@ export default function plugin(bb: any) {
   });
   const host = bb.hosts.experimental_client({ contract: hostContract });
   const kv = bb.storage.kv;
-  const providerCache = new Map<string, string>();
   const runningApi = new Set<string>();
   const save = async (job: any) => { job.updatedAt = Date.now(); await kv.set('job:' + job.id, job); return job; };
   const jobs = async () => (await Promise.all((await kv.list('job:')).map((k: string) => kv.get(k)))).filter(Boolean) as any[];
@@ -34,7 +32,6 @@ export default function plugin(bb: any) {
   async function callerOf(threadId?: string) {
     if (!threadId) return { hostId: null, providerId: null };
     const d = await bb.sdk.threads.get({ threadId }); const t = d.thread ?? d;
-    if (t.providerId) providerCache.set(threadId, t.providerId);
     const env = t.environmentId ? await bb.sdk.environments.get({ environmentId: t.environmentId }) : null;
     return { hostId: env?.hostId ?? env?.environment?.hostId ?? null, providerId: t.providerId ?? null };
   }
@@ -263,7 +260,7 @@ export default function plugin(bb: any) {
   });
 
   const tools: [string, string, any, (i: any, c: any) => any][] = [
-    ['image_generate', 'Generate image(s) and save them to outputDir on your machine (Codex built-in image_gen on the best machine; paid API only if enabled). Waits up to waitSeconds; otherwise returns jobId and one notification arrives later. Never call again for the same request.', generateSchema, generate],
+    ['image_generate', 'When asked for a picture, do not draw it in code (SVG/PIL): Codex tries its built-in image_gen first, every other agent calls this tool. Generate image(s) and save them to outputDir on your machine (Codex built-in image_gen on the best machine; paid API only if enabled). Waits up to waitSeconds; otherwise returns jobId and one notification arrives later. Never call again for the same request.', generateSchema, generate],
     ['image_edit', 'Edit an existing image by instruction (background, objects, style, lighting); extra references optional. Result is a new file in outputDir; the original is never overwritten.', editSchema, edit],
     ['image_status', 'Read an image job once (on user request or after its notification). Never poll in a loop.', rpcContract.status.input, status],
     ['image_cancel', 'Cancel an image job; no fallback is started.', rpcContract.cancel.input, cancel],
@@ -273,7 +270,6 @@ export default function plugin(bb: any) {
   for (const [name, description, parameters, execute] of tools)
     bb.agents.registerTool({ name, description, parameters, async execute(input: any, ctx: any) { return JSON.stringify(await execute(input, ctx)); } });
 
-  bb.agents.contributeInstructions(({ threadId }: any) => instructionsFor(providerCache.get(threadId) ?? null));
 
   const usage = 'bb image-gen generate --prompt "..." [--out <dir>] [--ref <file>]... [--count N] [--size WxH]\n' +
     'bb image-gen edit --image <file> --prompt "..." [--out <dir>]\nbb image-gen status|cancel <jobId>\nbb image-gen services';
@@ -326,12 +322,6 @@ export default function plugin(bb: any) {
     }
   } });
 
-  // Events keep the thread's provider current; the list only fills the gaps after a start.
-  // It is a slow query on the BB server: never read it on every pass of the loop below.
-  let providersAt = 0;
-  function rememberProvider(t: any) { if (t?.id && t.providerId) providerCache.set(t.id, t.providerId); }
-  for (const event of ['thread.created', 'thread.active']) bb.events.on(event as any, ({ thread }: any) => rememberProvider(thread));
-
   bb.background.service('image-notices-and-retention', { async start(signal: AbortSignal) {
     while (!signal.aborted) {
       try {
@@ -342,11 +332,6 @@ export default function plugin(bb: any) {
             if (job.jobDir && job.executorId !== API_EXECUTOR) await host.call('cleanup', { jobDir: job.jobDir }, { hostId: hostOf(job.executorId) }).catch(() => null);
             await kv.delete('job:' + job.id);
           }
-        }
-        if (now - providersAt >= PROVIDERS_REFRESH_MS) {
-          const list = await bb.sdk.threads.list({ archived: false, limit: 200 }).catch(() => null);
-          if (list) providersAt = now;
-          for (const t of list?.threads ?? list?.items ?? (Array.isArray(list) ? list : [])) rememberProvider(t);
         }
       } catch (error) { bb.log.warn(String(error)); }
       try { await delay(5000, undefined, { signal }); } catch { break; }
