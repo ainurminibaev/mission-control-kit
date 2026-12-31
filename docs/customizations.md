@@ -544,6 +544,27 @@ sidebar.threadListProvider '"thread-list/thread-list"'` или
 Кнопки привязаны к штатному заголовку Navigation; если его разметка изменится,
 выбор остаётся доступен в Settings → Appearance → Sidebar и через CLI.
 
+С версии 0.2.24 (`plugins/machine-tabs/lib/native-list-adapter.ts`, `app.tsx`)
+Machine Tabs поддерживает оба формата встроенного бандла `thread-list`:
+прежний V1 (BB ≤ 0.52.0: `definePluginApp` и `slots.experimental_threadList`) и
+новый `plugin.1` (BB ≥ 0.52.1: замороженный дескриптор с `apply(ctx)` и
+`ctx.threadsView.list.add`). Для `plugin.1` устанавливается идемпотентный мост
+на `globalThis.__bbPluginRuntime.useAppContext` через React Context (вне
+встроенных списков Machine Tabs возвращает штатный контекст BB без изменений),
+переводящий `thread-list/layout` (`current`/`set`/`reset` и событие `changed`)
+через обёрнутые `useRpc`/`useRealtime` (сохраняются автоматический порядок
+проектов и хронологический блок «Last 5»), а сервисы `@bb/threads`,
+`@bb/thread-sections`, `@bb/projects`, `@bb/environments`, `@bb/hosts`,
+`@bb/composer` и `@bb/navigate` — в вызовы V1 `useSdk()` и `useBbNavigate()`.
+Также нормализуются пропы `experimental_scrollElement → scrollElement` и
+`isCompactViewport ?? null`, иначе виртуализация BB 0.52.1 падает или не
+монтирует секции. При неизвестном формате выводится понятная ошибка и кнопка
+«Switch to Classic list» для переключения на штатный список.
+Опирается на формат встроенного `thread-list/dist/app.js` в BB 0.52.0 и 0.52.1
+(`__bbPluginRuntime.useAppContext`, `apply`, `threadsView.list.add`, контракты
+`thread-list/layout` и `@bb/*`, проп `scrollElement`).
+Тест: `node --test plugins/machine-tabs/tests/native-list-adapter.test.mjs`.
+
 ## Индикаторы usage
 
 Для общего обзора расхода подключённых машин используется `Usage` (`usage`),

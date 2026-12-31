@@ -151,3 +151,10 @@ RPC agent-roster 0.5.0 `roster_list`, поля `kind` и `active.threadId` дл�
 `active.kind=thread`. При недоступности плагина действует обычный порядок.
 Тест — `tests/project-roles.test.mjs`. В «Last 5» стрелка раскрытого родителя
 появляется поверх счётчика при наведении. Обновление — `bb plugin update machine-tabs`.
+
+Machine Tabs 0.2.24 поддерживает оба формата встроенного бандла `thread-list`:
+прежний V1 (`definePluginApp` / `slots.experimental_threadList`, BB ≤ 0.52.0) и
+новый `plugin.1` (`apply(ctx)` / `threadsView.list.add` + `useAppContext()` с
+сервисами `thread-list/layout` и `@bb/*`, BB ≥ 0.52.1). При неизвестном формате
+бандла показывается понятная ошибка и кнопка «Switch to Classic list» для
+быстрого возврата к штатному списку BB. Тест — `tests/native-list-adapter.test.mjs`.

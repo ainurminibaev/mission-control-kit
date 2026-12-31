@@ -41,6 +41,14 @@ import { FILTER_PICKER_CSS, FilterPicker, type FilterOption } from "./lib/filter
 import { textMatches } from "./lib/text-match";
 import { installSidebarView } from "./lib/sidebar-view";
 import { waitForThreadListBundle } from "./lib/thread-list-bundle";
+import {
+  createNativeAppContext,
+  dispatchLayoutChanged,
+  extractThreadListComponent,
+  installUseAppContextBridge,
+  normalizePlugin1ListProps,
+  type RpcClient,
+} from "./lib/native-list-adapter";
 import { loadToken } from "./lib/load-token";
 import { LOGO_INK, useLogoMasks } from "./lib/logo-tone";
 import { SearchExtras, SearchSettings, type SearchOptions } from "./lib/thread-search";
@@ -537,12 +545,6 @@ function readModuleUrl(): unknown {
 /** Loads run one at a time: each swaps the shared SDK while its bundle evaluates. */
 let loadQueue: Promise<unknown> = Promise.resolve();
 
-/** Accepts any registration call and ignores it. */
-function swallow(): unknown {
-  const fn = () => undefined;
-  return new Proxy(fn, { get: () => swallow(), apply: () => undefined });
-}
-
 async function loadNativeList(
   bundle: ThreadListBundle,
   kind: ListKind,
@@ -722,35 +724,49 @@ async function loadNativeList(
     globals.__bbPluginRuntime = runtime;
   }
 
-  const setup = setups.get(module.default);
-  if (!setup) throw new Error("Could not read bb's thread list bundle.");
+  const { component: RawComponent, format } =
+    extractThreadListComponent<ThreadListComponent>(module.default, setups);
 
-  let component: ThreadListComponent | null = null;
-  setup(
-    new Proxy(
-      {},
-      {
-        get: (_target, key) =>
-          key === "slots"
-            ? new Proxy(
-                {},
-                {
-                  get: (_slots, slot) =>
-                    slot === "experimental_threadList"
-                      ? (registration: { component: ThreadListComponent }) => {
-                          component = registration.component;
-                        }
-                      : swallow(),
-                },
-              )
-            : swallow(),
-      },
-    ),
-  );
-  if (component === null) {
-    throw new Error("bb's thread list did not register a list.");
+  if (format === "v1") {
+    return RawComponent;
   }
-  return component;
+
+  const bridge = installUseAppContextBridge(runtime);
+  const Provider = bridge.Context.Provider as ComponentType<{
+    value: unknown;
+    children?: unknown;
+  }>;
+  const useListRpc = wrapped.useRpc as () => RpcClient;
+  const useListRealtime = wrapped.useRealtime as (
+    channel: string,
+    handler: (payload: unknown) => void,
+  ) => void;
+
+  return function Plugin1NativeList(listProps: PluginThreadListProps) {
+    const sdk = useSdk() as unknown as AnyRecord;
+    const navigate = useBbNavigate() as unknown as AnyRecord;
+    const rpc = useListRpc();
+    const listenersRef = useRef<Map<string, Set<(payload: unknown) => void>>>(
+      new Map(),
+    );
+    useListRealtime("preferences", (payload: unknown) => {
+      dispatchLayoutChanged(listenersRef, payload);
+    });
+    const refs = useRef({ sdk, navigate, rpc });
+    refs.current = { sdk, navigate, rpc };
+    const appContext = useMemo(
+      () => createNativeAppContext(refs, listenersRef),
+      [],
+    );
+    const normalizedProps = normalizePlugin1ListProps(
+      listProps as unknown as AnyRecord,
+    ) as unknown as PluginThreadListProps;
+    return (
+      <Provider value={appContext}>
+        <RawComponent {...normalizedProps} />
+      </Provider>
+    );
+  };
 }
 
 function useNativeListBundle() {
@@ -1859,9 +1875,22 @@ function MachineThreadList(props: PluginThreadListProps) {
       </div>
       </ProjectBadges.Provider></RowInside.Provider></RowThreads.Provider></ProjectRoleRanks.Provider>
     ) : error ? (
-      <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
-        Machine Tabs could not load bb’s thread list. {error}
-      </p>
+      <div role="status" className="px-3 py-2 text-xs text-muted-foreground space-y-2">
+        <p>Machine Tabs could not load bb’s thread list. {error}</p>
+        <button
+          type="button"
+          onClick={() => {
+            void fetch("/api/v1/plugins/machine-tabs/http/sidebar-view", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ view: "classic" }),
+            });
+          }}
+          className="inline-flex items-center rounded-md border border-border px-2 py-1 text-xs text-sidebar-foreground hover:bg-state-hover"
+        >
+          Switch to Classic list
+        </button>
+      </div>
     ) : (
       <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
         Waiting for bb’s thread list…
