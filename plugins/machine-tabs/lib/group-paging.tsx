@@ -1,8 +1,14 @@
 import { projectRolesFirst } from "./project-roles";
-import { createContext, createElement, useContext, useMemo, useId, useState } from "react";
+import { createContext, createElement, useContext, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from "react";
 import type { ComponentType } from "react";
+import { GroupPagesContext } from "./paged-list";
+import { PAGE_SIZE } from "./paged-threads";
 
 export const ProjectRoleRanks = createContext<Record<string, number>>({});
+/** Set inside a paged list: lists nested in its rows (a worktree's threads) have all they show. */
+const InsidePage = createContext(false);
+/** How often a list may ask on its own for one page: several threads can share one row. */
+const AUTO_TRIES = 3;
 const ProjectPage = createContext<{ firstKey: string; size: number } | null>(null);
 
 function ProjectItems({ Component, nativeProps }: { Component: ComponentType<any>; nativeProps: Props }) {
@@ -13,7 +19,6 @@ function ProjectItems({ Component, nativeProps }: { Component: ComponentType<any
   return <ProjectPage.Provider value={page}>{createElement(Component, { ...nativeProps, items: ordered.items })}</ProjectPage.Provider>;
 }
 
-const PAGE_SIZE = 5;
 type Props = Record<string, any>;
 type JsxFactory = (type: any, props: any, key?: any) => any;
 
@@ -31,7 +36,35 @@ function PagedList({ Component, nativeProps, pinned }: {
   const count = items.length;
   const project = useContext(ProjectPage);
   const firstPage = project && items[0] === project.firstKey ? project.size : PAGE_SIZE;
-  const visible = Math.min(firstPage + limit - PAGE_SIZE, count);
+  const wanted = firstPage + limit - PAGE_SIZE;
+  const visible = Math.min(wanted, count);
+  // Rows of this group that bb has and the browser does not, when the list loads in pages.
+  const pages = useContext(GroupPagesContext);
+  const root = useRef<HTMLDivElement>(null);
+  const [group, setGroup] = useState<string | null>(null);
+  const nested = useContext(InsidePage);
+  // A list of sections ("Last 5" sits in one) has no threads of its own: the list inside pages them.
+  const sections = !pinned && typeof items[0] === "string" && items[0].startsWith("section:");
+  const groupOf = nested || sections ? undefined : pages?.groupOf;
+  useLayoutEffect(() => {
+    if (pinned || !groupOf) return;
+    setGroup(groupOf(root.current?.closest("[data-sidebar-visibility-group]")?.getAttribute("data-sidebar-visibility-group") ?? null));
+  }, [pinned, groupOf]);
+  const paged = pages !== null && !nested && !sections && group !== null ? { ...pages, group } : null;
+  const missing = paged ? paged.missing(paged.group) : 0;
+  const loading = paged !== null && paged.loading(paged.group);
+  const failed = paged !== null && paged.failed(paged.group);
+  const total = count + (missing ?? 0);
+  const short = wanted > count && (missing ?? 0) > 0;
+  const askMore = short && !loading && !failed && paged !== null && paged.visible(paged.group);
+  const more = useRef<() => void>(() => undefined);
+  more.current = () => { if (paged) paged.more(paged.group); };
+  const tries = useRef({ wanted: 0, left: 0 });
+  useEffect(() => {
+    if (!askMore) return;
+    if (tries.current.wanted !== wanted) tries.current = { wanted, left: AUTO_TRIES };
+    if (tries.current.left-- > 0) more.current();
+  }, [askMore, count, wanted]);
   const pagedProps = pinned
     ? {
         ...nativeProps,
@@ -44,11 +77,13 @@ function PagedList({ Component, nativeProps, pinned }: {
           ? new Set([...nativeProps.alwaysMountedKeys].filter((key) => items.slice(0, visible).includes(key)))
           : undefined };
   return (
-    <div data-machine-tabs-page="">
-      <div id={id}>{createElement(Component, pagedProps)}</div>
-      {count > firstPage ? (
+    <div data-machine-tabs-page="" ref={root}>
+      <div id={id}><InsidePage.Provider value={nested || !sections}>{createElement(Component, pagedProps)}</InsidePage.Provider></div>
+      {total > firstPage ? (
         <div className="machine-tabs-pager">
-          {visible < count ? (
+          {short && loading ? <span role="status">Загружаю…</span> : short && failed ? (
+            <button type="button" onClick={() => more.current()}>Не загрузилось. Повторить</button>
+          ) : visible < total ? (
             <button type="button" aria-controls={id}
               onClick={() => setLimit(limit + PAGE_SIZE)}>
               <span aria-hidden="true">↓</span> Показать ещё
@@ -61,7 +96,7 @@ function PagedList({ Component, nativeProps, pinned }: {
             </button>
           ) : null}
           <span className="machine-tabs-page-count" aria-live="polite">
-            {visible} / {count}
+            {missing === null ? visible : `${visible} / ${total}`}
           </span>
         </div>
       ) : null}

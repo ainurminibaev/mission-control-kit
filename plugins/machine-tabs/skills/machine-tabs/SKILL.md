@@ -44,9 +44,20 @@ Each filter is a chip with its own list (no system select): choices are sorted
 by the threads they would leave, each with its count, and a search field
 appears when there are eight or more. The funnel is hidden until the search
 field is hovered or focused, and stays visible while a filter is on.
-Thread search, archive title search and the filter lists also match across
-alphabets by transliteration ("маруся" finds `marusya`); message-text search
-is BB's own and does not.
+Titles of active threads and the filter lists also match across alphabets by
+transliteration ("маруся" finds `marusya`). Everything else is one request to
+BB's own search (titles and message text, from two characters on): it has no
+transliteration, and is asked again in the other keyboard layout only when
+nothing was found. Message text is on by default; "Включая архив" adds archived
+threads, which are never downloaded as a whole.
+
+Since 0.3.0 the list loads in pages when BB's experiment `sidebarPagination` is
+on (`bb settings experiment`) and threads are grouped by project: the 50 most
+recent root threads, an index of IDs and exact counts from the plugin's server
+(`sidebar_index`), and the missing rows by ID for the groups on screen. Without
+the experiment, in other groupings, or when the index fails, the list loads
+whole as before. Other plugins and BB itself may still request the whole list
+on the same page.
 
 The plugin setting `rowMark` chooses the mark before a thread title: `project`
 (the project's image or letters), `topic` (the guessed topic's icon) or `ask`

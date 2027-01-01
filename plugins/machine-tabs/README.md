@@ -9,7 +9,7 @@ to see only its threads, with BB's grouping, sorting and menus unchanged.
   and synced to every window.
 - **Two-level grouping**: Group by / Then by (Project, Machine, Day, None) and
   sort (Last updated, Created, Name). Project groups follow their latest activity.
-- **Search** over thread titles and group headers, ignoring case, a wrong RU/EN
+- **Search** over thread titles, group headers and message text, ignoring case, a wrong RU/EN
   keyboard layout and the alphabet (`маруся` finds `marusya`).
 - **Filters** by topic and project with counts ("7 of 24"), combined with the
   tab and the search.
