@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "version": "v1.71.0",
+  "title": "Патч Queue для BB 0.52.1 и обновления Freehand",
+  "steps": [
+    {
+      "id": "bundle",
+      "title": "Полный набор компонентов bb-config",
+      "component": "bb-config",
+      "where": "server",
+      "kind": "bundle",
+      "rerun": "Безопасно: установленное и актуальное только проверяется; повтор доделывает остаток после сбоя.",
+      "rollback": "Компонент, который не нужен, исключите командой python3 scripts/bundle.py exclude <id> и удалите штатно (bb plugin remove <id>); прежнюю версию собственного плагина ставит предыдущий релиз."
+    },
+    {
+      "id": "cliproxyapi-gemini",
+      "title": "CLIProxyAPI 8.1.18 — локальный OpenAI-шлюз к Gemini по подписке Antigravity (127.0.0.1:8317)",
+      "component": "cliproxyapi",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "test",
+        "-f",
+        "/etc/systemd/system/cliproxyapi.service"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/cliproxyapi.py",
+        "--apply"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/cliproxyapi.py",
+        "--check"
+      ],
+      "rerun": "Повторный запуск безопасен: бинарь проверяется по версии, существующий ключ и server-id сохраняются, OAuth-файл в /var/lib/cliproxyapi/auth/ обновляется только при изменении refresh_token или аккаунта в токене agy, systemd-юниты (cliproxyapi.service и cliproxyapi-token-sync.{path,service}) сверяются и перечитываются идемпотентно.",
+      "rollback": "systemctl disable --now cliproxyapi cliproxyapi-token-sync.path && rm -f /etc/systemd/system/cliproxyapi.service /etc/systemd/system/cliproxyapi-token-sync.path /etc/systemd/system/cliproxyapi-token-sync.service && systemctl daemon-reload. При необходимости удалить /usr/local/lib/cliproxyapi, /etc/cliproxyapi и /var/lib/cliproxyapi; вход agy не затрагивается."
+    },
+    {
+      "id": "core-queue-0521",
+      "title": "Патч Queue для BB 0.52.1 (ручное раскрытие панели)",
+      "component": "voice-mode-keeper",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/apply_core_queue_collapsed.py",
+        "--applicable"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/apply_core_queue_collapsed.py",
+        "--apply"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/apply_core_queue_collapsed.py",
+        "--check"
+      ],
+      "rerun": "Безопасно: скрипт находит единственный исходный или исправленный якорь и сверяет SHA-256 трёх файлов; уже исправленный релиз не перезаписывается.",
+      "rollback": "python3 scripts/apply_core_queue_collapsed.py --revert — возвращает JS, gzip и Brotli из резервной копии с проверкой SHA-256.",
+      "after": [
+        "voice-mode-keeper-0218"
+      ]
+    },
+    {
+      "id": "freehand-acp",
+      "title": "Freehand ACP (freehand-acp-shim + закреплённый Freehand с ACP)",
+      "component": "freehand-acp",
+      "where": "executors",
+      "kind": "command",
+      "applies": [
+        "sh",
+        "-c",
+        "test -e \"$HOME/.local/bin/freehand-acp-shim\""
+      ],
+      "apply": [
+        "python3",
+        "plugins/freehand-acp/install.py",
+        "--apply"
+      ],
+      "verify": [
+        "python3",
+        "plugins/freehand-acp/install.py",
+        "--check"
+      ],
+      "rerun": "Безопасно: если закреплённый коммит Freehand и freehand-acp-shim уже стоят и совпадают по SHA, --apply ничего не перезаписывает.",
+      "rollback": "Удалите ~/.local/bin/freehand-acp-shim, при необходимости выполните `uv tool uninstall freehand-ai`, а на сервере BB уберите запись `freehand-codex` / `freehand-gemini` из `bb plugin config provider-acp set customAgents`."
+    },
+    {
+      "id": "freehand-icons",
+      "title": "Freehand — иконки провайдеров, версия и обновление Freehand на машинах",
+      "component": "freehand-icons",
+      "where": "server",
+      "kind": "command",
+      "applies": [
+        "{python}",
+        "scripts/updates.py",
+        "require-plugin",
+        "freehand-icons"
+      ],
+      "apply": [
+        "bb",
+        "plugin",
+        "install",
+        "--yes",
+        "git:https://github.com/ainurminibaev/bb-config.git@semver:freehand-icons/:>=0.2.0 <1.0.0"
+      ],
+      "verify": [
+        "bb",
+        "plugin",
+        "source",
+        "freehand-icons"
+      ],
+      "rerun": "Безопасно: уже установленный плагин остаётся, настройки provider-acp не меняются.",
+      "rollback": "Выполните `bb plugin uninstall freehand-icons` — BB вернёт стандартную иконку ACP. Сам Freehand на машинах не трогается."
+    },
+    {
+      "id": "retire-offline-quiet",
+      "title": "Убрать Offline Quiet: предупреждение «машина офлайн» теперь выключается штатно в BB 0.52",
+      "component": "offline-quiet",
+      "where": "server",
+      "kind": "command",
+      "requiresPlugins": [],
+      "applies": [
+        "{python}",
+        "scripts/offline_quiet_retire.py",
+        "applicable"
+      ],
+      "apply": [
+        "{python}",
+        "scripts/offline_quiet_retire.py",
+        "apply"
+      ],
+      "verify": [
+        "{python}",
+        "scripts/offline_quiet_retire.py",
+        "check"
+      ],
+      "rerun": "Безопасно: машины, у которых предупреждение уже выключено, не трогаются; если плагина нет, ничего не делается. На BB старше 0.52.0 шаг не применяется, плагин остаётся.",
+      "rollback": "Вернуть предупреждение: bb machine set <машина> --warn-when-offline default. Вернуть плагин: bb plugin install из предыдущего тега набора (plugins/offline-quiet)."
+    },
+    {
+      "id": "voice-mode-keeper-0218",
+      "title": "Plugin Keeper 0.2.18 — разовый сбой проверки больше не показывает ложное предупреждение о Voice Mode",
+      "component": "voice-mode-keeper",
+      "where": "server",
+      "kind": "local-plugin",
+      "plugin": "voice-mode-keeper",
+      "requiresPlugins": [],
+      "rerun": "Безопасно: шаг сверяет версию и источник Keeper; совпадающая установка не переставляется.",
+      "rollback": "Переустановить Plugin Keeper из папки предыдущего выпуска набора (bb plugin install path:<выпуск>/plugins/voice-mode-keeper --yes)."
+    }
+  ]
+}
