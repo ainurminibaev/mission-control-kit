@@ -5711,6 +5711,20 @@ Telegram» (проект bb-config, `17 10 */3 * *` Europe/Moscow — раз в 
 переменные в списках `SOURCES`/`SAFE_ENV`) или вручную
 `bb automation create --project <bb-config> --name "Разбор обновлений BB → предложения в Telegram" --cron "17 10 */3 * *" --timezone Europe/Moscow --script-file scripts/bb_update_watch.py --interpreter python3 --timeout 2m --working-directory automation-storage --env-json '{"BB_UPDATE_WATCH_THREAD":"<thr>"}'`.
 
+## BB 0.52.1: разбор и решения (1 января 2027)
+
+Владелец выбрал три пункта:
+
+1. **Эксперимент `storedTimeline` («Faster timelines») включён**: BB хранит ленту треда
+   готовой. Проверено на шести тредах (Claude Code, Codex, каскад): строки ленты с ним и
+   без него совпали. Включить или выключить: `bb settings experiment storedTimeline true|false`.
+2. **Патч Queue для 0.52.1** сохранён в main (раздел «панель Queue», шаг `core-queue-0521`).
+3. **Приложение BB на Mac** обновить до 0.52.1 или новее: в 0.52.0 и старше ссылка из треда
+   могла открыть чужой сайт в окне BB и выполнить команды. Ждёт, пока Mac будет на связи.
+
+Не брали: `mcpGateway` (проба; это делает `tool-catalog`). `reasoningSlider` уже включён.
+Расписание разбора обновлений переведено на новый тред: прежний был в архиве, `tell` падал с 409.
+
 ## BB 0.52.0: что забрали из штатного (17 декабря 2026)
 
 Разбор обновления BB 0.52.0 (порядок — `docs/bb-update-review.md`), владелец выбрал три пункта:
