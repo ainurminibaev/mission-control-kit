@@ -1,18 +1,18 @@
 {
-  "bbVersion": "0.52.0",
-  "file": "app/dist/assets/thread-detail-CkBbX2md.js",
+  "bbVersion": "0.52.1",
+  "file": "app/dist/assets/thread-detail-DBnraNi3.js",
   "gzipLevel": 9,
   "brotliQuality": 10,
   "originalSha256": {
-    "thread-detail-CkBbX2md.js": "b37e3e11d6820c8bc9c357947578418aea285cd22e53dfdeac90397e6963e80e",
-    "thread-detail-CkBbX2md.js.gz": "357087a94118b73ff862590c692b9566b172580dcc3b46df1495b81bc5bc19fa",
-    "thread-detail-CkBbX2md.js.br": "7900b8d8937e3233d9af21360e708f755dc8ac5aa84209de589133a49ef77c0b"
+    "thread-detail-DBnraNi3.js": "ff0b5001556a18061d4363b5669e84bd6485450820a303518ff0e354f4d59822",
+    "thread-detail-DBnraNi3.js.gz": "c3db052999d4c7f0241bbcab346b34c3c322be3ba7fa1f739d0f92c8d03665e3",
+    "thread-detail-DBnraNi3.js.br": "567e1103e878dfe09883df09496e506a83e33f1071a9fdfc1e00b6b1e601b421"
   },
-  "anchor": "var GY=Bi(new Map),KY=Bi(new Map);function qY(e,t){return e.some(e=>t.has(e.id))}function JY(e,t,n,r,i=!0){if(n===(i!==e.has(t)))return e;let a=new Map(e);return n===i?a.delete(t):a.set(t,new Set((r??[]).map(e=>e.id))),a}function YY(e,t,n){let r=e.get(t);if(r===void 0)return e;if(!qY(n,r)){let n=new Map(e);return n.delete(t),n}if(n.every(e=>r.has(e.id)))return e;let i=new Map(e);return i.set(t,new Set([...r,...n.map(e=>e.id)])),i}function XY(e,t,n){let r=e.get(t);return r===void 0||n!==null&&!qY(n,r)}function ZY(e){let t=(0,Z.c)(13),{threadId:n,queuedMessages:r}=e,i=!Sn(),[a,o]=Pi(i?GY:KY),s;t[0]!==i||t[1]!==r||t[2]!==o||t[3]!==n?(s=e=>{o(t=>JY(t,n,e,r,i))},t[0]=i,t[1]=r,t[2]=o,t[3]=n,t[4]=s):s=t[4];let c=s,l,u;t[5]!==r||t[6]!==o||t[7]!==n?(l=()=>{r!==null&&o(e=>YY(e,n,r))},u=[r,o,n],t[5]=r,t[6]=o,t[7]=n,t[8]=l,t[9]=u):(l=t[8],u=t[9]),(0,Y.useEffect)(l,u);let d=XY(a,n,r)?i:!i,f;return t[10]!==c||t[11]!==d?(f=[d,c],t[10]=c,t[11]=d,t[12]=f):f=t[12],f}",
-  "replacement": "var KY=Bi(new Map);function JY(e,t,n,r,i=!0){if(n===(i!==e.has(t)))return e;let a=new Map(e);return n===i?a.delete(t):a.set(t,new Set((r??[]).map(e=>e.id))),a}function ZY(e){let t=(0,Z.c)(7),{threadId:n,queuedMessages:r}=e,[a,o]=Pi(KY),s;t[0]!==r||t[1]!==o||t[2]!==n?(s=e=>{o(t=>JY(t,n,e,r,!1))},t[0]=r,t[1]=o,t[2]=n,t[3]=s):s=t[3];let c=a.has(n),l;return t[4]!==s||t[5]!==c?(l=[c,s],t[4]=s,t[5]=c,t[6]=l):l=t[6],l}",
+  "anchor": "var QY=Ui(new Map),$Y=Ui(new Map);function eX(e,t){return e.some(e=>t.has(e.id))}function tX(e,t,n,r,i=!0){if(n===(i!==e.has(t)))return e;let a=new Map(e);return n===i?a.delete(t):a.set(t,new Set((r??[]).map(e=>e.id))),a}function nX(e,t,n){let r=e.get(t);if(r===void 0)return e;if(!eX(n,r)){let n=new Map(e);return n.delete(t),n}if(n.every(e=>r.has(e.id)))return e;let i=new Map(e);return i.set(t,new Set([...r,...n.map(e=>e.id)])),i}function rX(e,t,n){let r=e.get(t);return r===void 0||n!==null&&!eX(n,r)}function iX(e){let t=(0,Z.c)(13),{threadId:n,queuedMessages:r}=e,i=!dt(),[a,o]=Li(i?QY:$Y),s;t[0]!==i||t[1]!==r||t[2]!==o||t[3]!==n?(s=e=>{o(t=>tX(t,n,e,r,i))},t[0]=i,t[1]=r,t[2]=o,t[3]=n,t[4]=s):s=t[4];let c=s,l,u;t[5]!==r||t[6]!==o||t[7]!==n?(l=()=>{r!==null&&o(e=>nX(e,n,r))},u=[r,o,n],t[5]=r,t[6]=o,t[7]=n,t[8]=l,t[9]=u):(l=t[8],u=t[9]),(0,Y.useEffect)(l,u);let d=rX(a,n,r)?i:!i,f;return t[10]!==c||t[11]!==d?(f=[d,c],t[10]=c,t[11]=d,t[12]=f):f=t[12],f}",
+  "replacement": "var $Y=Ui(new Map);function tX(e,t,n,r,i=!0){if(n===(i!==e.has(t)))return e;let a=new Map(e);return n===i?a.delete(t):a.set(t,new Set((r??[]).map(e=>e.id))),a}function iX(e){let t=(0,Z.c)(7),{threadId:n,queuedMessages:r}=e,[a,o]=Li($Y),s;t[0]!==r||t[1]!==o||t[2]!==n?(s=e=>{o(t=>tX(t,n,e,r,!1))},t[0]=r,t[1]=o,t[2]=n,t[3]=s):s=t[3];let c=a.has(n),l;return t[4]!==s||t[5]!==c?(l=[c,s],t[4]=s,t[5]=c,t[6]=l):l=t[6],l}",
   "patchedSha256": {
-    "thread-detail-CkBbX2md.js": "58720cabc37e40a48628d19d3da84bfef6baa8efd75eca1b2838c1c7650400fe",
-    "thread-detail-CkBbX2md.js.gz": "eba5c2522621f0453f9e950ef7f061b22383a30525a0b1af67fdb92fbb2465f1",
-    "thread-detail-CkBbX2md.js.br": "66743d44f13352f87bba37fcdb664a9e686d2f982c41f892d63cff1ddc568c28"
+    "thread-detail-DBnraNi3.js": "eb90f70cc7f8ceb71666fad447af1f4ef0056da61654192a466df07781abc7a1",
+    "thread-detail-DBnraNi3.js.gz": "ff3e9a1fba08ec3cb1cf7ee8e53b935f04dadd6c31c49793f3b918265d833d02",
+    "thread-detail-DBnraNi3.js.br": "b2646882553511dac8a66c7bf999e5e66000a09946f7854e41b9e7d116eb1c33"
   }
 }
