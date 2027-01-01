@@ -449,7 +449,7 @@
   {
     "id": "proxy-manager",
     "version": "0.3.2",
-    "enabled": true,
+    "enabled": false,
     "name": "Proxy Manager",
     "source": "path:plugins/proxy-manager"
   },
