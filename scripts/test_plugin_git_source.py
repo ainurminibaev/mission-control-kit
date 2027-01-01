@@ -223,15 +223,15 @@ class GitSourceTests(unittest.TestCase):
 
     def test_secret_settings_are_carried_and_the_private_file_is_deleted(self):
         self.schema['vault'] = {'type': 'string', 'secret': True}
-        self.secrets = {'vault': '[{"id":"p1"}]'}
+        self.secrets = {'vault': '[{"id":"vault-entry"}]'}
         self.store.mkdir(parents=True)
         (self.store / 'vault').write_text(self.secrets['vault'], encoding='utf-8')
         self.apply(allow_remove=True)
         self.assertEqual(self.source, self.git)
-        self.assertEqual(self.secrets, {'vault': '[{"id":"p1"}]'})
+        self.assertEqual(self.secrets, {'vault': '[{"id":"vault-entry"}]'})
         self.assertEqual(self.values, self.initial)
         self.assertFalse(migration.carry_path(self.plugin_id).exists())
-        self.assertNotIn('p1', self.journal.read_text(encoding='utf-8'))
+        self.assertNotIn('vault-entry', self.journal.read_text(encoding='utf-8'))
 
     def test_missing_original_files_prevent_removal_on_rollback(self):
         self.apply(allow_remove=True)

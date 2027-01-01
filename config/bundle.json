@@ -385,6 +385,13 @@
    "description": "Актуальный context-mode во всех агентах на всех машинах BB: setup для Claude Code, Codex и других, MCP для Antigravity и Cursor."
   },
   {
+   "id": "freehand-icons",
+   "kind": "local",
+   "name": "Freehand",
+   "optional": true,
+   "description": "Значки Freehand Codex и Freehand Gemini, версия Freehand на машинах и её обновление. Нужен тем, кто работает через Freehand. Ставится по выбору."
+  },
+  {
    "id": "image-gen",
    "kind": "local",
    "name": "Image Gen",
