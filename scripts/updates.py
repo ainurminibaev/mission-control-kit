@@ -79,6 +79,16 @@ def bb(*args):
         raise UpdateError(f'bb {" ".join(args)} failed: {detail.strip()[-300:]}')
 
 
+def offline_machines():
+    """Ids of machines BB reports as disconnected; empty when BB cannot tell."""
+    try:
+        listing = json.loads(bb('machine', 'list', '--json'))
+        hosts = listing if isinstance(listing, list) else listing.get('machines') or listing.get('hosts') or []
+        return {host['id'] for host in hosts if host.get('status') == 'disconnected'}
+    except (UpdateError, ValueError, AttributeError, KeyError, TypeError):
+        return set()
+
+
 def installed_plugins():
     # The plugin has the list already and may run without `bb` on PATH.
     supplied = os.environ.get('BB_CONFIG_PLUGINS_JSON')
@@ -341,6 +351,7 @@ def journal(root, write=False):
         data.setdefault('schemaVersion', 1)
         data.setdefault('installed', None)
         data.setdefault('partial', None)
+        data.setdefault('deferred', [])
         data.setdefault('run', None)
         data.setdefault('lastRun', None)
         data.setdefault('entries', [])
@@ -403,6 +414,21 @@ def pending(manifests, data, target, machines, commit):
                      'detail': entry['detail'] if entry else ''}]
             return rows + [row for row in pending_plain(manifests, data, target, machines, commit, base) if row['step'] != lead]
     return pending_plain(manifests, data, target, machines, commit, base)
+
+
+def owed(manifests, data, target, machines, commit):
+    """`pending` plus steps put off earlier because their machine was offline."""
+    rows = pending(manifests, data, target, machines, commit)
+    known = {(row['step'], row['machine']) for row in rows}
+    for row in data['deferred']:
+        tag, _, name = row['step'].partition('/')
+        exists = any(step['id'] == name for step in manifests.get(tag, {}).get('steps', []))
+        entry = latest(data, row['step'], row['machine'], commit=commit)
+        if (row['machine'] in machines and exists and (row['step'], row['machine']) not in known
+                and not (entry and entry['status'] in DONE)):
+            rows.append({'step': row['step'], 'machine': row['machine'],
+                         'status': entry['status'] if entry else 'pending', 'detail': entry['detail'] if entry else ''})
+    return rows
 
 
 def pending_plain(manifests, data, target, machines, commit, base):
@@ -826,7 +852,7 @@ def fetch_release(args, root, releases):
 
 def command_status(args, root):
     with journal(root) as data:
-        result = {'installed': data['installed'], 'partial': data['partial'], 'run': data['run'],
+        result = {'installed': data['installed'], 'partial': data['partial'], 'deferred': data['deferred'], 'run': data['run'],
                   'lastRun': data['lastRun'], 'journal': str(state_dir(root) / 'journal.json')}
     if args.dependencies:
         result['dependencyIssues'] = dependency_issues(data)
@@ -861,15 +887,16 @@ def command_begin(args, root):
                               'Check that thread first; --takeover only when it is certainly stopped.', 3)
         if run and (run['release'], run['commit']) != (args.release, args.commit):
             raise UpdateError(f'Finish the open run for {run["release"]} before changing the pinned release.', 3)
-        # A machine that still owes steps stays in scope until it is done or
-        # explicitly recorded as not-applicable; omitting it must not hide it.
+        # A machine that still owes steps stays in scope until it is done,
+        # recorded as not-applicable, or put off by `finish` because it is
+        # offline; omitting it must not hide it.
         for row in (data['partial'] or {}).get('remaining', []):
             if row['machine'] != SERVER and row['machine'] not in machines:
                 machines.append(row['machine'])
         resumed = bool(run and run['owner'] == args.owner and run['commit'] == args.commit)
         data['run'] = {'release': args.release, 'commit': args.commit, 'owner': args.owner,
                        'machines': machines, 'startedAt': run['startedAt'] if resumed else now()}
-        remaining = pending(manifests, data, args.release, machines, args.commit)
+        remaining = owed(manifests, data, args.release, machines, args.commit)
         active = {row['step'] for row in remaining}
         return {'run': data['run'], 'resumed': resumed, 'installed': data['installed'],
                 'pending': remaining,
@@ -953,6 +980,7 @@ def command_record(args, root):
 
 
 def command_finish(args, root):
+    offline = offline_machines()
     with journal(root, write=True) as data:
         run = require_run(data, args.owner, False)
         manifests = load_manifests(release_tree(root, run['commit']), run['commit'])
@@ -969,23 +997,34 @@ def command_finish(args, root):
                     require_dependencies(step)
                 except UpdateError as error:
                     add_entry(data, name, SERVER, 'failed', 'verify', str(error), 'release', run['commit'])
+        # A disconnected machine cannot be worked on, so it does not hold the
+        # release back: its steps are put off and come back with the next update.
+        owing = owed(manifests, data, run['release'], run['machines'], run['commit'])
+        put_off = [row for row in owing if row['machine'] in offline]
+        online = [machine for machine in run['machines'] if machine not in offline]
+        before = data['deferred']
+        kept = [row for row in before if row['machine'] not in run['machines']]
+        data['deferred'] = kept + [{'step': row['step'], 'machine': row['machine'], 'at': now()} for row in put_off]
         done = None
         for tag in manifests:
             if not base < version_key(tag) <= version_key(run['release']):
                 continue
-            if pending(manifests, data, tag, run['machines'], run['commit']):
+            if pending(manifests, data, tag, online, run['commit']):
                 break
             done = tag
         if done:
             data['installed'] = {'release': done, 'commit': run['commit'] if done == run['release'] else None,
                                  'appliedFrom': run['commit'], 'how': 'release', 'at': now()}
-        remaining = pending(manifests, data, run['release'], run['machines'], run['commit'])
+        remaining = [row for row in owing if row['machine'] not in offline]
+        # Connected again but still undone: part of this remainder, and kept on record.
+        data['deferred'] += [row for row in before if row['machine'] in online
+                             and any((row['step'], row['machine']) == (r['step'], r['machine']) for r in remaining)]
         data['partial'] = {'release': run['release'], 'commit': run['commit'], 'remaining': remaining,
                            'at': now()} if remaining else None
         # The thread that ran the update, for the plugin (archiving, reuse).
         data['lastRun'] = {'owner': run['owner'], 'release': run['release'], 'complete': not remaining, 'at': now()}
         data['run'] = None
-        result = {'installed': data['installed'], 'partial': data['partial']}
+        result = {'installed': data['installed'], 'partial': data['partial'], 'deferred': data['deferred']}
     if result['partial']:
         raise UpdateError(json.dumps(result, ensure_ascii=False), 2)
     return result
@@ -1259,7 +1298,8 @@ def command_pinned(args, root):
         code = error.code
     result = {'release': args.release, 'commit': args.commit, 'steps': outcomes, 'attention': attention,
               'otherMachines': [{**row, 'title': steps.get(row['step'], {}).get('title')} for row in elsewhere],
-              'installed': finished.get('installed'), 'remaining': (finished.get('partial') or {}).get('remaining', [])}
+              'installed': finished.get('installed'), 'remaining': (finished.get('partial') or {}).get('remaining', []),
+              'deferred': finished.get('deferred', [])}
     if code:
         decisions = any(item['status'] == 'needs-decision' for item in outcomes)
         raise UpdateError(json.dumps(result, ensure_ascii=False, indent=1), 3 if decisions else code)
