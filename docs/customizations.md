@@ -556,6 +556,10 @@ Machine Tabs поддерживает оба формата встроенног
 проектов и хронологический блок «Last 5»), а сервисы `@bb/threads`,
 `@bb/thread-sections`, `@bb/projects`, `@bb/environments`, `@bb/hosts`,
 `@bb/composer` и `@bb/navigate` — в вызовы V1 `useSdk()` и `useBbNavigate()`.
+С версии 0.2.26 те же сервисы принимаются и под именами без приставки (`composer`,
+`navigate`, `threads` …): так их называет список в BB 0.52.1. До этого «+» у проекта
+падал с `composer.open is not a function`. Неизвестный сервис пишет предупреждение
+`[machine-tabs] Unknown thread-list service` в консоль браузера.
 Также нормализуются пропы `experimental_scrollElement → scrollElement` и
 `isCompactViewport ?? null`, иначе виртуализация BB 0.52.1 падает или не
 монтирует секции. При неизвестном формате выводится понятная ошибка и кнопка

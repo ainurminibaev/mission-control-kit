@@ -254,3 +254,36 @@ test('createNativeAppContext translates @bb/* service calls to V1 SDK and naviga
     ['nav.toThread', 'thr_1', { split: true }],
   ]);
 });
+
+test('createNativeAppContext accepts core service ids without the @bb/ prefix (BB 0.52.1)', () => {
+  const calls = [];
+  const record = (name) => (...args) => { calls.push([name, ...args]); };
+  const ctx = createNativeAppContext({ current: {
+    sdk: {
+      threads: { pin: record('pin') },
+      threadSections: { create: record('createSection') },
+      projects: { update: record('updateProject') },
+      environments: { update: record('updateEnvironment') },
+      hosts: { update: record('updateHost') },
+    },
+    navigate: { toCompose: record('toCompose'), toThread: record('toThread') },
+  } }, { current: new Map() });
+
+  const open = { projectId: 'proj_1', placement: { sectionId: null, pinned: false }, focusPrompt: true };
+  ctx.service({ id: 'composer' }).open(open);
+  ctx.service({ id: 'navigate' }).toThread('thr_1', { split: true });
+  ctx.service({ id: 'threads' }).pin('thr_1');
+  ctx.service({ id: 'thread-sections' }).create({ name: 'Work' });
+  ctx.service({ id: 'projects' }).update('proj_1', { name: 'A' });
+  ctx.service({ id: 'environments' }).update('env_1', { name: 'B' });
+  ctx.service({ id: 'hosts' }).update('host_1', { name: 'C' });
+  assert.deepEqual(calls, [
+    ['toCompose', open],
+    ['toThread', 'thr_1', { split: true }],
+    ['pin', { threadId: 'thr_1' }],
+    ['createSection', { name: 'Work' }],
+    ['updateProject', { projectId: 'proj_1', name: 'A' }],
+    ['updateEnvironment', { environmentId: 'env_1', name: 'B' }],
+    ['updateHost', { hostId: 'host_1', name: 'C' }],
+  ]);
+});

@@ -269,8 +269,9 @@ function createServiceAdapter(contractId: string, refs: BridgeRefs): unknown {
     return createLayoutService(refs);
   }
 
-  switch (contractId) {
-    case "@bb/threads":
+  // BB has shipped these contracts both as `@bb/composer` and as plain `composer`.
+  switch (contractId.replace(/^@bb\//, "")) {
+    case "threads":
       return {
         update: (threadId: string, patch: AnyRecord) =>
           invoke(refs.current.sdk.threads, "update", { threadId, ...patch }),
@@ -311,7 +312,7 @@ function createServiceAdapter(contractId: string, refs: BridgeRefs): unknown {
         },
       };
 
-    case "@bb/thread-sections":
+    case "thread-sections":
       return {
         create: (input: unknown) =>
           invoke(refs.current.sdk.threadSections, "create", input),
@@ -321,7 +322,7 @@ function createServiceAdapter(contractId: string, refs: BridgeRefs): unknown {
           invoke(refs.current.sdk.threadSections, "delete", input),
       };
 
-    case "@bb/projects":
+    case "projects":
       return {
         update: (projectId: string, patch: AnyRecord) =>
           invoke(refs.current.sdk.projects, "update", { projectId, ...patch }),
@@ -329,7 +330,7 @@ function createServiceAdapter(contractId: string, refs: BridgeRefs): unknown {
           invoke(refs.current.sdk.projects, "delete", { projectId }),
       };
 
-    case "@bb/environments":
+    case "environments":
       return {
         update: (environmentId: string, patch: AnyRecord) =>
           invoke(refs.current.sdk.environments, "update", {
@@ -338,13 +339,13 @@ function createServiceAdapter(contractId: string, refs: BridgeRefs): unknown {
           }),
       };
 
-    case "@bb/hosts":
+    case "hosts":
       return {
         update: (hostId: string, patch: AnyRecord) =>
           invoke(refs.current.sdk.hosts, "update", { hostId, ...patch }),
       };
 
-    case "@bb/composer":
+    case "composer":
       return {
         active: () => null,
         insert: () => false,
@@ -365,7 +366,7 @@ function createServiceAdapter(contractId: string, refs: BridgeRefs): unknown {
         },
       };
 
-    case "@bb/navigate":
+    case "navigate":
       return {
         toThread: (...args: unknown[]) =>
           invoke(refs.current.navigate, "toThread", ...args),
@@ -399,6 +400,7 @@ function createServiceAdapter(contractId: string, refs: BridgeRefs): unknown {
       };
 
     default:
+      console.warn(`[machine-tabs] Unknown thread-list service "${contractId}"`);
       return {};
   }
 }
