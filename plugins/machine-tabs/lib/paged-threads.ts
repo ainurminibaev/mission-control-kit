@@ -105,6 +105,21 @@ export function mergeThreads<T extends Mergeable>(page: readonly T[], loaded: It
   return extra.length === 0 ? page : [...page, ...extra];
 }
 
+/** Waits before the index is asked for again after a failure. */
+const INDEX_RETRY_MS = [1_000, 4_000];
+
+/**
+ * What to do after the index could not be read `failures` times in a row: wait
+ * and ask again, keep the index the view already has, or give pages up. One
+ * lost request (bb restarting, a laptop waking up) must not bring the whole
+ * list back until the page is reloaded.
+ */
+export function afterIndexFailure(failures: number, hasIndex: boolean): { retryIn: number } | "keep" | "give-up" {
+  const retryIn = INDEX_RETRY_MS[failures - 1];
+  if (retryIn !== undefined) return { retryIn };
+  return hasIndex ? "keep" : "give-up";
+}
+
 type Preferences = Readonly<Record<string, unknown>>;
 
 /**

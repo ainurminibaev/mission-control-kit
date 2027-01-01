@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildSidebarIndex, indexRow } from '../lib/sidebar-index.ts';
-import { RECENT_GROUP, canPage, groupTrees, mergeOnce, mergeThreads, missingRows, planChunks } from '../lib/paged-threads.ts';
+import { RECENT_GROUP, afterIndexFailure, canPage, groupTrees, mergeOnce, mergeThreads, missingRows, planChunks } from '../lib/paged-threads.ts';
 
 const raw = (id, projectId, at, more = {}) => ({
   id, projectId, title: id, parentThreadId: null, environmentHostId: 'h1', status: 'idle', runtime: { displayStatus: 'idle' },
@@ -117,4 +117,12 @@ test('pages are used only for the plain project grouping', () => {
   }
   assert.equal(canPage(prefs, { outer: 'machine', byDay: false }), false);
   assert.equal(canPage(prefs, { outer: 'none', byDay: true }), false);
+});
+
+test('one lost index request does not bring the whole list back', () => {
+  assert.deepEqual(afterIndexFailure(1, false), { retryIn: 1_000 });
+  assert.deepEqual(afterIndexFailure(2, false), { retryIn: 4_000 });
+  // Still nothing: a view with an index keeps it until the next refresh, one without loads everything.
+  assert.equal(afterIndexFailure(3, true), 'keep');
+  assert.equal(afterIndexFailure(3, false), 'give-up');
 });

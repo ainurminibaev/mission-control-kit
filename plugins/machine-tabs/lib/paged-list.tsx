@@ -12,7 +12,7 @@ import type { rpcContract } from "../server";
 import type { IndexView, SidebarIndex } from "./sidebar-index";
 import type { QuickThread } from "./project-quick-model";
 import {
-  CHUNKS_AT_ONCE, PAGE_SIZE, RECENT_GROUP, canPage, groupTrees, mergeOnce, missingRows, planChunks,
+  CHUNKS_AT_ONCE, PAGE_SIZE, RECENT_GROUP, afterIndexFailure, canPage, groupTrees, mergeOnce, missingRows, planChunks,
   type Chunk, type Ranks,
 } from "./paged-threads";
 
@@ -91,14 +91,32 @@ function useSidebarIndex(enabled: boolean, view: IndexView) {
   const [state, setState] = useState<{ key: string; index: SidebarIndex } | null>(null);
   const [failed, setFailed] = useState(false);
   const turn = useRef(0);
+  const answered = useRef<string | null>(null);
+  const retry = useRef<number | undefined>(undefined);
   const load = useCallback(() => {
     if (!enabled) return;
     const mine = ++turn.current;
-    rpc.call("sidebar_index", JSON.parse(key) as IndexView).then(
-      (index) => { if (mine === turn.current) { setState({ key, index }); setFailed(false); } },
-      () => { if (mine === turn.current) setFailed(true); },
-    );
+    window.clearTimeout(retry.current);
+    const ask = (failures: number) => {
+      rpc.call("sidebar_index", JSON.parse(key) as IndexView).then(
+        (index) => {
+          if (mine !== turn.current) return;
+          answered.current = key;
+          setState({ key, index });
+          setFailed(false);
+        },
+        () => {
+          if (mine !== turn.current) return;
+          const next = afterIndexFailure(failures + 1, answered.current === key);
+          if (next === "give-up") setFailed(true);
+          else if (next !== "keep") retry.current = window.setTimeout(() => ask(failures + 1), next.retryIn);
+        },
+      );
+    };
+    ask(0);
   }, [rpc, enabled, key]);
+  // Another view, or no list any more: the answer and the retry on their way are not wanted.
+  useEffect(() => () => { turn.current += 1; window.clearTimeout(retry.current); }, [load]);
   const searching = view.needles !== null;
   useEffect(() => {
     // Typing asks once it pauses; a tab or a filter at once.

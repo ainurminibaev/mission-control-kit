@@ -55,7 +55,7 @@ Since 0.3.0 the list loads in pages when BB's experiment `sidebarPagination` is
 on (`bb settings experiment`) and threads are grouped by project: the 50 most
 recent root threads, an index of IDs and exact counts from the plugin's server
 (`sidebar_index`), and the missing rows by ID for the groups on screen. Without
-the experiment, in other groupings, or when the index fails, the list loads
+the experiment, in other groupings, or when the index fails three times in a row, the list loads
 whole as before. Other plugins and BB itself may still request the whole list
 on the same page.
 
