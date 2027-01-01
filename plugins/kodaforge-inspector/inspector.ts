@@ -82,7 +82,7 @@ export function inspect(
     !original ||
     !root.querySelector('nav[aria-label="Views"]') ||
     !root.querySelector('footer button[title="Switch branch"]') ||
-    !root.querySelector('footer button[title="Toggle Terminal (⌃`)"]')
+    !root.querySelector('footer button[title^="Toggle Terminal"]')
   ) {
     return {
       state: "incompatible",

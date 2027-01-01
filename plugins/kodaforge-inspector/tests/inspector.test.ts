@@ -28,6 +28,11 @@ test("compatible upstream and safe restoration retain original nodes and draft",
   assert.equal(input?.value, "unsaved draft");
   assert.equal(found.editors!.hasAttribute("data-kfi-layout"), false);
 });
+test("KodaForge 0.8 names the terminal shortcut for the user's own keyboard", () => {
+  const doc = fixture();
+  doc.querySelector('footer button[title^="Toggle Terminal"]')!.setAttribute("title", "Toggle Terminal (Ctrl+`)");
+  assert.equal(inspect(doc, () => true).state, "compatible");
+});
 test("missing contract fails closed without modifying upstream DOM", () => {
   const doc = fixture();
   doc.querySelector("footer")!.remove();
