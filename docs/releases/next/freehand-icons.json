@@ -4,6 +4,12 @@
   "component": "freehand-icons",
   "where": "server",
   "kind": "command",
+  "applies": [
+    "{python}",
+    "scripts/updates.py",
+    "require-plugin",
+    "freehand-icons"
+  ],
   "apply": [
     "bb",
     "plugin",

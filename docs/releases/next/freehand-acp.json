@@ -4,6 +4,11 @@
   "component": "freehand-acp",
   "where": "executors",
   "kind": "command",
+  "applies": [
+    "sh",
+    "-c",
+    "test -e \"$HOME/.local/bin/freehand-acp-shim\""
+  ],
   "apply": [
     "python3",
     "plugins/freehand-acp/install.py",

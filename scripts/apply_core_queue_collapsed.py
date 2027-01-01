@@ -11,6 +11,7 @@ import re
 import stat
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 
@@ -235,10 +236,22 @@ def patch_release(args, patch, version, root):
             "changed": changed, "sha256": current}
 
 
+def applicable(version, patch):
+    """Exit code 0 when a kit update should patch this BB: Plugin Keeper is chosen and BB is not older."""
+    number = lambda text: tuple(map(int, re.match(r"(\d+)\.(\d+)\.(\d+)", text).groups()))
+    if number(version) < number(patch["bbVersion"]):
+        print(f"BB {version} is older than {patch['bbVersion']}: update BB first")
+        return 1
+    chosen = subprocess.run([sys.executable, str(ROOT / "scripts/updates.py"), "require-plugin", "voice-mode-keeper"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    print("applicable" if chosen else "Plugin Keeper is not installed here")
+    return 0 if chosen else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group(required=True)
-    for action in ("check", "apply", "revert"):
+    for action in ("check", "apply", "revert", "applicable"):
         actions.add_argument(f"--{action}", action="store_true")
     parser.add_argument("--json", action="store_true", help="emit one machine-readable status record")
     parser.add_argument("--app-root", type=Path, help="work on an isolated bb-app release directory")
@@ -249,8 +262,10 @@ def main():
         version, cli = running_version(args.app_root)
         if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?", version):
             raise ValueError(f"invalid bb-app version {version!r}")
-        root, data_dir = active_release(args.app_root, version, cli)
         patch = json.loads((ROOT / "patches" / PATCH_ID / "patch.json").read_text())
+        if args.applicable:
+            return applicable(version, patch)
+        root, data_dir = active_release(args.app_root, version, cli)
         if args.backup_root is None:
             base = (data_dir if data_dir and version != patch["bbVersion"] else ROOT / ".local")
             args.backup_root = base / "plugin-patches" / PATCH_ID

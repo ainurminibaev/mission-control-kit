@@ -4,6 +4,11 @@
   "component": "voice-mode-keeper",
   "where": "server",
   "kind": "command",
+  "applies": [
+    "{python}",
+    "scripts/apply_core_queue_collapsed.py",
+    "--applicable"
+  ],
   "apply": [
     "{python}",
     "scripts/apply_core_queue_collapsed.py",

@@ -4,7 +4,11 @@
   "component": "cliproxyapi",
   "where": "server",
   "kind": "command",
-  "introduces": true,
+  "applies": [
+    "test",
+    "-f",
+    "/etc/systemd/system/cliproxyapi.service"
+  ],
   "apply": [
     "{python}",
     "scripts/cliproxyapi.py",
