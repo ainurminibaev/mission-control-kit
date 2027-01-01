@@ -443,6 +443,18 @@ class UpdatesTests(unittest.TestCase):
             self.assertEqual(status['installed']['release'], 'v1.0.0')
             self.assertIn('installed 2.0.0', status['dependencyIssues'][0])
 
+    def test_a_prerelease_satisfies_a_lower_minimum_only(self):
+        def issue(actual, **bounds):
+            return updates.requirement_issue({'id': 'addon', **bounds},
+                                             {'version': actual, 'enabled': True, 'status': 'running'})
+        self.assertIsNone(issue('0.3.0-beta.6', min='0.2.8'))
+        self.assertIsNone(issue('0.3.0-beta.6', min='0.2.8', before='1.0.0'))
+        self.assertIsNone(issue('0.3.0-beta.6', version='0.3.0-beta.6'))
+        self.assertIn('requires >=0.3.0', issue('0.3.0-beta.6', min='0.3.0'))
+        self.assertIn('<2.0.0', issue('2.0.0-beta.1', min='1.0.0', before='2.0.0'))
+        for broken in ('0.3', '0.3.0-', '0.3.0 beta', 'main'):
+            self.assertIn('requires', issue(broken, min='0.2.8'))
+
     def test_validate_requires_prose_for_every_step_and_a_version_bump(self):
         plugin = self.repo.author / 'plugins/demo'
         plugin.mkdir(parents=True)

@@ -32,7 +32,7 @@ from typing import Any
 
 # Pinned upstream commit until PyPI releases a version of freehand-ai that includes `freehand acp`.
 # Перейти на PyPI, когда выйдет релиз с ACP.
-PINNED_FREEHAND_SHA = "51617ce7b2dd50bf6e340a920ecb166b28b30683"
+PINNED_FREEHAND_SHA = "3650ace04a9d71e786bea5e60e77171f7be65fb5"
 SHIM_VERSION = "0.3.0"
 DEFAULT_AGENT_ENV_PATH = Path.home() / ".freehand" / "agent.env"
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

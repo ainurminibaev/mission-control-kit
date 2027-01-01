@@ -35,7 +35,7 @@ LOCAL_SKILL_LINKS = ("telegram-cli", "security-audit")
 
 # Keep in sync with freehand_acp_shim.PINNED_FREEHAND_SHA and PINNED_VERSION in
 # plugins/freehand-icons/pin.ts; then run `npm run embed` there.
-PINNED_FREEHAND_SHA = "51617ce7b2dd50bf6e340a920ecb166b28b30683"
+PINNED_FREEHAND_SHA = "3650ace04a9d71e786bea5e60e77171f7be65fb5"
 FREEHAND_REPO_URL = f"git+https://github.com/microsoft/FreeHand@{PINNED_FREEHAND_SHA}"
 FREEHAND_PYTHON = "3.12"
 PROXY_ENV_KEYS = (

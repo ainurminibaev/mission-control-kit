@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-freehand-icons",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Freehand in BB: icons for both providers, the installed version on every machine and its update.",
   "engines": {

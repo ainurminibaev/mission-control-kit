@@ -8,7 +8,7 @@ description: >-
 # Freehand ACP (BB provider-acp)
 
 `freehand-acp-shim` is a Python 3 stdlib-only ACP v1 stdio proxy in front of `freehand ... acp`.
-Because upstream Freehand (0.2.0, `51617ce7b2dd50bf6e340a920ecb166b28b30683`) does not yet expose ACP
+Because upstream Freehand (0.2.2, `3650ace04a9d71e786bea5e60e77171f7be65fb5`) does not yet expose ACP
 model/effort selectors and ignores CLI `--model` / `--effort` overrides on `session/load`, the shim:
 
 - advertises `models` and `configOptions` (`model` + `thought_level`) in `session/new` and `session/load`;
@@ -29,8 +29,8 @@ python3 plugins/freehand-acp/install.py --apply
 freehand-acp-shim --check
 ```
 
-Note: Freehand is currently pinned to upstream commit `51617ce7b2dd50bf6e340a920ecb166b28b30683`
-(release 0.2.0). Raise the pin with a new version of the `freehand-icons` plugin.
+Note: Freehand is currently pinned to upstream commit `3650ace04a9d71e786bea5e60e77171f7be65fb5`
+(release 0.2.2). Raise the pin with a new version of the `freehand-icons` plugin.
 
 ## Register in BB `provider-acp` (server)
 

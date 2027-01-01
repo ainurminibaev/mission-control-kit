@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r'^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')
 STEP_ID = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 PLUGIN_VERSION = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')
+PRERELEASE_VERSION = re.compile(r'^((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2})-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$')
 KINDS = {'local-plugin', 'command', 'manual', 'bundle'}
 # The bundle step converges the installation to config/bundle.json; it runs
 # first, before every other pending step up to the target release.
@@ -459,9 +460,12 @@ def requirement_issue(requirement, plugin):
         return f'{plugin_id}: required plugin is {plugin.get("status") or "disabled"}'
     actual = plugin.get('version') or ''
     version = version_tuple(actual)
-    if (not PLUGIN_VERSION.fullmatch(actual)
+    # 0.3.0-beta.6 is above 0.2.8 but still below 0.3.0 itself.
+    prerelease = PRERELEASE_VERSION.fullmatch(actual)
+    if (not (prerelease or PLUGIN_VERSION.fullmatch(actual))
             or 'version' in requirement and actual != requirement['version']
-            or 'min' in requirement and version < version_tuple(requirement['min'])
+            or 'min' in requirement and (version < version_tuple(requirement['min'])
+                                         or prerelease and version == version_tuple(requirement['min']))
             or 'before' in requirement and version >= version_tuple(requirement['before'])):
         wanted = ', '.join(f'{operator}{requirement[key]}' for key, operator in
                            (('version', '='), ('min', '>='), ('before', '<')) if key in requirement)

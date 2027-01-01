@@ -954,6 +954,16 @@ Freehand 0.2.0 (28 декабря 2026, плагин `freehand-icons`): закр
 Версии по машинам и кнопка — «Обновления доработок» → «Инструменты на машинах», команды — `bb config-updates tools|tool-update`.
 Само не обновляется; при открытом треде Freehand откажет. Откат — тег с прежним закреплением и та же кнопка.
 
+Freehand 0.2.2 (1 января 2027, `freehand-icons` 0.2.1): закреплён коммит `3650ace0` (тег v0.2.2). Проверено в отдельных
+`UV_TOOL_DIR` и `FREEHAND_HOME` через `freehand-acp-shim`, семейство Gemini: новая сессия, вызов инструмента, смена
+`thought_level`, `session/load`; после установки — ход Codex на сервере и на второй машине. С 0.2.1 Freehand сам обновляет установки `uv tool` из PyPI; нашу, из Git-коммита, не
+трогает (`pip_updates.installation()` возвращает `None` при `direct_url.json`) — проверяй это при следующем подъёме.
+Откат — `freehand-icons/v0.2.0` и та же кнопка.
+
+Проверка зависимостей обновлений (1 января 2027, `scripts/updates.py`): предварительная версия (`0.3.0-beta.6`)
+удовлетворяет меньшему минимуму (`>=0.2.8`), но не равному (`>=0.3.0`). Раньше любая beta считалась несовместимой, и
+карточка предупреждала о рабочем Voice Mode. Тест — `test_a_prerelease_satisfies_a_lower_minimum_only`.
+
 Паспорт каскада (28 декабря 2026): Thread Account Usage 0.6.2, Limit Guard 0.10.5, File Local Open
 0.4.3, Project Open 0.5.2 принимают ступень любого ACP-агента. Ступеней Freehand в каскаде пока нет;
 когда появятся, шапка треда покажет их квоту без новой правки.
@@ -5577,8 +5587,8 @@ Microsoft Freehand (`github.com/microsoft/FreeHand`, MIT) подключён к 
 **Закреплённая версия Freehand.** Релиз `freehand-ai 0.1.3` на PyPI не содержит
 подкоманду `freehand acp`. Скрипт установки `plugins/freehand-acp/install.py`
 ставит закреплённый upstream-коммит
-`51617ce7b2dd50bf6e340a920ecb166b28b30683` через
-`uv tool install --force --python 3.12 git+https://github.com/microsoft/FreeHand@51617ce7b2dd50bf6e340a920ecb166b28b30683`.
+`3650ace04a9d71e786bea5e60e77171f7be65fb5` через
+`uv tool install --force --python 3.12 git+https://github.com/microsoft/FreeHand@3650ace04a9d71e786bea5e60e77171f7be65fb5`.
 Перейти на PyPI, когда выйдет релиз с ACP. Прослойка в `--check` и установщик в
 `--check` сверяют установленный SHA из `direct_url.json` с закреплённым.
 
@@ -5611,7 +5621,7 @@ Microsoft Freehand (`github.com/microsoft/FreeHand`, MIT) подключён к 
 
 **Совместимость и тесты.** Опирается на: `provider-acp` (`customAgents` в настройках
 плагина, провайдер `acp-<id>`), Freehand коммит
-`51617ce7b2dd50bf6e340a920ecb166b28b30683` (ACP v1 stdio и поля `workdir`, `model`,
+`3650ace04a9d71e786bea5e60e77171f7be65fb5` (ACP v1 stdio и поля `workdir`, `model`,
 `reasoning_effort` в `~/.freehand/sessions/<id>/config.json`). Юнит-тесты прослойки
 (с фейковым дочерним ACP-агентом):
 `python3 -m unittest discover -s plugins/freehand-acp/tests -v`.
