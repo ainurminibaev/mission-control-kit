@@ -109,7 +109,8 @@ class WeeklyExportTests(unittest.TestCase):
         config, start, tick = self.run_main(needed=False)
         start.assert_not_called()
         tick.assert_called_once()
-        self.assertEqual(tick.call_args.args[0].keep, 1)  # one weekly BB copy
+        self.assertEqual(tick.call_args.args[0].keep, 1)  # one weekly BB copy on the server
+        self.assertEqual(tick.call_args.args[0].keep_delivered, 2)  # two on the Mac
 
     def test_running_export_is_seen_by_its_lock(self):
         import fcntl

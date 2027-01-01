@@ -128,7 +128,7 @@ def main():
     source = Path.home() / '.bb-backups/server'
     source.mkdir(parents=True, exist_ok=True, mode=0o700)
     weekly = argparse.Namespace(source_dir=str(source), recipient=recipient,
-                                destination_host=host, destination_dir=destination, keep=1,
+                                destination_host=host, destination_dir=destination, keep=1, keep_delivered=2,
                                 interval_days=7, force=args.force_full, defer_delivery=True)
     if args.weekly_export:
         # The detached weekly export: tick holds source/.lock for the whole export, so no other starts.

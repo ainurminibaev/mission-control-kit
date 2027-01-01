@@ -463,7 +463,8 @@ def tick(args):
                 print('Backup retained on server; waiting for Mac to reconnect.')
                 delivery_pending(source, cli)
                 return
-            deliver(cli, archive, args.destination_host, args.destination_dir, args.keep)
+            kept = getattr(args, 'keep_delivered', args.keep)  # the Mac may keep more copies than this server
+            deliver(cli, archive, args.destination_host, args.destination_dir, kept)
         except Exception as error:
             # Offline Macs and interrupted deliveries must not pause the daily job.
             print('Delivery pending; next tick will retry. ' + type(error).__name__)
@@ -474,7 +475,7 @@ def tick(args):
         temp.write_text(json.dumps(state))
         os.replace(temp, state_file)
         delivery_succeeded(source, archive, cli)
-        print('Verified backup delivered to Mac; retaining ' + str(args.keep) + ' complete copies.')
+        print('Verified backup delivered to Mac; retaining ' + str(kept) + ' complete copies.')
 
 
 def main():

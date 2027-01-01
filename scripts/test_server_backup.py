@@ -158,6 +158,19 @@ server.listen(0, '127.0.0.1', async () => {
         self.assertEqual(previous.read_bytes(), b'previous encrypted backup')
         self.assertEqual(backup.read_json(self.root / 'state.json'), state)
         self.assertEqual(list(self.root.glob('.export-*')), [])
+    def test_mac_may_keep_more_copies_than_the_server(self):
+        archive = self.root / 'bb-threads-2.tar.gz.age'
+        archive.write_bytes(b'encrypted')
+        today = backup.backup_day()
+        backup.save_json(self.root / 'state.json', {'day': str(today), 'archive': archive.name, 'delivered': False,
+                                                    'recipient': 'public-recipient', 'sha256': backup.digest(archive)})
+        args = SimpleNamespace(source_dir=str(self.root), recipient='public-recipient', force=False, keep=1,
+                               keep_delivered=2, destination_host='host', destination_dir='/copies')
+        with patch.object(backup.Cli, 'call', return_value={'status': 'connected'}), \
+                patch.object(backup, 'delivery_succeeded'), patch.object(backup, 'deliver') as deliver:
+            backup.tick(args)
+        self.assertEqual(deliver.call_args.args[-1], 2)
+
     def fake_bb(self, threads, fail=()):
         """BB CLI fixture: thread list pages and thread files; no real BB is called."""
         calls = []
