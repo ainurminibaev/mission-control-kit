@@ -7,6 +7,7 @@
 |---|---|---|---|
 | Новый сайт, лендинг, hero | `hallmark` (направление, построение страницы под задачу посетителя, фото с авторством) | `ui-ux-pro-max` (палитра и шрифты под тип продукта: `scripts/search.py`, `--design-system`); `taste-skill`, если нужно смелее и с арт-дирекшном | `impeccable` critique → polish; `hallmark` sloplint |
 | Интерфейс приложения, админка, дашборд, мобильный экран | `impeccable` (режим Operate; `shape` до кода, `craft-floor.md` перед правкой) | `ui-ux-pro-max`; `better-ui` для поверхностей, радиусов, иконок | `impeccable` audit; `interface-review`; `web-design-guidelines` |
+| Готовый дашборд, админка, канбан или экран настроек «выглядит как ИИ»; новый такой экран без своего стиля | `unslop-dashboard` (опись данных → отступы → цвет → иконки → шрифт → графики; готовые `assets/unslop.css`, `assets/charts.js`) | `impeccable` distill; есть фирменный стиль — берём только шаги 1, 2 и 5, токены проекта | его чек-лист из шага 5; `impeccable` audit |
 | Сайт «выглядит как ИИ», редизайн готового | `unslop` или `avoid-ai-design` (аудит → правка) | `impeccable` bolder / quieter / distill | `impeccable` critique; `hallmark` sloplint |
 | HTML-презентация, слайды | `frontend-slides` (выбор стиля по превью, один HTML) | `ui-ux-pro-max` (цвета, шрифты); `taste-copywriting` для текста | `impeccable` critique; скриншот каждого слайда; PDF |
 | PPTX / Google Slides | системный навык `pptx` или Google Slides с **редактируемым** текстом | стиль из HTML-версии или `DESIGN.md` | открыть файл и проверить, что текст — текст |

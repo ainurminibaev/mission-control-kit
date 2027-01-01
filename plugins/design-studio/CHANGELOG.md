@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 — 2027-01-01
+
+- New pinned skill `unslop-dashboard` (yasirnoori/unslop-dashboard, MIT): redesign of generic
+  dashboards, admin panels and boards layer by layer, with ready CSS tokens and three small charts.
+  A project's own brand style still comes first.
+
 ## 0.1.1 — 2026-12-27
 
 - New pinned skill `research-visuals` (google-gemini/demolab, Apache-2.0): charts, diagrams and

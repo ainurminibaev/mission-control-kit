@@ -5771,7 +5771,7 @@ Telegram» (проект bb-config, `17 10 */3 * *` Europe/Moscow — раз в 
 
 ## Design Studio — общий дизайн-навык для всех агентов (19 декабря 2026)
 
-Плагин `plugins/design-studio` (0.1.1, свой, дом — bb-config) отдаёт всем
+Плагин `plugins/design-studio` (0.1.2, свой, дом — bb-config) отдаёт всем
 агентам BB (Claude Code, Codex) на всех машинах **один** навык `design-studio`:
 маршрутизатор для сайтов, интерфейсов, презентаций, картинок и моушна. Порядок:
 бриф → база знаний (`kb_search tag:design`) и проект → выбор навыков по
@@ -5786,7 +5786,8 @@ Telegram» (проект bb-config, `17 10 */3 * *` Europe/Moscow — раз в 
   improve-animations, review-animations, avoid-ai-design, web-design-guidelines,
   motionmaxxing, unslop, с 0.1.1 — research-visuals (картинки к отчётам; без скрипта и
   справочника Nano Banana: рисует image-gen, цифры — HTML/SVG, ключ Gemini не нужен,
-  правила — `references/report-visuals.md`) (MIT / Apache-2.0 / CC-BY-4.0, лицензии в папках).
+  правила — `references/report-visuals.md`), с 0.1.2 — unslop-dashboard (готовые
+  дашборды и админки «под ИИ»: правка по слоям, свой CSS и графики) (MIT / Apache-2.0 / CC-BY-4.0, лицензии в папках).
   Копии лежат **внутри** папки навыка: BB копирует на машины только её. Как
   отдельные навыки не регистрируются (BB регистрирует только `skills/<имя>/SKILL.md`),
   поэтому не срабатывают наперебой. Тяжёлые медиа (картинки, видео, шрифты, PDF,

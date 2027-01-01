@@ -143,6 +143,15 @@
       "sha256": "a9ee11a632551e0352251ae363b2eb3fa83f290dfeefd6912806d87b9a848035",
       "files": 2,
       "omittedFiles": 2
+    },
+    "unslop-dashboard": {
+      "repo": "https://github.com/yasirnoori/unslop-dashboard",
+      "commit": "dfdefd48ee9116746b7d3be188c71133bb2d510d",
+      "path": "unslop-dashboard",
+      "license": "MIT",
+      "sha256": "b996975e6cd07c03989b40819b3b9e722092a86a31ed68e288e5571af9a38fde",
+      "files": 5,
+      "omittedFiles": 0
     }
   }
 }

@@ -165,6 +165,14 @@
         "scripts/",
         "references/"
       ]
+    },
+    {
+      "name": "unslop-dashboard",
+      "repo": "https://github.com/yasirnoori/unslop-dashboard",
+      "commit": "dfdefd48ee9116746b7d3be188c71133bb2d510d",
+      "path": "unslop-dashboard",
+      "license": "MIT",
+      "licenseFile": "LICENSE"
     }
   ]
 }
