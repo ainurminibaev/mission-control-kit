@@ -133,8 +133,8 @@ export default async function keeper(bb: BbPluginApi) {
       description: "Optional absolute path to the bb CLI. Empty or missing: the running BB's CLI is used." },
     forceRules: { type: "string", label: "Автоотключённые правила, которым разрешено работать", default: "",
       description: "ID через запятую, например tokenomics. Пока ID в этом списке, правило работает без автоотключения." },
-    retirementNoticeThread: { type: "string", label: "Тред для уведомлений об автоотключении", default: "",
-      description: "ID треда BB. Пустое значение сохраняет результат только в статусе Keeper." },
+    retirementNoticeThread: { type: "string", label: "Кому сообщать о новых версиях и снятых правках", default: "",
+      description: "auto — тому, кто сейчас говорит с владельцем (Personal Assistant), иначе push-уведомлением. Или ID треда: если он в архиве, сообщение уйдёт так же, как при auto. Пустое значение сохраняет результат только в статусе Keeper." },
     pythonPath: { type: "string", label: "Python interpreter (3.11+)", default: "",
       description: "Runs the keeper scripts. Empty: python3 from the server's PATH (python on Windows). On Windows give the full path when python on PATH is the Microsoft Store stub." },
   });

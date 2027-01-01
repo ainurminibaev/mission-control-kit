@@ -1,6 +1,6 @@
 """Warns when the author of a plugin we run from a fork has released a newer version.
 
-Once a day one `git ls-remote` reads the author's tags; nothing is downloaded, merged or run.
+Every six hours one `git ls-remote` reads the author's tags; nothing is downloaded, merged or run.
 The version is rebuilt from three numbers, so no text of the publisher reaches a thread.
 """
 import json
@@ -8,9 +8,9 @@ import subprocess
 import time
 
 import plugin_fork
-from upstream_retirement import write_state
+from upstream_retirement import NOTICE_RETRY_SECONDS, NoRecipient, write_state
 
-CHECK_SECONDS = 24 * 3600
+CHECK_SECONDS = 6 * 3600
 RETRY_SECONDS = 3600
 STALE_SECONDS = 3 * 24 * 3600
 
@@ -56,7 +56,8 @@ def watch(plugin_id, data, plugin, status, state_dir, tell, thread, now=time.tim
     base = plugin_fork.base_of(own)
     if newest <= base:
         return {**status, 'state': 'ready', 'message': f'{name} из форка: у автора нет версии новее {dotted(base)}.'}
-    if thread and state.get('noticed') != list(newest):
+    if (thread and state.get('noticed') != list(newest)
+            and moment - state.get('noticeTriedAt', 0) >= NOTICE_RETRY_SECONDS):
         # Reserved first: a lost response or a restart must not send the notice twice.
         state['noticed'] = list(newest)
         write_state(path, state)
@@ -64,6 +65,10 @@ def watch(plugin_id, data, plugin, status, state_dir, tell, thread, now=time.tim
             tell(thread, f'Сторож: у автора {name} вышла версия {dotted(newest)}, наш форк собран на {dotted(base)}. '
                          f'Сообщи владельцу. Проверить перенос: python3 scripts/plugin_fork.py sync {plugin_id}; '
                          f'выпустить после «да» владельца — то же с --push (на машине со сборкой плагинов BB).')
+        except NoRecipient:
+            del state['noticed']
+            state['noticeTriedAt'] = moment
+            write_state(path, state)
         except (OSError, RuntimeError):
             pass
     return {**status, 'state': 'attention',

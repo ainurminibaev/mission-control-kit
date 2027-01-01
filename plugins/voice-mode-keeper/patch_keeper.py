@@ -20,6 +20,7 @@ Prints one JSON status line per plugin.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,7 +36,7 @@ import tokenomics_compat
 import usage_antigravity
 import usage_vclaude
 from retirement_config import save_retirement
-from upstream_retirement import retirement
+from upstream_retirement import NoRecipient, retirement
 
 KEPT = {
     'usage': {
@@ -176,11 +177,53 @@ def upstream_contains_fix(spec, files, version):
     return True
 
 
-def send_retirement(thread, message):
+def live_thread(thread):
+    """The thread exists and is not archived. Unknown counts as not live: another address is tried."""
+    if not re.fullmatch(r'thr_[a-z0-9]+', thread or ''):
+        return False
     try:
-        run(['bb', 'thread', 'tell', thread, '--mode', 'queue', '--json', message])
-    except subprocess.SubprocessError as error:
-        raise RuntimeError('Delivery not confirmed') from error
+        data = json.loads(run(['bb', 'thread', 'show', thread, '--json']))
+        data = data.get('thread', data)
+        return data.get('id') == thread and not data.get('archivedAt') and not data.get('deletedAt')
+    except (OSError, RuntimeError, ValueError, AttributeError, subprocess.SubprocessError):
+        return False
+
+
+def assistant_thread():
+    """The thread that talks to the owner now, when Personal Assistant is installed."""
+    try:
+        found = re.search(r'\bthr_[a-z0-9]+\b', run(['bb', 'personal-assistant', 'owner-thread']))
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return ''
+    return found[0] if found else ''
+
+
+def push(message):
+    """A notification on the owner's devices: the last way when no thread can take the message."""
+    with tempfile.TemporaryDirectory() as folder:
+        request = Path(folder) / 'notice.json'
+        request.write_text(json.dumps({'title': 'Plugin Keeper', 'body': message[:180]}), encoding='utf-8')
+        run(['bb', 'plugin', 'rpc', 'call', 'push-notifications', 'notifications.send',
+             '--input-file', str(request), '--json'])
+
+
+def send_retirement(thread, message):
+    """Deliver to the configured thread, else to the owner's assistant, else as a notification.
+
+    The address is looked up at the moment of sending: a thread saved months ago may be archived.
+    """
+    for find in (lambda: thread, assistant_thread):
+        target = find()
+        if live_thread(target):
+            try:
+                run(['bb', 'thread', 'tell', target, '--mode', 'queue', '--json', message])
+            except subprocess.SubprocessError as error:
+                raise RuntimeError('Delivery not confirmed') from error
+            return
+    try:
+        push(message)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise NoRecipient('No live thread and no notifications') from error
 
 
 def keep(plugin_id, spec, installed):

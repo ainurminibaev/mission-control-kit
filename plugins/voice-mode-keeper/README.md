@@ -53,7 +53,10 @@ Keeper can retire a rule once the exact catalog release contains the complete
 fix. Its status becomes `retired`. Set `forceRules` to the plugin ID (or a
 comma-separated list) to re-enable it. If `retirementNoticeThread` is set
 in BB, Keeper queues one notice per retired rule. Ambiguous delivery is
-recorded in the status to avoid duplicate messages.
+recorded in the status to avoid duplicate messages. The value `auto` means the
+thread that talks to the owner now (Personal Assistant). The address is looked
+up when the notice is sent: an archived or deleted thread is skipped for that
+one, then for a push notification; with no recipient Keeper tries again hourly.
 
 Before notifying, Keeper runs the private settings snapshot and its drift
 check. It records the upstream version in the rule registry and

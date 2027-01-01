@@ -35,12 +35,12 @@ class WatchTests(unittest.TestCase):
         status = {'plugin': 'demo', 'name': 'Demo', 'version': version}
         return fork_watch.watch('demo', DATA, {}, status, self.state, lambda t, m: self.told.append((t, m)), thread, lambda: moment)
 
-    def test_checks_once_a_day(self):
+    def test_checks_every_six_hours(self):
         self.assertEqual(self.run_at(DAY)['state'], 'ready')
-        for minutes in range(1, 100):
-            self.run_at(DAY + minutes * 600)
+        for step in range(1, 36):
+            self.run_at(DAY + step * 600)
         self.assertEqual(self.calls, 1)
-        self.run_at(2 * DAY + 1)
+        self.run_at(DAY + 6 * 3600)
         self.assertEqual(self.calls, 2)
 
     def test_warns_and_tells_the_thread_once_per_version(self):
@@ -53,6 +53,18 @@ class WatchTests(unittest.TestCase):
         self.run_at(5 * DAY)
         self.assertEqual(len(self.told), 2)
         self.assertEqual(self.run_at(5 * DAY + 600, '0.8.100')['state'], 'ready')
+
+    def test_without_a_recipient_the_notice_is_tried_again_in_an_hour(self):
+        self.versions = [(0, 8, 0)]
+        ways = [fork_watch.NoRecipient('nobody'), None]
+        def tell(thread, message):
+            self.told.append(message)
+            if problem := ways.pop(0):
+                raise problem
+        status = {'plugin': 'demo', 'name': 'Demo', 'version': '0.7.100'}
+        for moment in (DAY, DAY + 600, DAY + 3600, DAY + 7200, DAY + 9000):
+            fork_watch.watch('demo', DATA, {}, status, self.state, tell, 'auto', lambda: moment)
+        self.assertEqual(len(self.told), 2)
 
     def test_a_failed_check_is_retried_hourly_and_reported_after_three_days(self):
         self.run_at(DAY)

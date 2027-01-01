@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from urllib.parse import quote
 from urllib.request import urlopen
 
@@ -46,6 +47,13 @@ def write_state(path, value):
             temp.unlink(missing_ok=True)
 
 
+NOTICE_RETRY_SECONDS = 3600
+
+
+class NoRecipient(RuntimeError):
+    """Nothing was sent, so the notice may safely be tried again later."""
+
+
 def retirement(plugin_id, spec, plugin, status, state_dir, contains_fix, tell, save, repo):
     if plugin_id in os.environ.get('BB_KEEPER_FORCE_RULES', '').replace(',', ' ').split():
         return None
@@ -84,13 +92,17 @@ def retirement(plugin_id, spec, plugin, status, state_dir, contains_fix, tell, s
         write_state(path, state)
     message += state['bbConfig']
     thread = os.environ.get('BB_KEEPER_NOTICE_THREAD', '').strip()
-    if thread and 'notice' not in state:
+    if thread and 'notice' not in state and time.time() - state.get('noticeTriedAt', 0) >= NOTICE_RETRY_SECONDS:
         # The CLI has no idempotency key. Reserve before calling it so a lost
         # response or a process restart cannot send a duplicate notification.
         state['notice'] = 'unconfirmed'
         write_state(path, state)
         try:
             tell(thread, message)
+        except NoRecipient:
+            del state['notice']
+            state['noticeTriedAt'] = time.time()
+            write_state(path, state)
         except (OSError, RuntimeError):
             pass
         else:
