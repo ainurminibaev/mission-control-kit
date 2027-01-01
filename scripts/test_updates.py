@@ -16,6 +16,15 @@ MARK = [sys.executable, '-c', 'import pathlib,sys; pathlib.Path(sys.argv[1]).wri
 HAS = [sys.executable, '-c', 'import pathlib,sys; sys.exit(0 if pathlib.Path(sys.argv[1]).exists() else 1)']
 
 
+class OfflineMachinesTest(unittest.TestCase):
+    def test_only_disconnected_machines_count_and_an_unknown_state_blocks(self):
+        listing = json.dumps([{'id': 'a', 'status': 'connected'}, {'id': 'b', 'status': 'disconnected'}, {'id': 'c'}])
+        with patch.object(updates, 'bb', return_value=listing):
+            self.assertEqual(updates.offline_machines(), {'b'})
+        with patch.object(updates, 'bb', side_effect=updates.UpdateError('no bb')):
+            self.assertEqual(updates.offline_machines(), set())
+
+
 class ReleaseCacheTest(unittest.TestCase):
     def test_gc_only_removes_old_fetch_scratch_directories(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -109,6 +118,10 @@ class UpdatesTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop('BB_CONFIG_UPDATES_DIR', None)
+        self.offline = set()  # never ask the real BB about machines
+        offline = patch.object(updates, 'offline_machines', lambda: self.offline)
+        offline.start()
+        self.addCleanup(offline.stop)
 
     def call(self, *argv, root=None):
         out, err = io.StringIO(), io.StringIO()
@@ -334,6 +347,36 @@ class UpdatesTests(unittest.TestCase):
         self.call('record', 'v1.0.0/cli', '--machine', 'host_b', '--status', 'verified', '--evidence', 'ran verify there: exit 0')
         self.assertEqual(self.call('finish')[1]['installed']['release'], 'v1.0.0')
 
+    def test_offline_machine_is_put_off_and_returns_with_the_next_update(self):
+        sha = self.repo.release('v1.0.0', [step('cli', where='executors')])
+        self.call('fetch', 'v1.0.0', '--commit', sha)
+        self.call('begin', 'v1.0.0', '--commit', sha, '--machines', 'host_a,host_b')
+        self.offline = {'host_b'}
+        self.assertEqual(self.call('finish')[0], 2)  # host_a is connected and still owes the step
+        self.assertEqual([row['machine'] for row in self.call('status')[1]['partial']['remaining']], ['host_a'])
+        self.call('begin', 'v1.0.0', '--commit', sha, '--machines', 'host_a,host_b')
+        self.call('run', 'v1.0.0/cli', '--machine', 'host_a')
+        code, finished = self.call('finish')
+        self.assertEqual((code, finished['installed']['release'], finished['partial']), (0, 'v1.0.0', None))
+        self.assertEqual([(row['step'], row['machine']) for row in finished['deferred']], [('v1.0.0/cli', 'host_b')])
+        entries = json.loads(Path(self.call('status')[1]['journal']).read_text())['entries']
+        self.assertFalse([entry for entry in entries if entry['machine'] == 'host_b'])  # never claimed as done
+
+        second = self.repo.release('v1.1.0', [step('two')])
+        self.call('fetch', 'v1.1.0', '--commit', second)
+        self.offline = set()
+        begun = self.call('begin', 'v1.1.0', '--commit', second, '--machines', 'host_a,host_b')[1]
+        self.assertEqual([(row['step'], row['machine']) for row in begun['pending']],
+                         [('v1.1.0/two', 'server'), ('v1.0.0/cli', 'host_b')])
+        self.assertIn('v1.0.0/cli', begun['steps'])
+        self.call('run', 'v1.1.0/two')
+        self.assertEqual(self.call('finish')[0], 2)  # connected again: the debt counts
+        self.assertEqual(len(self.call('status')[1]['deferred']), 1)
+        self.call('begin', 'v1.1.0', '--commit', second, '--machines', 'host_a,host_b')
+        self.call('record', 'v1.0.0/cli', '--machine', 'host_b', '--status', 'verified', '--evidence', 'verify there: exit 0')
+        finished = self.call('finish')[1]
+        self.assertEqual((finished['installed']['release'], finished['deferred']), ('v1.1.0', []))
+
     def test_development_check_does_not_count_as_release_and_baseline_skips_old_steps(self):
         self.repo.release('v1.0.0', [step('one')])
         sha = self.repo.release('v1.1.0', [step('two'), step('note', kind='manual', apply=None, verify=None)])
@@ -347,7 +390,7 @@ class UpdatesTests(unittest.TestCase):
         self.assertEqual(self.call('record', 'v1.1.0/two', '--machine', 'server', '--status', 'verified', '--evidence', 'x')[0], 1)
         self.assertEqual(self.call('run', 'v1.1.0/note')[0], 3)
         self.call('record', 'v1.1.0/note', '--machine', 'server', '--status', 'not-applicable', '--evidence', 'user declined')
-        self.assertEqual(self.call('finish')[1], {'installed': self.call('status')[1]['installed'], 'partial': None})
+        self.assertEqual(self.call('finish')[1], {'installed': self.call('status')[1]['installed'], 'partial': None, 'deferred': []})
 
     def test_local_plugin_keeps_user_selection_and_verifies_running_version(self):
         plugin = self.repo.author / 'plugins/demo'
