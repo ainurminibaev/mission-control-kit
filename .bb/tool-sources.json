@@ -1,5 +1,29 @@
 {
   "mcpServers": {
+    "sharp-search": {
+      "type": "stdio",
+      "description": "Поиск в интернете и чтение страниц как Markdown, в том числе защищённых от ботов (Reddit, Cloudflare). Без браузера и API-ключей. sharp-search 1.2.1 (MIT, github.com/Belluxx/sharp-search) в Docker на Tru.",
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "--read-only",
+        "--tmpfs",
+        "/tmp",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--memory",
+        "512m",
+        "ghcr.io/belluxx/sharp-search-mcp@sha256:c287371ac2885bb761e1e5cb63719c61935ad2fa2252118439ee8fa436a600d3"
+      ],
+      "policy": {
+        "shareable": true,
+        "strict": false
+      }
+    },
     "21st": {
       "type": "http",
       "description": "21st.dev MCP: поиск и установка 12 000+ React/Tailwind-компонентов, генерация вариантов UI (21st AI), проверка вёрстки. Используется навыком design-studio для готовых блоков. Ключ — API_KEY_21ST в .bb/21st.env на Tru (bb secret request).",

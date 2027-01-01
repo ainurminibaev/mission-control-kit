@@ -2724,10 +2724,14 @@ headless-браузере через тот же сервер (module OK, fetch 
 Собственный плагин, опубликован отдельным публичным репозиторием (MIT):
 https://github.com/ainurminibaev/bb-plugin-mac-computer-use — релизы по тегам
 `vX.Y.Z` (GitHub Release с текстом из CHANGELOG создаёт workflow). Установлен
-отсюда: `git:https://github.com/ainurminibaev/bb-plugin-mac-computer-use.git@^0.3.1`
-(запись в `config/plugins.json`). Исходники в bb-config не копируются — источник
-правды репозиторий; обновление: `bb plugin update mac-computer-use` (или
-`bb plugin outdated`), новые версии выходят новыми тегами в диапазоне `^0.3`.
+из источника `git:https://github.com/ainurminibaev/bb-plugin-mac-computer-use.git@semver:>=0.4.0 <1.0.0` в `config/plugins.json`.
+Исходники хранятся в отдельном репозитории. Для восстановления установить
+тег `v0.6.3` из него, для обновления выполнить `bb plugin update mac-computer-use`.
+
+С 0.6.3 (22.12.2026) на Mac плашка учитывает все одновременные действия.
+После последнего действия с `release: true` или 8 секунд простоя она показывает
+«Компьютер свободен» и через 1,2 секунды гаснет. «Стоп» между действиями
+прерывает текущий ход и сохраняет доступ.
 
 Что делает: агенты любого треда (Claude, Codex и др., на любой машине) видят
 экран Mac и управляют им. Принцип владельца: сначала командная строка
@@ -5814,3 +5818,18 @@ Telegram» (проект bb-config, `17 10 */3 * *` Europe/Moscow — раз в 
   Проверка: `bb skill list` показывает `design-studio` (plugin) и не показывает
   `impeccable`/`hallmark`/`ui-ux-pro-max` отдельно; `vendor.py --check` — ok.
   Откат: `bb plugin remove design-studio`.
+
+### R95 — подтверждение микрофона машины, Tru, 19.12.2026
+
+Для bb-car-voice 0.2.6 установлена [версия 0.3.0-beta.5 форка voice-mode](https://github.com/ainurminibaev/bb-plugin-voice-mode/commit/eff5ef06aad0c2709fa5b8271d465abbf3361639).
+При запросе inputAck=1 буферизованный транспорт подтверждает каждый принятый кадр и сообщает последний номер при восстановлении соединения. Это позволяет клиенту заметить односторонний обрыв и повторить пропущенный звук.
+Повторная установка через `bb plugins update voice-mode --range 0.3.0-beta.5 --yes`, возврат через `bb plugins update voice-mode --range 0.3.0-beta.4 --yes`. Python-мост и настройки не менялись.
+
+## Quiet Mic: чистый микрофон и пауза музыки (Mac)
+
+Не плагин BB, а отдельное приложение в строке меню (до версии 2.0 — Mic Music Pause):
+<https://github.com/ainurminibaev/mac-mic-music-pause>, рабочая копия на Tru —
+`/srv/projects/mac-mic-music-pause`. Виртуальный микрофон «Quiet Mic» для любой программы:
+шум убирает изоляция голоса Apple, чужие голоса приглушает модель Hush (Rust). Состоит из
+приложения и драйвера `/Library/Audio/Plug-Ins/HAL/QuietMic.driver` (ставится с паролем
+администратора). Установка, обновление, удаление, меню и журнал — в его README.

@@ -64,3 +64,57 @@ class DailyConfigTests(unittest.TestCase):
                 self.assertFalse(any(x.name.endswith(('.env', '.sqlite', 'ignored.py')) for x in restored.getmembers()))
                 self.assertTrue(all(x.name.startswith(('.local/config', '.local/docs', 'source/'))
                                     for x in restored.getmembers()))
+
+
+class WeeklyExportTests(unittest.TestCase):
+    """The daily config copy stays in the automation run; the weekly BB export runs on its own."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        (root / 'scripts').mkdir()
+        (root / 'scripts/snapshot.py').write_text('# fixture')
+        self.home = root / 'home'
+        self.source = self.home / '.bb-backups/server'
+        self.env = {'BB_CONFIG_ROOT': str(root), 'BB_BACKUP_RECIPIENT': 'public-recipient',
+                    'BB_BACKUP_DESTINATION_HOST': 'fixture-host', 'BB_BACKUP_DESTINATION_DIR': '/fixture'}
+
+    def run_main(self, needed, running=False):
+        import os
+        import sys
+        config = []
+        with patch.dict(os.environ, self.env), patch.object(sys, 'argv', ['daily_backup.py']), \
+             patch.object(Path, 'home', return_value=self.home), \
+             patch.object(daily_backup, 'config_tick', side_effect=lambda *a, **k: config.append(1)), \
+             patch.object(server_backup, 'export_needed', return_value=needed), \
+             patch.object(server_backup, 'Cli'), \
+             patch.object(daily_backup, 'weekly_export_running', return_value=running), \
+             patch.object(daily_backup, 'start_weekly_export') as start, \
+             patch.object(server_backup, 'tick') as tick:
+            daily_backup.main()
+        return config, start, tick
+
+    def test_due_export_starts_detached_and_config_still_runs(self):
+        config, start, tick = self.run_main(needed=True)
+        self.assertEqual(config, [1])
+        start.assert_called_once()
+        tick.assert_not_called()  # the automation run does not wait for the export
+
+    def test_no_second_export_while_one_runs(self):
+        config, start, tick = self.run_main(needed=True, running=True)
+        start.assert_not_called()
+        tick.assert_not_called()
+
+    def test_without_due_export_the_run_only_delivers(self):
+        config, start, tick = self.run_main(needed=False)
+        start.assert_not_called()
+        tick.assert_called_once()
+        self.assertEqual(tick.call_args.args[0].keep, 1)  # one weekly BB copy
+
+    def test_running_export_is_seen_by_its_lock(self):
+        import fcntl
+        self.source.mkdir(parents=True)
+        self.assertFalse(daily_backup.weekly_export_running(self.source))
+        with (self.source / '.lock').open('a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertTrue(daily_backup.weekly_export_running(self.source))

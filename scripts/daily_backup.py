@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Daily encrypted config, weekly official BB export, retry delivery on each tick."""
+"""Daily encrypted config, weekly thread files (threads active in 30 days), retry delivery on each tick."""
 import argparse
 import fcntl
 import os
@@ -24,7 +24,10 @@ def install_restore_tools(root, cli, host, destination):
               'Для private-config: распакуйте в отдельную папку; source/ содержит текущие\n'
               'исходники bb-config, .local/ — личную конфигурацию. Перенесите их в checkout.\n'
               'Затем python3 scripts/restore.py показывает план восстановления.\n\n'
-              'Для bb-server: bb server import restored.tar.gz --data-dir /private/path/new-bb\n'
+              'Для bb-threads: распакуйте архив; для каждого threads/<id>.jsonl.zst выполните\n'
+              '    bb thread import <файл>\n'
+              'на работающем BB, где уже есть проект треда. Сервер целиком эта копия не поднимает.\n'
+              'Для старых bb-server: bb server import restored.tar.gz --data-dir /private/path/new-bb\n'
               'Импортируйте в пустой каталог совместимой версии BB. Перед запуском\n'
               'восстановленного сервера остановите прежний. Рабочие проекты сохраняются отдельно.\n'
               'Удалите расшифрованный архив после восстановления.\n')
@@ -82,10 +85,32 @@ def config_tick(root, source, cli, recipient, host, destination, keep=7, force=F
     print('Daily config delivered to Mac and checksum verified.')
 
 
+WEEKLY_LOG = 'weekly-export.log'
+
+
+def weekly_export_running(source):
+    """The detached export holds source/.lock (server_backup.tick) for as long as it runs."""
+    with (Path(source) / '.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        return False
+
+
+def start_weekly_export(source, extra):
+    with (Path(source) / WEEKLY_LOG).open('a') as log:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--weekly-export', *extra],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                         start_new_session=True, env=os.environ.copy())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--force-full', action='store_true')
     parser.add_argument('--force-config', action='store_true')
+    parser.add_argument('--weekly-export', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     os.umask(0o077)
     root = Path(os.environ.get('BB_CONFIG_ROOT', Path(__file__).resolve().parents[1])).resolve()
@@ -102,6 +127,17 @@ def main():
         parser.error('Encryption recipient and delivery settings are required')
     source = Path.home() / '.bb-backups/server'
     source.mkdir(parents=True, exist_ok=True, mode=0o700)
+    weekly = argparse.Namespace(source_dir=str(source), recipient=recipient,
+                                destination_host=host, destination_dir=destination, keep=1,
+                                interval_days=7, force=args.force_full, defer_delivery=True)
+    if args.weekly_export:
+        # The detached weekly export: tick holds source/.lock for the whole export, so no other starts.
+        try:
+            backup.tick(weekly)
+        except Exception:
+            backup.report_backup_alert(source, 'backup-error', backup.Cli())
+            raise
+        return
     with (source / '.daily-job.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -116,9 +152,16 @@ def main():
                 # Each phase gets its own automation budget. A large full export
                 # must not compete with the daily snapshot's API calls.
                 return
-            backup.tick(argparse.Namespace(source_dir=str(source), recipient=recipient,
-                        destination_host=host, destination_dir=destination, keep=1,
-                        interval_days=7, force=args.force_full, defer_delivery=True))
+            if backup.export_needed(source, recipient, weekly.interval_days, args.force_full):
+                # The daily config copy stays in this run; the weekly BB export runs on its own, as long as it
+                # really takes, outside the automation's time budget. Delivery follows on a later tick.
+                if weekly_export_running(source):
+                    print('Weekly BB export is still running; not starting another.')
+                else:
+                    start_weekly_export(source, ['--force-full'] if args.force_full else [])
+                    print('Weekly BB export started in the background; log: ' + str(source / WEEKLY_LOG))
+                return
+            backup.tick(weekly)
         except Exception:
             backup.report_backup_alert(source, 'backup-error', cli)
             raise

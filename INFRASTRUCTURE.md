@@ -37,6 +37,10 @@
 
 ## Инструменты
 
+- `bb-config/sharp-search` — MCP веб-поиска и чтения страниц (sharp-search,
+  MIT, образ Docker закреплён по digest), описан в `.bb/tool-sources.json`,
+  запускается на Tru по вызову (`docker run -i --rm`, только чтение, 512 МБ).
+  Ключей нет. Подробно — раздел «sharp-search» в docs/customizations.md.
 - `bb-config/21st` — удалённый MCP 21st.dev (`https://21st.dev/api/mcp`, готовые
   UI-компоненты, варианты, проверка вёрстки), описан в `.bb/tool-sources.json`.
   Ключ: заголовок `x-api-key` из `.bb/21st.env` на Tru (gitignored, записан

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export through the BB CLI; deliver verified daily snapshots to an enrolled Mac."""
+"""Weekly copy of recent threads through the BB CLI; deliver verified encrypted copies to an enrolled Mac."""
 import argparse
 import base64
 import datetime as dt
@@ -28,6 +28,92 @@ agent.dispatch = (options, handler) => dispatch({
 }, handler);
 setGlobalDispatcher(agent);
 """
+
+# The weekly copy holds the conversations, not the whole server (owner, 21.12: «треды бекапить … последние
+# 30 дней активные»): every unarchived thread active in the last THREAD_DAYS days, as BB's own thread file
+# (`bb thread export`, read back by `bb thread import`). A thread file always holds the whole thread.
+# It does not rebuild a lost server: projects, automations, plugin data and archived threads are not in it.
+THREAD_DAYS = 30
+THREAD_EXPORT_TIMEOUT = 600
+COPY_PREFIX = 'bb-threads-'
+
+
+def active_threads(cli, days=THREAD_DAYS, now=None):
+    """Unarchived threads (hidden ones too) updated within `days`."""
+    cutoff = ((time.time() if now is None else now) - days * 86400) * 1000
+    found, offset = [], 0
+    while True:
+        page = cli.call('thread', 'list', '--include-hidden', '--limit', '200', '--offset', str(offset), '--json')
+        found += [t for t in page if not t.get('archivedAt') and not t.get('deletedAt')
+                  and (t.get('updatedAt') or 0) > cutoff]
+        if len(page) < 200:
+            return found
+        offset += 200
+
+
+def export_threads(cli, threads, folder):
+    """Thread files plus a manifest with their checksums; a thread gone meanwhile is listed as skipped."""
+    folder.mkdir(parents=True, mode=0o700)
+    entries, skipped = [], []
+    for thread in threads:
+        name = thread['id'] + '.jsonl.zst'
+        try:
+            cli.call('thread', 'export', thread['id'], '-o', str(folder / name), '--json',
+                     timeout=THREAD_EXPORT_TIMEOUT)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            (folder / name).unlink(missing_ok=True)
+            skipped.append({'id': thread['id'], 'reason': type(error).__name__})
+            continue
+        entries.append({'id': thread['id'], 'projectId': thread.get('projectId'), 'title': thread.get('title'),
+                        'updatedAt': thread.get('updatedAt'), 'file': name,
+                        'size': (folder / name).stat().st_size, 'sha256': digest(folder / name)})
+    if threads and (not entries or len(skipped) > max(3, len(threads) // 10)):
+        raise RuntimeError('Too many threads could not be exported: ' + str(len(skipped)))
+    manifest = {'format': 'bb-thread-files', 'version': 1, 'days': THREAD_DAYS, 'threads': entries,
+                'skipped': skipped, 'restore': 'bb thread import <file> for each thread file'}
+    save_json(folder / 'manifest.json', manifest)
+    return manifest
+
+
+def pack_threads(folder, archive):
+    with tarfile.open(archive, 'w:gz', compresslevel=1) as out:  # thread files are zstd already
+        out.add(folder / 'manifest.json', 'manifest.json')
+        for path in sorted(folder.glob('*.jsonl.zst')):
+            out.add(path, 'threads/' + path.name)
+
+
+def validate_thread_archive(path):
+    """Every thread file in the manifest is present, unchanged, and nothing else is."""
+    with tarfile.open(path, 'r:gz') as archive:
+        manifest = json.load(archive.extractfile('manifest.json'))
+        if manifest.get('format') != 'bb-thread-files' or manifest.get('version') != 1:
+            raise ValueError('Not a BB thread files archive')
+        expected = {'threads/' + e['file']: e for e in manifest['threads']}
+        seen = set()
+        for member in archive:
+            if member.name == 'manifest.json':
+                continue
+            entry = expected.get(member.name)
+            if entry is None or not member.isfile() or member.name in seen:
+                raise ValueError('Unexpected archive member')
+            result, size, stream = hashlib.sha256(), 0, archive.extractfile(member)
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                result.update(chunk)
+                size += len(chunk)
+            if size != entry['size'] or result.hexdigest() != entry['sha256']:
+                raise ValueError('Thread file checksum mismatch')
+            seen.add(member.name)
+        if seen != expected.keys():
+            raise ValueError('Archive is missing thread files')
+        return manifest
+
+
+def export_needed(source, recipient, interval_days=7, force=False, now=None):
+    state = read_json(Path(source) / 'state.json')
+    archive = Path(source) / state.get('archive', 'missing')
+    return bool(export_due(state, backup_day(now), interval_days) or not archive.is_file() or force
+                or state.get('recipient') != recipient or not archive.name.endswith('.age'))
+
 
 def backup_day(now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -90,8 +176,10 @@ def validate_archive(path):
 
 
 def rotate(directory, keep=3):
-    snapshots = sorted(Path(directory).glob('bb-server-*.tar.gz.age'), reverse=True)
-    for old in snapshots[keep:]:
+    """Keep the newest `keep` thread copies; earlier full server copies go once a thread copy exists."""
+    copies = sorted(Path(directory).glob(COPY_PREFIX + '*.tar.gz.age'), reverse=True)
+    legacy = sorted(Path(directory).glob('bb-server-*.tar.gz.age'), reverse=True)
+    for old in copies[keep:] + (legacy if copies else legacy[keep:]):
         old.unlink()
         old.with_suffix(old.suffix + '.json').unlink(missing_ok=True)
 
@@ -284,9 +372,13 @@ receipt=destination.with_suffix(destination.suffix+'.json')
 receipt.write_text(json.dumps({'sha256':expected,'sizeBytes':destination.stat().st_size,'encrypted':encrypted}))
 receipt.chmod(0o600)
 # Delete old complete copies only after the newly delivered copy is verified.
-prefix='private-config-' if destination.name.startswith('private-config-') else 'bb-server-'
+prefix=destination.name.rsplit('-',1)[0]+'-'
 pattern=prefix+('*.tar.gz.age' if encrypted else '*.tar.gz')
-for old in sorted(destination.parent.glob(pattern),reverse=True)[keep:]:
+olds=sorted(destination.parent.glob(pattern),reverse=True)[keep:]
+if prefix=='bb-threads-':
+ # The thread copy replaces the earlier full server copies (owner, 21.12).
+ olds+=list(destination.parent.glob('bb-server-*.tar.gz.age'))
+for old in olds:
  old.unlink();old.with_suffix(old.suffix+'.json').unlink(missing_ok=True)
 shutil.rmtree(incoming)
 '''
@@ -330,15 +422,25 @@ def tick(args):
         state_file = source / 'state.json'
         state = json.loads(state_file.read_text()) if state_file.exists() else {}
         archive = source / state.get('archive', 'missing')
-        if (export_due(state, day, getattr(args, 'interval_days', 7)) or not archive.is_file() or args.force
-                or state.get('recipient') != args.recipient or not archive.name.endswith('.age')):
-            archive = source / ('bb-server-' + now.strftime('%Y%m%dT%H%M%S%fZ') + '.tar.gz.age')
+        if export_needed(source, args.recipient, getattr(args, 'interval_days', 7), args.force, now):
+            archive = source / (COPY_PREFIX + now.strftime('%Y%m%dT%H%M%S%fZ') + '.tar.gz.age')
+            work = source / ('.threads-' + uuid.uuid4().hex)
             plaintext = source / ('.export-' + uuid.uuid4().hex + '.tar.gz')
+            started = time.monotonic()
             try:
-                cli.call('server', 'export', '--out', str(plaintext), '--json', timeout=780)
-                validate_archive(plaintext)
+                threads = active_threads(cli)
+                manifest = export_threads(cli, threads, work / 'files')
+                pack_threads(work / 'files', plaintext)
+                validate_thread_archive(plaintext)
                 encrypt_archive(plaintext, archive, args.recipient)
+                print('Exported ' + str(len(manifest['threads'])) + ' threads active in ' + str(THREAD_DAYS)
+                      + ' days (skipped ' + str(len(manifest['skipped'])) + ') in '
+                      + str(round(time.monotonic() - started)) + ' s.')
+            except BaseException:
+                archive.unlink(missing_ok=True)
+                raise
             finally:
+                shutil.rmtree(work, ignore_errors=True)
                 plaintext.unlink(missing_ok=True)
             state = {'day': day, 'archive': archive.name, 'sha256': digest(archive),
                      'delivered': False, 'recipient': args.recipient}
@@ -346,9 +448,9 @@ def tick(args):
             temp.write_text(json.dumps(state))
             os.replace(temp, state_file)
             rotate(source, args.keep)
-            print('Created and encrypted verified BB server backup (' + str(archive.stat().st_size) + ' bytes).')
+            print('Created and encrypted verified BB thread backup (' + str(archive.stat().st_size) + ' bytes).')
             if getattr(args, 'defer_delivery', False):
-                print('Encrypted full backup saved; delivery will run on the next tick.')
+                print('Encrypted thread backup saved; delivery will run on the next tick.')
                 return
         if state.get('delivered'):
             delivery_succeeded(source, archive, cli)

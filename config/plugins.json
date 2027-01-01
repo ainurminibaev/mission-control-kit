@@ -322,7 +322,7 @@
   },
   {
     "id": "mac-computer-use",
-    "version": "0.4.1",
+    "version": "0.6.3",
     "enabled": true,
     "name": "Mac Computer Use",
     "source": "git:https://github.com/ainurminibaev/bb-plugin-mac-computer-use.git@semver:>=0.4.0 <1.0.0"
