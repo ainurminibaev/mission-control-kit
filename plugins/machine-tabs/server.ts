@@ -55,6 +55,10 @@ const preferenceResultSchema = z.object({ key: z.string(), value: z.unknown() })
 const ROW_MARK_CHANGED = "row-mark-changed";
 const rowMarkSchema = z.enum(["ask", "project", "topic"]);
 
+const archivedSchema = z.object({
+  id: z.string(), projectId: z.string(), title: z.string().nullable(), titleFallback: z.string().nullable(),
+  environmentHostId: z.string().nullable(), archivedAt: z.number().nullable(),
+});
 const countsSchema = z.record(z.string(), z.number());
 const indexViewSchema = z.object({
   machineId: z.string().min(1).nullable(),
@@ -94,10 +98,15 @@ export const rpcContract = defineRpcContract({
   thread_marks_replace: { input: z.object({ marks: z.array(markInput).max(1000) }), output: z.object({ count: z.number() }) },
   project_roles: { input: z.null(), output: z.record(z.string(), z.number()) },
   thread_marks: { input: z.null(), output: z.object({ marks: z.record(z.string(), z.array(markOutput)) }) },
-  row_mark: { input: z.null(), output: z.object({ rowMark: rowMarkSchema }) },
+  row_mark: { input: z.null(), output: z.object({ rowMark: rowMarkSchema, machineTabs: z.boolean() }) },
+  /** The latest archived threads of projects without live ones. */
+  archive_tops: {
+    input: z.object({ projectIds: z.array(z.string().max(64)).max(500) }),
+    output: z.object({ tops: z.record(z.string(), z.array(archivedSchema)) }),
+  },
   set_row_mark: {
     input: z.object({ rowMark: z.enum(["project", "topic"]) }),
-    output: z.object({ rowMark: rowMarkSchema }),
+    output: z.object({ rowMark: rowMarkSchema, machineTabs: z.boolean() }),
   },
   // bb's own thread list renders inside this plugin's list (see app.tsx), so
   // its preference calls arrive here; they are forwarded to the thread-list
@@ -350,8 +359,17 @@ export default async function plugin(bb: BbPluginApi) {
       },
       default: "ask",
     },
+    machineTabs: {
+      type: "boolean",
+      label: "Вкладки машин над списком",
+      description: "Выключено — список показывает треды всех машин, а кнопка группировки и сортировки стоит рядом с поиском.",
+      default: true,
+    },
   });
-  const rowMark = async () => ({ rowMark: rowMarkSchema.catch("ask").parse((await settings.get()).rowMark) });
+  const rowMark = async () => {
+    const values = await settings.get();
+    return { rowMark: rowMarkSchema.catch("ask").parse(values.rowMark), machineTabs: values.machineTabs !== false };
+  };
   settings.onChange(() => bb.realtime.publish(ROW_MARK_CHANGED, null));
 
   // A turn's start changes only when a new turn begins; half a minute of reuse keeps the
@@ -404,6 +422,18 @@ export default async function plugin(bb: BbPluginApi) {
   }
   for (const event of ["experimental_plugin.enabled", "experimental_plugin.disabled", "experimental_plugin.removed"] as const) {
     try { bb.events.on(event as never, (() => { enabledCache = null; bb.realtime.publish(MARKS_CHANGED, null); }) as never); } catch { /* older bb: the 15 s cache covers it */ }
+  }
+
+  // ---------- archives of projects without live threads ----------
+  // Small answers kept until something is archived, restored or deleted.
+  const ARCHIVE_TOPS_MS = 12 * 60 * 60_000;
+  const archiveTops = new Map<string, { at: number; list: z.infer<typeof archivedSchema>[] }>();
+  for (const event of ["thread.archived", "thread.unarchived", "thread.deleted"]) {
+    try { bb.events.on(event as never, ((payload: { thread?: { projectId?: unknown } } | undefined) => {
+      const projectId = payload?.thread?.projectId;
+      if (typeof projectId === "string") archiveTops.delete(projectId);
+      else archiveTops.clear();
+    }) as never); } catch { /* older bb: ARCHIVE_TOPS_MS covers it */ }
   }
 
   // ---------- the sidebar index ----------
@@ -513,6 +543,20 @@ export default async function plugin(bb: BbPluginApi) {
       return { starts };
     },
     row_mark: rowMark,
+    async archive_tops({ projectIds }) {
+      const tops: Record<string, z.infer<typeof archivedSchema>[]> = {};
+      for (const projectId of projectIds) {
+        let rows = archiveTops.get(projectId);
+        if (!rows || Date.now() - rows.at > ARCHIVE_TOPS_MS) {
+          const found = await bb.sdk.threads.list({ archived: true, projectId, hasParent: false, limit: 5 });
+          rows = { at: Date.now(), list: found.filter((t) => t.visibility !== "hidden").map(({ id, title, titleFallback, environmentHostId, archivedAt }) =>
+            ({ id, projectId, title, titleFallback, environmentHostId, archivedAt })) };
+          archiveTops.set(projectId, rows);
+        }
+        if (rows.list.length > 0) tops[projectId] = rows.list;
+      }
+      return { tops };
+    },
     async set_row_mark(input) {
       await settings.experimental_set({ rowMark: input.rowMark });
       return rowMark();

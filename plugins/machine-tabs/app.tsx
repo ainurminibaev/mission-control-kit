@@ -36,7 +36,7 @@ import { automaticProjectSectionOrder, projectsByLatestThread } from "./lib/proj
 import { GroupPagesContext, PagedDataContext, hookOptions, useMenuThreads, usePagedThreads, usePagingChoice } from "./lib/paged-list";
 import { mergeOnce } from "./lib/paged-threads";
 import type { IndexView } from "./lib/sidebar-index";
-import { ArchiveContext } from "./lib/project-archive";
+import { ArchiveContext, useArchiveTops } from "./lib/project-archive";
 import { GROUP_PAGING_CSS, ProjectRoleRanks, withGroupPaging } from "./lib/group-paging";
 import { withProjectAliases } from "./lib/project-alias-view";
 import { TOPICS, matchesFilters, shownOfTotal, topicForTitle, withAncestors, type RowMark, type Topic } from "./lib/thread-topics";
@@ -499,6 +499,9 @@ ${group(' [data-sidebar="group-label"] + div')},
 ${group(' [data-sidebar="group-label"] > span:first-child::after')},
 ${group(' [data-sidebar="group-label"] > span:first-child > button')} { display: none; }`;
 }
+
+/** Whether the machine tabs were on last time (setting `machineTabs`). */
+const TABS_KEY = "bb-machine-tabs:tabs";
 
 const RECENT_SECTION_ID = "machine-tabs-recent";
 
@@ -1511,8 +1514,16 @@ function MachineThreadList(props: PluginThreadListProps) {
   );
   const [rowMark, setRowMark] = useState<RowMark | null>(null);
   const [askingMark, setAskingMark] = useState(false);
+  // Remembered, so a page load does not draw the row of tabs first and then take it away.
+  const [tabsShown, setTabsShown] = useState(() => {
+    try { return window.localStorage.getItem(TABS_KEY) !== "0"; } catch { return true; }
+  });
   const loadRowMark = useCallback(() => {
-    markRpc.call("row_mark", null).then((result) => setRowMark(result.rowMark), () => {});
+    markRpc.call("row_mark", null).then((result) => {
+      setRowMark(result.rowMark);
+      setTabsShown(result.machineTabs);
+      try { window.localStorage.setItem(TABS_KEY, result.machineTabs ? "1" : "0"); } catch { /* storage blocked */ }
+    }, () => {});
   }, [markRpc]);
   useEffect(loadRowMark, [loadRowMark]);
   useRealtime("row-mark-changed", loadRowMark);
@@ -1530,7 +1541,8 @@ function MachineThreadList(props: PluginThreadListProps) {
   const [listKey, setListKey] = useState(0);
 
   const machines = state?.machines ?? [];
-  const selectedId = state?.selectedId ?? null;
+  // Without the tabs nobody could leave a machine chosen earlier.
+  const selectedId = tabsShown ? state?.selectedId ?? null : null;
   const byDay = state?.byDay ?? false;
   const outer: Grouping = state?.outer ?? "none";
   const dayField: DayField = sort === "created" ? "createdAt" : "updatedAt";
@@ -1835,6 +1847,14 @@ function MachineThreadList(props: PluginThreadListProps) {
   const hideEmpty =
     listMachineId !== null || byDay || outer !== "none" || matchIds !== null;
 
+  const emptyProjects = useMemo(() => {
+    // Until the threads have come every project looks empty.
+    if (hideEmpty || live.length === 0 || (pages && !latestByProject)) return [];
+    const used = new Set([...live.map((thread) => thread.projectId), ...(latestByProject?.keys() ?? [])]);
+    return projects.filter((project) => !project.isPersonal && !used.has(project.id)).map((project) => project.id);
+  }, [hideEmpty, live, projects, latestByProject, pages]);
+  const readTops = useCallback((projectIds: string[]) => markRpc.call("archive_tops", { projectIds }).then((result) => result.tops), [markRpc]);
+  const archiveTops = useArchiveTops(emptyProjects, readTops);
   const emptyCss = useMemo(() => {
     if (hideEmpty) return "";
     // Pinned threads count: they are listed under their project as well.
@@ -1842,10 +1862,10 @@ function MachineThreadList(props: PluginThreadListProps) {
     if (pages && !latestByProject) return "";
     return emptyProjectsCss(
       projects
-        .filter((project) => !project.isPersonal && !used.has(project.id))
+        .filter((project) => !project.isPersonal && !used.has(project.id) && !archiveTops.has(project.id))
         .map((project) => project.id),
     );
-  }, [hideEmpty, shown, projects, latestByProject, pages]);
+  }, [hideEmpty, shown, projects, latestByProject, pages, archiveTops]);
   // bb says "No threads" for a project whose threads are still on their way.
   const pendingCss = useMemo(() => {
     if (!index) return "";
@@ -1976,14 +1996,26 @@ ${group} [data-sidebar="group-label"] + div p::after { content: ${JSON.stringify
 
   // A search looks through the archive itself; a filter would not apply to archived rows.
   const plainList = matchIds === null;
-  const archiveView = useMemo(() => (plainList ? { machineId: listMachineId, personalId } : null), [plainList, listMachineId, personalId]);
+  const archiveView = useMemo(() => (plainList ? { machineId: listMachineId, personalId, tops: archiveTops } : null), [plainList, listMachineId, personalId, archiveTops]);
 
   const countOn = (machineId: string) => (pages ? lastIndex?.hosts[machineId] ?? 0 : counts.get(machineId) ?? 0);
+
+  const organize = (
+    <OrganizeMenu
+      ready={NativeList !== null}
+      outer={outer}
+      byDay={byDay}
+      onView={setView}
+      onSort={setSort}
+      onMode={setInnerMode}
+      onChanged={changeList}
+    />
+  );
 
   return (
     <PagedDataContext.Provider value={listData}><GroupPagesContext.Provider value={pages}><ArchiveContext.Provider value={archiveView}>
       {loaders}
-      {machines.length < 2 ? null : (
+      {machines.length < 2 || !tabsShown ? null : (
         <div className="relative z-[100] flex items-center gap-1 px-2 pb-1.5 pt-0.5">
           <div
             role="tablist"
@@ -2007,20 +2039,13 @@ ${group} [data-sidebar="group-label"] + div p::after { content: ${JSON.stringify
               />
             ))}
           </div>
-          <OrganizeMenu
-            ready={NativeList !== null}
-            outer={outer}
-            byDay={byDay}
-            onView={setView}
-            onSort={setSort}
-            onMode={setInnerMode}
-            onChanged={changeList}
-          />
+          {organize}
         </div>
       )}
+      <div className="sticky top-0 z-[100] flex items-start bg-sidebar">
       <div ref={searchRowRef} onPointerEnter={keepFilters} onPointerLeave={filtering ? undefined : leaveFilters}
         data-query={query === "" ? undefined : ""}
-        className="machine-tabs-search sticky top-0 z-[100] bg-sidebar px-2 pb-1.5 pt-0.5">
+        className="machine-tabs-search relative min-w-0 flex-1 px-2 pb-1.5 pt-0.5">
         <BbIcon
           name="Search"
           className="pointer-events-none absolute left-4 top-1.5 size-3.5 text-muted-foreground"
@@ -2080,6 +2105,8 @@ ${group} [data-sidebar="group-label"] + div p::after { content: ${JSON.stringify
           turnStarts={turnStarts}
         />
         <SearchSettings options={searchOptions} onChange={setSearchOptions} />
+      </div>
+      {tabsShown ? null : <div className="shrink-0 pr-2 pt-0.5">{organize}</div>}
       </div>
       <style>{PROJECT_QUICK_CSS}</style>
       <style>{REVEAL_CSS}</style>

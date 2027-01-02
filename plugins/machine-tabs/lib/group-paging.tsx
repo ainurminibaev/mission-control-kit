@@ -3,7 +3,7 @@ import { createContext, createElement, useContext, useEffect, useLayoutEffect, u
 import type { ComponentType } from "react";
 import { GroupPagesContext } from "./paged-list";
 import { PAGE_SIZE } from "./paged-threads";
-import { ArchiveContext, ArchivedRows, useProjectArchive } from "./project-archive";
+import { ArchiveButton, ArchiveContext, ArchivedRows, EmptyProject, useProjectArchive } from "./project-archive";
 import { archiveProject } from "./project-archive-model";
 
 export const ProjectRoleRanks = createContext<Record<string, number>>({});
@@ -101,13 +101,8 @@ function PagedList({ Component, nativeProps, pinned }: {
               onClick={() => setLimit(limit + PAGE_SIZE)}>
               <span aria-hidden="true">↓</span> Показать ещё
             </button>
-          ) : archiveId === null ? null : archive.status === "loading" ? <span role="status">Загружаю архив…</span>
-            : archive.status === "failed" ? <button type="button" onClick={archive.more}>Архив не загрузился. Повторить</button>
-            : archive.rest ? (
-              <button type="button" onClick={archive.more}>
-                <span aria-hidden="true">↓</span> {archive.open ? "Ещё из архива" : "Показать архив"}
-              </button>
-            ) : <span>{archive.rows.length > 0 ? "Архив показан весь" : "Архив пуст"}</span>}
+          ) : archiveId === null ? null
+            : <ArchiveButton archive={archive} more={archive.open ? "Ещё из архива" : "Показать архив"} />}
           {visible > firstPage || archive.open ? (
             <button type="button" aria-controls={id}
               onClick={() => { setLimit(PAGE_SIZE); archive.close(); }}>
@@ -129,6 +124,8 @@ function PagedList({ Component, nativeProps, pinned }: {
 export function withGroupPaging(runtime: Record<string, any>) {
   const base = "default" in runtime ? runtime.default : runtime;
   const wrap = (factory: JsxFactory): JsxFactory => (type, props, key) => {
+    // bb's words for a group without threads; other text leaves the group as bb draws it.
+    if (type === "p" && props?.children === "No threads") return factory(EmptyProject, { render: () => factory(type, props) }, key);
     const list = props && typeof type !== "string" &&
       typeof props.onToggleThreadCollapsed === "function" &&
       props.collapsedThreadIds instanceof Set;

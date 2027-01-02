@@ -38,12 +38,11 @@ export function SearchSettings({ options, onChange }: {
     </button>
     {open ? <div role="group" aria-label="Настройки поиска"
       className="absolute right-0 top-7 z-[110] w-52 rounded-lg border border-border bg-popover p-2 text-xs text-popover-foreground shadow-lg">
-      {([['archive', 'Включая архив'], ['messages', 'По тексту сообщений']] as const).map(([key, label]) =>
-        <label key={key} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-state-hover">
-          <input type="checkbox" checked={options[key]}
-            onChange={(event) => onChange({ ...options, [key]: event.target.checked })} />{label}
-        </label>)}
-      <p className="px-2 pt-1 text-[10px] text-muted-foreground">Поиск учитывает выбранную машину, тему и проект.</p>
+      <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-state-hover">
+        <input type="checkbox" checked={options.messages}
+          onChange={(event) => onChange({ ...options, messages: event.target.checked })} />По тексту сообщений
+      </label>
+      <p className="px-2 pt-1 text-[10px] text-muted-foreground">Архив ищется всегда. Поиск учитывает выбранные машину, тему и проект.</p>
     </div> : null}
   </div>;
 }
