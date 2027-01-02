@@ -25,7 +25,7 @@ import time
 import urllib.request
 
 DAY = 86400000
-BATCH = 25
+BATCH = 10  # the plugin reads the whole list again for every thread
 CLI = os.environ.get('BB_CLI') or 'bb'
 
 
@@ -220,7 +220,7 @@ def archive(roots, pause):
             result = rpc('cleanerArchive', {'token': rpc('cleanerPreview', {'threadIds': part, 'reason': 'done'})['token']})
             done += result['archivedIds']
             errors += result['errors']
-        except (RuntimeError, KeyError) as error:
+        except (RuntimeError, KeyError, subprocess.TimeoutExpired) as error:
             errors.append(f'{len(part)} тредов не обработаны: {error}')
         time.sleep(pause)
     return done, errors
@@ -233,7 +233,7 @@ def main():
     mode.add_argument('--apply', action='store_true')
     mode.add_argument('--restore', nargs='+', metavar='ID')
     parser.add_argument('--days', type=int, default=14)
-    parser.add_argument('--max', type=int, default=50, help='roots per run without --plan')
+    parser.add_argument('--max', type=int, help='roots per run (50 without --plan, all of them with it)')
     parser.add_argument('--plan', type=Path)
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
@@ -259,8 +259,8 @@ def main():
     if args.plan:
         agreed = json.loads(args.plan.read_text())['families']
         roots = [r for r in roots if set(family[r]) <= set(agreed.get(r, []))]
-    else:
-        roots = roots[:args.max]
+    limit = args.max if args.max is not None else None if args.plan else 50
+    roots = roots[:limit]
     done, errors = archive(roots, 1)
     if done:
         print(f'В архив отправлено тредов: {len(done)}.')
