@@ -136,8 +136,15 @@ const catalogSchema = z.object({
   /** Category name → name of the group it is shown under in the sidebar. */
   groups: z.record(z.string(), z.string()),
   scanning: z.boolean(), scannedAt: z.number().nullable(),
+  /** Old threads the archive script left alone; null until it has run. */
+  staleCount: z.number().nullable(),
 });
 export type Catalog = z.infer<typeof catalogSchema>;
+const staleThreadSchema = z.object({
+  id: z.string().min(1).max(100), projectId: z.string().max(100), title: z.string().max(200), updatedAt: z.number(),
+  reason: z.string().max(200), unsaved: z.boolean(), note: z.string().max(500),
+});
+export type StaleThread = z.infer<typeof staleThreadSchema>;
 
 export const rpcContract = defineRpcContract({
   catalog: { input: z.null(), output: catalogSchema },
@@ -153,5 +160,8 @@ export const rpcContract = defineRpcContract({
   },
   describe_with_agent: { input: z.object({ projectId: z.string() }).strict(), output: z.object({ threadId: z.string() }) },
   history: { input: z.object({ projectId: z.string() }).strict(), output: z.object({ events: z.array(syncEventSchema) }) },
+  /** Written by scripts/stale_threads.py after each run. */
+  stale_put: { input: z.object({ days: z.number(), threads: z.array(staleThreadSchema).max(2000) }), output: z.object({ saved: z.number() }) },
+  stale_threads: { input: z.null(), output: z.object({ days: z.number(), checkedAt: z.number().nullable(), threads: z.array(staleThreadSchema) }) },
   worktrees: { input: z.object({ projectId: z.string().nullable(), sizes: z.boolean() }).strict(), output: z.object({ worktrees: z.array(worktreeSchema) }) },
 });

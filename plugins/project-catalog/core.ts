@@ -535,3 +535,17 @@ export function landText(result: LandResult): string {
   const head: Record<LandResult['state'], string> = { landed: 'Влито', waiting: 'Ждёт', uncommitted: 'Не готово', conflict: 'Конфликт', gone: 'Копии нет', error: 'Ошибка' };
   return `${head[result.state]}: ${result.message}`;
 }
+
+const GROUP_NAMES: Record<string, string> = { 'разговор Telegram': 'Разговоры Telegram', 'закреплён': 'Закреплённые', 'под присмотром': 'Под присмотром', 'роль из «Агентов»': 'Роли из «Агентов»' };
+
+/** Old threads by why they stay: unsaved work first, then the larger groups; newest first inside. */
+export function staleGroups<T extends { reason: string; unsaved: boolean; updatedAt: number }>(threads: T[]): { name: string; items: T[] }[] {
+  const map = new Map<string, T[]>();
+  for (const thread of threads) {
+    const reason = thread.reason.replace(/^из-за подтреда: /, '');
+    const name = thread.unsaved ? 'Несохранённая или неотправленная работа' : GROUP_NAMES[reason] ?? reason.charAt(0).toUpperCase() + reason.slice(1);
+    map.set(name, [...(map.get(name) ?? []), thread]);
+  }
+  return [...map].map(([name, items]) => ({ name, items: [...items].sort((a, b) => b.updatedAt - a.updatedAt) }))
+    .sort((a, b) => Number(b.items[0]!.unsaved) - Number(a.items[0]!.unsaved) || b.items.length - a.items.length || a.name.localeCompare(b.name));
+}

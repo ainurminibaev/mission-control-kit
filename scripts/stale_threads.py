@@ -12,7 +12,8 @@ of enabled automations; watched threads; worktrees with work that is not on a
 remote, or that cannot be looked at from this machine.
 With --plan, --apply takes only threads of that list that still qualify.
 Archiving itself is done by Needs You (plugin `inbox`), which checks again and
-remembers the families for --restore.
+remembers the families for --restore. --apply also hands the old threads that
+stay to Project Catalog, which shows them in «Старые треды»; --max 0 does only that.
 """
 import argparse
 import collections
@@ -20,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -36,11 +38,14 @@ def bb(*args):
     return json.loads(result.stdout)
 
 
-def rpc(method, payload):
+UNSAVED = ('несохранённые правки', 'коммиты не отправлены', 'копия кода на другой машине', 'копию кода не проверить')
+
+
+def rpc(method, payload, plugin='inbox'):
     with tempfile.NamedTemporaryFile('w', suffix='.json') as file:
         json.dump(payload, file)
         file.flush()
-        answer = bb('plugin', 'rpc', 'call', 'inbox', method, '--input-file', file.name)
+        answer = bb('plugin', 'rpc', 'call', plugin, method, '--input-file', file.name)
     return answer.get('result', answer)
 
 
@@ -108,7 +113,7 @@ def select(threads, now, days, keep):
         if held is None:
             fit.add(i)
         elif now - last_used(t) > days * DAY:
-            stays[i] = own[i] or f'внутри {own[held]} подтред'
+            stays[i] = own[i] or f'из-за подтреда: {own[held]}'
     # A thread inside another chosen family goes with it.
     covered = {m for i in fit for m in family[i] if m != i}
     roots = [i for i in fit - covered if by_id[i].get('visibility') != 'hidden']
@@ -185,6 +190,31 @@ def choose(days):
         keep.update(holds)
 
 
+def copy_note(path):
+    """What exactly is unsaved in a worktree: files, commits, branch."""
+    if not path or not Path(path).is_dir():
+        return path or ''
+    def git(*args):
+        result = subprocess.run(['git', '-C', path, *args], capture_output=True, text=True, timeout=60)
+        return '' if result.returncode else result.stdout.strip()
+    files, commits = len(git('status', '--porcelain').splitlines()), git('rev-list', '--count', 'HEAD', '--not', '--remotes')
+    parts = [f'изменённых файлов: {files}' if files else '', f'неотправленных коммитов: {commits}' if commits not in ('', '0') else '',
+             f'ветка {git("branch", "--show-current") or "не выбрана"}']
+    return ' · '.join(p for p in parts if p)
+
+
+def show_stays(threads, stays, days):
+    """Hand the old threads that stay to Project Catalog. The archive does not depend on it."""
+    by_id = {t['id']: t for t in threads}
+    rows = [{'id': i, 'projectId': by_id[i]['projectId'], 'title': ' '.join((by_id[i].get('title') or by_id[i].get('titleFallback') or 'Без названия').split())[:200],
+             'updatedAt': last_used(by_id[i]), 'reason': why, 'unsaved': why.removeprefix('из-за подтреда: ') in UNSAVED,
+             'note': copy_note(by_id[i].get('environmentPath'))[:500] if why in UNSAVED else ''} for i, why in stays.items()]
+    try:
+        rpc('stale_put', {'days': days, 'threads': rows}, 'project-catalog')
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f'Раздел «Старые треды» в «Проектах» не обновлён: {error}', file=sys.stderr)
+
+
 def report(threads, roots, stays, family, names, days):
     by_id = {t['id']: t for t in threads}
     title = lambda t: ' '.join((t.get('title') or t.get('titleFallback') or 'Без названия').split())[:90].replace('|', '/')
@@ -236,7 +266,8 @@ def main():
     parser.add_argument('--max', type=int, help='roots per run (50 without --plan, all of them with it)')
     parser.add_argument('--plan', type=Path)
     parser.add_argument('--report', type=Path)
-    args = parser.parse_args()
+    # A BB automation runs a copy of this file and cannot pass arguments.
+    args = parser.parse_args(sys.argv[1:] or os.environ.get('STALE_THREADS_ARGS', '').split())
     if args.days < 1:
         parser.error('--days must be positive')
     if args.restore:
@@ -262,6 +293,7 @@ def main():
     limit = args.max if args.max is not None else None if args.plan else 50
     roots = roots[:limit]
     done, errors = archive(roots, 1)
+    show_stays(threads, stays, args.days)
     if done:
         print(f'В архив отправлено тредов: {len(done)}.')
     if errors:

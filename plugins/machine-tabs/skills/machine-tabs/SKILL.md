@@ -48,7 +48,9 @@ Titles of active threads and the filter lists also match across alphabets by
 transliteration ("маруся" finds `marusya`). Everything else is one request to
 BB's own search (titles and message text, from two characters on): it has no
 transliteration, and is asked again in the other keyboard layout only when
-nothing was found. Message text is on by default and the archive is
+nothing was found. When it finds fewer than 10 threads, the same words without
+their Russian endings are asked too. A message row starts near the match and
+marks it. Message text is on by default and the archive is
 always searched; archived threads are never downloaded as a whole.
 
 Since 0.4.0 a project group goes on into its archive: once every live thread is

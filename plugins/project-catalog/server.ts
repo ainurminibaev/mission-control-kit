@@ -1,7 +1,7 @@
 import { PluginCliError, cliCommand, defineCli, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { LandSweep } from './land-sweep';
 import { z } from 'zod';
-import { hostContract, rpcContract, type Catalog, type ProjectView } from './contract';
+import { hostContract, rpcContract, type Catalog, type ProjectView, type StaleThread } from './contract';
 import {
   AUTO_FIELDS, applyAuto, applyManual, describePull, diffManifests, emptyEntry, eventSummary, hydrate, otherCopies, pushHistory, renameCategory, needsDescription, search, syncEvent, unlock, verdict, worktreeLine, worktreeState, formatBytes, neighbourNote, isolationRule, landText,
   type AutoField, type CopyDiff, type Entry, type Link, type Manifest, type Patch, type PullResult, type Scan, type SourceView, type Status, type SyncEvent, type WorktreeView, type Isolation, type LandResult,
@@ -30,6 +30,8 @@ export default function projectCatalog(bb: BbPluginApi) {
   /** Latest known README/AGENTS hash per project, for the staleness check. */
   const docHashes = new Map<string, string | null>();
   let groups: Record<string, string> = {};
+  type Stale = { days: number; checkedAt: number; threads: StaleThread[] };
+  let stale: Stale | null = null;
   let lastFullScan: number | null = null;
   let scanning = false;
   let icons: { at: number; map: Record<string, string> } = { at: 0, map: {} };
@@ -103,6 +105,7 @@ export default function projectCatalog(bb: BbPluginApi) {
     }
     lastFullScan = (await bb.storage.kv.get<number>('meta:lastFullScan')) ?? null;
     groups = (await bb.storage.kv.get<Record<string, string>>('meta:groups')) ?? {};
+    stale = (await bb.storage.kv.get<Stale>('meta:stale')) ?? null;
     try { await rememberDocHashes(); } catch (error) { bb.log.warn(`Project Catalog: could not index sources: ${String(error)}`); }
   })();
 
@@ -268,7 +271,7 @@ export default function projectCatalog(bb: BbPluginApi) {
     async catalog() {
       const { list, hosts } = await views();
       if (!scanning && (lastFullScan === null || Date.now() - lastFullScan > FULL_SCAN_EVERY_MS)) scanInBackground(null);
-      return { projects: list, hosts, groups, scanning, scannedAt: lastFullScan };
+      return { projects: list, hosts, groups, scanning, scannedAt: lastFullScan, staleCount: stale?.threads.length ?? null };
     },
     async save({ projectId, patch }) {
       await ready;
@@ -316,6 +319,22 @@ export default function projectCatalog(bb: BbPluginApi) {
     },
     async history({ projectId }) {
       return { events: await history(projectId) };
+    },
+    async stale_put({ days, threads }) {
+      await ready;
+      stale = { days, threads, checkedAt: Date.now() };
+      await bb.storage.kv.set('meta:stale', stale);
+      bb.realtime.publish('changed', { stale: true });
+      return { saved: threads.length };
+    },
+    async stale_threads() {
+      await ready;
+      if (!stale) return { days: 14, checkedAt: null, threads: [] };
+      // The list is a day old at most: drop what was archived or used since. Unreadable — show it as saved.
+      const rows = await bb.sdk.threads.list({ archived: false, includeHidden: true, limit: 2000 }).catch(() => null) as unknown;
+      const live = rows ? (Array.isArray(rows) ? rows : (rows as { threads?: unknown[] }).threads ?? []) as { id: string; updatedAt: number }[] : null;
+      const at = live && new Map(live.map(row => [row.id, row.updatedAt]));
+      return { ...stale, threads: at ? stale.threads.filter(thread => (at.get(thread.id) ?? Infinity) <= thread.updatedAt) : stale.threads };
     },
     async worktrees({ projectId, sizes }) {
       return { worktrees: await worktrees(projectId, sizes) };

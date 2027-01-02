@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { UrlLink, useSdk, experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 
 import { matchesFilters } from "./thread-topics";
-import { foundThreads, latestOnly, searchThreads, searchable, type SearchAnswer, type SearchOptions } from "./thread-search-model";
+import { foundThreads, latestOnly, searchThreads, searchable, snippetParts, type SearchAnswer, type SearchOptions } from "./thread-search-model";
 
 export type { SearchOptions };
 
@@ -93,14 +93,15 @@ export function SearchExtras({ query, needles, options, machineId, topicFilter, 
         <button type="button" className="underline" onClick={() => setAttempt(attempt + 1)}>Повторить</button></>
         : rows.length ? (options.messages ? 'Ещё найдено, в том числе в сообщениях' : 'Ещё найдено') : 'Других совпадений нет'}
     </div>
-    {rows.slice(0, limit).map(({ thread, snippet }) => <UrlLink key={thread.id}
+    {rows.slice(0, limit).map(({ thread, snippet, ranges }) => <UrlLink key={thread.id}
       href={`/projects/${thread.projectId}/threads/${thread.id}`}
       className="block rounded px-1 py-1.5 text-sidebar-foreground hover:bg-state-hover">
       <span className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate">{thread.title ?? thread.titleFallback ?? 'Untitled'}</span>
         {thread.archivedAt !== null ? <span className="text-[9px] text-muted-foreground">Архив</span> : null}
       </span>
-      {snippet ? <span className="block truncate text-[10px] text-muted-foreground" title={snippet}>{snippet}</span> : null}
+      {snippet ? <span className="block truncate text-[10px] text-muted-foreground" title={snippet}>{snippetParts(snippet, ranges).map((part, i) =>
+        part.hit ? <mark key={i} className="bg-transparent font-semibold text-sidebar-foreground">{part.text}</mark> : part.text)}</span> : null}
     </UrlLink>)}
     {rows.length > 5 ? <div className="machine-tabs-pager">
       {limit < rows.length ? <button type="button" onClick={() => setLimit(limit + 5)}>↓ Показать ещё</button> : null}

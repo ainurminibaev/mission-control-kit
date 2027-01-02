@@ -36,6 +36,13 @@ paths; every query word must match. Add `--json` for scripts. When the user
 names a project loosely ("проект Манибокс"), run `find` first and use the
 returned `proj_…` id with other `bb` commands.
 
+## Old threads that stayed out of the archive
+
+Projects tab → «Состояние» → «Старые треды»: threads unchanged for 14 days that
+the nightly archive (`scripts/stale_threads.py` of bb-config) left alone, by
+reason, unsaved work first with files and branch. View only. The script
+refreshes it on every `--apply`; `--apply --max 0` refreshes it without archiving.
+
 ## Describe a project (automatic)
 
 ```sh

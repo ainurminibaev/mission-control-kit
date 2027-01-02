@@ -4,8 +4,8 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { GridIcon, Icon } from './icons';
 import { Input } from '@/components/ui/input';
-import type { Catalog, ProjectView, rpcContract } from './contract';
-import { eventSummary, formatBytes, normalize, search, translit, WORKTREE_STATE_TEXT, type AutoField, type Level, type Status, type SyncEvent, type WorktreeView } from './core';
+import type { Catalog, ProjectView, StaleThread, rpcContract } from './contract';
+import { eventSummary, formatBytes, normalize, search, staleGroups, translit, WORKTREE_STATE_TEXT, type AutoField, type Level, type Status, type SyncEvent, type WorktreeView } from './core';
 import './catalog.css';
 
 type Source = ProjectView['sources'][number];
@@ -475,7 +475,7 @@ function Detail({ project, categories, scanning, startEditing, onClose, onSaved 
 }
 
 let cached: Catalog | null = null;
-type View = { kind: 'all' } | { kind: 'group'; name: string } | { kind: 'category'; name: string } | { kind: 'focus'; name: 'attention' | 'risk' | 'undescribed' | 'archive' } | { kind: 'machine'; id: string };
+type View = { kind: 'all' } | { kind: 'group'; name: string } | { kind: 'category'; name: string } | { kind: 'focus'; name: 'attention' | 'risk' | 'undescribed' | 'archive' | 'stale' } | { kind: 'machine'; id: string };
 const viewKey = (view: View) => view.kind === 'all' ? 'all' : `${view.kind}:${'name' in view ? view.name : view.id}`;
 const categoriesOf = (project: ProjectView) => project.entry.categories.length ? project.entry.categories : [NO_CATEGORY];
 const typing = (target: EventTarget | null) => { const el = target as HTMLElement | null; return Boolean(el && (/input|textarea|select/i.test(el.tagName) || el.isContentEditable)); };
@@ -587,6 +587,35 @@ function CategoryNavItem({ name, count, dim, active, onClick, editor }: { name: 
   </div>;
 }
 
+/** Old threads that the nightly archive left alone, by reason. View only: a row opens its thread. */
+function StaleThreads({ query, projects }: { query: string; projects: ProjectView[] }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
+  const [data, setData] = useState<{ days: number; checkedAt: number | null; threads: StaleThread[] } | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => { rpc.call('stale_threads').then(next => { setData(next); setError(''); }, reason => setError(String((reason as Error).message ?? reason))); }, [rpc]);
+  useEffect(load, [load]);
+  useRealtime('changed', payload => { if ((payload as { stale?: boolean } | null)?.stale) load(); });
+  const names = new Map(projects.map(project => [project.id, project.name]));
+  const needle = normalize(query);
+  const shown = (data?.threads ?? []).filter(thread => !needle || [thread.title, names.get(thread.projectId) ?? '', thread.reason, thread.note].some(text => normalize(text).includes(needle)));
+  if (error) return <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>;
+  if (!data) return <p className="px-2.5 text-sm text-muted-foreground">Загрузка…</p>;
+  return <div className="space-y-6">
+    <p className="px-2.5 text-xs text-muted-foreground">Не менялись больше {data.days} дней, но в архив не ушли. Список обновлён {ago(data.checkedAt)}.</p>
+    {!shown.length && <p className="px-2.5 py-10 text-center text-sm">{needle ? 'Ничего не нашлось' : 'Таких тредов нет'}</p>}
+    {staleGroups(shown).map(group => <section key={group.name}>
+      <h2 className="flex items-baseline gap-2 border-b border-border px-2.5 pb-1.5 text-xs font-medium text-muted-foreground">{group.name}<span className="tabular-nums opacity-70">{group.items.length}</span></h2>
+      <ul className="mt-1">{group.items.map(thread => <li key={thread.id}>
+        <button type="button" onClick={() => navigate.toThread(thread.id)} className="catalog-row w-full cursor-pointer rounded-md px-2.5 py-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+          <span className="flex items-baseline gap-3"><span className="min-w-0 flex-1 truncate text-sm" title={thread.title}>{thread.title}</span>
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{ago(thread.updatedAt)}</span></span>
+          <span className="mt-0.5 block break-words text-xs text-muted-foreground">{[names.get(thread.projectId), thread.unsaved || thread.reason.startsWith('из-за') ? thread.reason : '', thread.note].filter(Boolean).join(' · ')}</span>
+        </button></li>)}</ul>
+    </section>)}
+  </div>;
+}
+
 function CatalogPage({ subPath }: { subPath: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
@@ -629,7 +658,9 @@ function CatalogPage({ subPath }: { subPath: string }) {
     for (const item of categories) { const key = groupOf[item[0]] ?? ''; map.set(key, [...(map.get(key) ?? []), item]); }
     return [...map].sort((a, b) => Number(a[0] === '') - Number(b[0] === '') || a[0].localeCompare(b[0])).map(([name, items]) => ({ name, items }));
   }, [categories, groupOf]);
+  const staleView = view.kind === 'focus' && view.name === 'stale';
   const visible = useMemo(() => {
+    if (view.kind === 'focus' && view.name === 'stale') return [];
     let items = view.kind === 'focus' && view.name === 'archive' ? projects.filter(project => project.entry.status === 'archive') : live;
     if (view.kind === 'focus' && view.name === 'attention') items = items.filter(project => project.verdict.level === 'attention');
     if (view.kind === 'focus' && view.name === 'risk') items = items.filter(project => project.verdict.level === 'risk');
@@ -712,14 +743,15 @@ function CatalogPage({ subPath }: { subPath: string }) {
   if (view.kind === 'group') filters.push({ key: 'view', kind: 'Группа', label: view.name || 'Прочее', clear: () => setView({ kind: 'all' }) });
   if (view.kind === 'category') filters.push({ key: 'view', kind: groupOf[view.name] ? groupOf[view.name]! : 'Категория', label: view.name, clear: () => setView({ kind: 'all' }) });
   if (view.kind === 'machine') filters.push({ key: 'view', kind: 'Машина', label: shortHost(data?.hosts.find(host => host.id === view.id)?.name ?? ''), clear: () => setView({ kind: 'all' }) });
-  if (view.kind === 'focus') filters.push({ key: 'view', kind: 'Состояние', label: { attention: 'Несохранённая работа', risk: 'Копии расходятся', undescribed: 'Без описания', archive: 'Архив' }[view.name], clear: () => setView({ kind: 'all' }) });
+  if (view.kind === 'focus') filters.push({ key: 'view', kind: 'Состояние', label: { attention: 'Несохранённая работа', risk: 'Копии расходятся', undescribed: 'Без описания', archive: 'Архив', stale: 'Старые треды' }[view.name], clear: () => setView({ kind: 'all' }) });
   if (query.trim()) filters.push({ key: 'query', kind: 'Поиск', label: query.trim(), clear: () => setQuery('') });
   if (navQuery.trim()) filters.push({ key: 'nav', kind: 'Разделы', label: navQuery.trim(), clear: () => setNavQuery('') });
   const title = view.kind === 'all' ? 'Все проекты' : view.kind === 'group' ? (view.name || 'Прочее') : view.kind === 'category' ? view.name : view.kind === 'machine' ? `На ${shortHost(data?.hosts.find(host => host.id === view.id)?.name ?? '')}`
-    : view.name === 'attention' ? 'Несохранённая работа' : view.name === 'risk' ? 'Копии расходятся' : view.name === 'undescribed' ? 'Без описания' : 'Архив';
-  const focusItems: { name: 'risk' | 'attention' | 'undescribed' | 'archive'; label: string; count: number; tone?: string }[] = [
+    : view.name === 'attention' ? 'Несохранённая работа' : view.name === 'risk' ? 'Копии расходятся' : view.name === 'undescribed' ? 'Без описания' : view.name === 'stale' ? 'Старые треды' : 'Архив';
+  const focusItems: { name: 'risk' | 'attention' | 'undescribed' | 'archive' | 'stale'; label: string; count: number; tone?: string }[] = [
     { name: 'risk' as const, label: 'Копии расходятся', count: count.risk, tone: 'font-medium text-red-600 dark:text-red-400' },
     { name: 'attention' as const, label: 'Несохранённая работа', count: count.attention, tone: 'font-medium text-amber-600 dark:text-amber-400' },
+    { name: 'stale' as const, label: 'Старые треды', count: data?.staleCount ?? 0 },
     { name: 'undescribed' as const, label: 'Без описания', count: count.undescribed },
     { name: 'archive' as const, label: 'Архив', count: count.archive },
   ].filter(item => item.count > 0);
@@ -777,7 +809,7 @@ function CatalogPage({ subPath }: { subPath: string }) {
     <div className="min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-3xl px-4 py-5 sm:px-6">
         <header className="flex items-center justify-between gap-3">
-          <h1 className="truncate text-lg font-semibold tracking-tight">{title}<span className="ml-2 text-sm font-normal tabular-nums text-muted-foreground">{data ? visible.length : ''}</span></h1>
+          <h1 className="truncate text-lg font-semibold tracking-tight">{title}<span className="ml-2 text-sm font-normal tabular-nums text-muted-foreground">{data && !staleView ? visible.length : ''}</span></h1>
           <button type="button" disabled={!data || data.scanning} onClick={() => void refresh()} data-tip="Проверить копии на машинах"
             className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground disabled:cursor-default disabled:opacity-60">
             <Icon name="RefreshCw" className={`size-3.5 ${data?.scanning ? 'catalog-spin' : ''}`} aria-hidden="true"/><span className="hidden sm:inline">{data?.scanning ? 'Проверяю машины…' : `Проверено ${ago(data?.scannedAt ?? null)}`}</span>
@@ -788,7 +820,7 @@ function CatalogPage({ subPath }: { subPath: string }) {
         <div className="mt-4 flex gap-2">
           <div className="relative min-w-0 flex-1">
             <Icon name="Search" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true"/>
-            <Input ref={searchRef} type="search" aria-label="Поиск по проектам" className="h-10 pl-9 md:h-9" value={query} placeholder={view.kind === 'all' ? 'Найти проект' : `Найти в разделе «${title}»`} onChange={event => setQuery(event.target.value)}/>
+            <Input ref={searchRef} type="search" aria-label={staleView ? 'Поиск по старым тредам' : 'Поиск по проектам'} className="h-10 pl-9 md:h-9" value={query} placeholder={view.kind === 'all' ? 'Найти проект' : `Найти в разделе «${title}»`} onChange={event => setQuery(event.target.value)}/>
           </div>
           <select aria-label="Раздел" className={`${selectClass} h-10 w-[42%] shrink-0 md:hidden`} value={viewKey(view)} onChange={event => pick(options.find(option => option.key === event.target.value)?.view ?? { kind: 'all' })}>
             {options.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}
@@ -802,11 +834,12 @@ function CatalogPage({ subPath }: { subPath: string }) {
           </span>)}
           <button type="button" onClick={resetAll} className="ml-1 cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">Сбросить фильтры</button>
         </div>}
-        {query.trim() && view.kind !== 'all' && matched && matched.length > visible.length && <p className="mt-2 text-xs text-muted-foreground">
+        {query.trim() && view.kind !== 'all' && !staleView && matched && matched.length > visible.length && <p className="mt-2 text-xs text-muted-foreground">
           В других разделах ещё {matched.length - visible.length}. <button type="button" className="cursor-pointer underline underline-offset-2 hover:text-foreground" onClick={() => pick({ kind: 'all' })}>Искать везде</button></p>}
         <div className="mt-4 space-y-6">
           {!data && !error && <ul className="space-y-1">{Array.from({ length: 10 }, (_, i) => <li key={i} className="catalog-skeleton h-[52px] rounded-lg bg-muted/40"/>)}</ul>}
-          {data && !visible.length && <div className="px-2 py-16 text-center">
+          {data && staleView && <StaleThreads query={query} projects={projects}/>}
+          {data && !staleView && !visible.length && <div className="px-2 py-16 text-center">
             <p className="text-sm">{query.trim() ? `По запросу «${query.trim()}» ничего не нашлось` : 'В этом разделе пусто'}</p>
             <Button size="sm" variant="outline" className="mt-4" onClick={() => { setQuery(''); pick({ kind: 'all' }); }}>Показать все проекты</Button>
           </div>}

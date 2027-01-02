@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { foundThreads, latestOnly, searchThreads, searchable } from '../lib/thread-search-model.ts';
+import { foundThreads, latestOnly, searchThreads, searchable, snippetParts, withoutEndings } from '../lib/thread-search-model.ts';
 
 const hit = (id, kind = 'title', archivedAt = null) => ({ thread: { id, archivedAt }, matches: [{ sourceKind: kind, text: `…${id}…` }] });
 const answer = (active = [], archived = []) => ({ active: { total: active.length, results: active }, archived: { total: archived.length, results: archived } });
@@ -51,4 +51,30 @@ test('the other keyboard layout is tried only when nothing answers', async () =>
 test('bb needs two characters', () => {
   assert.equal(searchable(' a '), false);
   assert.equal(searchable('a b'), true);
+});
+
+test('a snippet starts near its match and marks it', () => {
+  const text = '…в теме «Проекты» на твой вопрос «Заводим отдельный аккаунт»: «Обскура у нас не стоит?»';
+  const start = text.indexOf('Обскура');
+  const parts = snippetParts(text, [{ start, end: start + 7 }]);
+  assert.equal(parts.find((part) => part.hit).text, 'Обскура');
+  assert.ok(parts.map((part) => part.text).join('').indexOf('Обскура') <= 20);
+  assert.ok(text.endsWith(parts.slice(1).map((part) => part.text).join('')));
+  assert.deepEqual(snippetParts('докер тут', [{ start: 0, end: 5 }]), [{ text: 'докер', hit: true }, { text: ' тут', hit: false }]);
+  assert.deepEqual(snippetParts('текст', undefined), [{ text: 'текст', hit: false }]);
+  assert.deepEqual(snippetParts('текст', [{ start: 3, end: 99 }]), [{ text: 'текст', hit: false }]);
+});
+
+test('few results are widened by other word endings, the exact ones first', async () => {
+  assert.equal(withoutEndings('пагинация'), 'пагинац');
+  assert.equal(withoutEndings('тред docker кнопка'), 'тред docker кнопк');
+  const row = (id) => ({ thread: { id } });
+  const answers = { 'пагинация': ['a'], 'пагинац': ['b', 'a'] };
+  const asked = [];
+  const ask = async (query) => { asked.push(query); const results = (answers[query] ?? []).map(row); return { active: { total: results.length, results }, archived: { total: 0, results: [] } }; };
+  const found = await searchThreads(ask, 'пагинация', []);
+  assert.deepEqual(found.active.results.map(({ thread }) => thread.id), ['a', 'b']);
+  assert.deepEqual(asked, ['пагинация', 'пагинац']);
+  const failing = async (query) => { if (query === 'пагинац') throw new Error('busy'); return ask(query); };
+  assert.equal((await searchThreads(failing, 'пагинация', [])).active.results.length, 1);
 });

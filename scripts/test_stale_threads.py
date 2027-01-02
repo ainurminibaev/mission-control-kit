@@ -1,6 +1,7 @@
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import stale_threads as st
@@ -44,6 +45,17 @@ class Select(unittest.TestCase):
 
 
 class Worktrees(unittest.TestCase):
+    def test_stays_are_handed_over_and_a_missing_plugin_is_not_fatal(self):
+        sent = []
+        threads = [thread('a', 20, title='А  б'), thread('b', 20)]
+        with mock.patch.object(st, 'rpc', lambda *args: sent.append(args)):
+            st.show_stays(threads, {'a': 'из-за подтреда: коммиты не отправлены', 'b': 'закреплён'}, 14)
+        method, payload, plugin = sent[0]
+        self.assertEqual((method, plugin, payload['days']), ('stale_put', 'project-catalog', 14))
+        self.assertEqual([(r['id'], r['title'], r['unsaved']) for r in payload['threads']], [('a', 'А б', True), ('b', 'Без названия', False)])
+        with mock.patch.object(st, 'rpc', side_effect=RuntimeError('unknown method')), mock.patch('sys.stderr'):
+            st.show_stays(threads, {'a': 'закреплён'}, 14)
+
     def test_unsaved_work_holds_and_a_shared_copy_does_not(self):
         with tempfile.TemporaryDirectory() as root:
             remote, copy = Path(root, 'r'), Path(root, 'c')

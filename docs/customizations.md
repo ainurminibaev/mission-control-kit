@@ -1688,9 +1688,25 @@ All ищет по всем машинам; конкретная вкладка �
 
 `--check --report FILE --plan FILE` — список; `--apply --plan FILE` — только
 согласованные; `--apply --max 50` — ночной запуск; `--restore ID` — вернуть.
+Ночной запуск — расписание BB «Архив старых тредов» (04:40 по Москве). Оно хранит
+копию скрипта, после правки её обновляет `bb automation update ID --script-file`:
+
+```sh
+bb automation create --project ID --name 'Архив старых тредов' --cron '40 4 * * *' \
+  --timezone Europe/Moscow --script-file scripts/stale_threads.py --interpreter python3 \
+  --timeout 900000 --env-json '{"STALE_THREADS_ARGS":"--apply --max 50"}'
+```
+
 Убранную копию кода возврат не восстанавливает. Полный `--check` на 538 тредах:
 54 с, 32 с процессора (по вызову CLI на проект ради расписаний), поэтому запуск —
 раз в сутки ночью. Тест — `scripts/test_stale_threads.py`.
+
+Старые треды, которые остались, видны во вкладке «Проекты» → «Состояние» →
+«Старые треды» (Project Catalog 0.12.0): по причинам, сверху несохранённая работа
+с числом файлов и веткой. Список передаёт сам скрипт после `--apply`
+(RPC `stale_put`); `--apply --max 0` обновляет только его. Плагин старее или
+выключен — скрипт пишет об этом и архивирует как обычно. Тест —
+`plugins/project-catalog/tests/stale.test.ts`.
 
 ### Загрузка страницами (Machine Tabs 0.3.0)
 
