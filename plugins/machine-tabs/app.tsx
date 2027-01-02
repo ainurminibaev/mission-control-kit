@@ -36,6 +36,7 @@ import { automaticProjectSectionOrder, projectsByLatestThread } from "./lib/proj
 import { GroupPagesContext, PagedDataContext, hookOptions, useMenuThreads, usePagedThreads, usePagingChoice } from "./lib/paged-list";
 import { mergeOnce } from "./lib/paged-threads";
 import type { IndexView } from "./lib/sidebar-index";
+import { ArchiveContext } from "./lib/project-archive";
 import { GROUP_PAGING_CSS, ProjectRoleRanks, withGroupPaging } from "./lib/group-paging";
 import { withProjectAliases } from "./lib/project-alias-view";
 import { TOPICS, matchesFilters, shownOfTotal, topicForTitle, withAncestors, type RowMark, type Topic } from "./lib/thread-topics";
@@ -1448,7 +1449,7 @@ function MachineThreadList(props: PluginThreadListProps) {
   const { component: RecentList } = useNativeList("recent", bundle);
   const error = bundleError ?? listError;
   const [query, setQuery] = useState("");
-  const [searchOptions, setSearchOptions] = useState<SearchOptions>({ archive: false, messages: true });
+  const [searchOptions, setSearchOptions] = useState<SearchOptions>({ archive: true, messages: true });
   // Filters last for the sidebar session; "all" is no filter.
   const [topicFilter, setTopicFilter] = useState("all");
   const [projectFilter, setProjectFilter] = useState("all");
@@ -1973,10 +1974,14 @@ ${group} [data-sidebar="group-label"] + div p::after { content: ${JSON.stringify
   ), [roleRanks, NativeList, ready, threadsById, insideById, badges, baseView, hideEmpty, outer, groups,
     collapsed, toggle, listKey, props, projectBadges, error]);
 
+  // A search looks through the archive itself; a filter would not apply to archived rows.
+  const plainList = matchIds === null;
+  const archiveView = useMemo(() => (plainList ? { machineId: listMachineId, personalId } : null), [plainList, listMachineId, personalId]);
+
   const countOn = (machineId: string) => (pages ? lastIndex?.hosts[machineId] ?? 0 : counts.get(machineId) ?? 0);
 
   return (
-    <PagedDataContext.Provider value={listData}><GroupPagesContext.Provider value={pages}>
+    <PagedDataContext.Provider value={listData}><GroupPagesContext.Provider value={pages}><ArchiveContext.Provider value={archiveView}>
       {loaders}
       {machines.length < 2 ? null : (
         <div className="relative z-[100] flex items-center gap-1 px-2 pb-1.5 pt-0.5">
@@ -2156,7 +2161,7 @@ ${group} [data-sidebar="group-label"] + div p::after { content: ${JSON.stringify
       ) : null}
       {mainBlock}
       </div>
-    </GroupPagesContext.Provider></PagedDataContext.Provider>
+    </ArchiveContext.Provider></GroupPagesContext.Provider></PagedDataContext.Provider>
   );
 }
 

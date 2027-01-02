@@ -3,6 +3,8 @@ import { createContext, createElement, useContext, useEffect, useLayoutEffect, u
 import type { ComponentType } from "react";
 import { GroupPagesContext } from "./paged-list";
 import { PAGE_SIZE } from "./paged-threads";
+import { ArchiveContext, ArchivedRows, useProjectArchive } from "./project-archive";
+import { archiveProject } from "./project-archive-model";
 
 export const ProjectRoleRanks = createContext<Record<string, number>>({});
 /** Set inside a paged list: lists nested in its rows (a worktree's threads) have all they show. */
@@ -50,6 +52,16 @@ function PagedList({ Component, nativeProps, pinned }: {
     if (pinned || !groupOf) return;
     setGroup(groupOf(root.current?.closest("[data-sidebar-visibility-group]")?.getAttribute("data-sidebar-visibility-group") ?? null));
   }, [pinned, groupOf]);
+  // The project whose archive goes on after the live rows.
+  const archiveOf = useContext(ArchiveContext);
+  const [archiveId, setArchiveId] = useState<string | null>(null);
+  const personalId = archiveOf?.personalId ?? null;
+  const offersArchive = archiveOf !== null && !pinned && !nested && !sections;
+  useLayoutEffect(() => {
+    setArchiveId(!offersArchive ? null : archiveProject(
+      root.current?.closest("[data-sidebar-visibility-group]")?.getAttribute("data-sidebar-visibility-group") ?? null, personalId));
+  }, [offersArchive, personalId]);
+  const archive = useProjectArchive(archiveId);
   const paged = pages !== null && !nested && !sections && group !== null ? { ...pages, group } : null;
   const missing = paged ? paged.missing(paged.group) : 0;
   const loading = paged !== null && paged.loading(paged.group);
@@ -79,7 +91,8 @@ function PagedList({ Component, nativeProps, pinned }: {
   return (
     <div data-machine-tabs-page="" ref={root}>
       <div id={id}><InsidePage.Provider value={nested || !sections}>{createElement(Component, pagedProps)}</InsidePage.Provider></div>
-      {total > firstPage ? (
+      {archive.open ? <ArchivedRows rows={archive.rows} /> : null}
+      {total > firstPage || archiveId !== null ? (
         <div className="machine-tabs-pager">
           {short && loading ? <span role="status">Загружаю…</span> : short && failed ? (
             <button type="button" onClick={() => more.current()}>Не загрузилось. Повторить</button>
@@ -88,16 +101,22 @@ function PagedList({ Component, nativeProps, pinned }: {
               onClick={() => setLimit(limit + PAGE_SIZE)}>
               <span aria-hidden="true">↓</span> Показать ещё
             </button>
-          ) : null}
-          {visible > firstPage ? (
+          ) : archiveId === null ? null : archive.status === "loading" ? <span role="status">Загружаю архив…</span>
+            : archive.status === "failed" ? <button type="button" onClick={archive.more}>Архив не загрузился. Повторить</button>
+            : archive.rest ? (
+              <button type="button" onClick={archive.more}>
+                <span aria-hidden="true">↓</span> {archive.open ? "Ещё из архива" : "Показать архив"}
+              </button>
+            ) : <span>{archive.rows.length > 0 ? "Архив показан весь" : "Архив пуст"}</span>}
+          {visible > firstPage || archive.open ? (
             <button type="button" aria-controls={id}
-              onClick={() => setLimit(PAGE_SIZE)}>
+              onClick={() => { setLimit(PAGE_SIZE); archive.close(); }}>
               <span aria-hidden="true">↑</span> Свернуть
             </button>
           ) : null}
-          <span className="machine-tabs-page-count" aria-live="polite">
+          {total > firstPage ? <span className="machine-tabs-page-count" aria-live="polite">
             {missing === null ? visible : `${visible} / ${total}`}
-          </span>
+          </span> : null}
         </div>
       ) : null}
     </div>

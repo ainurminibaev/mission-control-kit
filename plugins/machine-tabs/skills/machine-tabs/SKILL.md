@@ -48,8 +48,14 @@ Titles of active threads and the filter lists also match across alphabets by
 transliteration ("маруся" finds `marusya`). Everything else is one request to
 BB's own search (titles and message text, from two characters on): it has no
 transliteration, and is asked again in the other keyboard layout only when
-nothing was found. Message text is on by default; "Включая архив" adds archived
-threads, which are never downloaded as a whole.
+nothing was found. Message text and the archive ("Включая архив") are on by
+default; archived threads are never downloaded as a whole.
+
+Since 0.4.0 a project group goes on into its archive: once every live thread is
+shown, the button under the group says "Показать архив" and adds archived root
+threads, five at a time, marked "Архив". Nothing is asked for before the click.
+It is not offered during a search or with a filter on, and a project that has
+only archived threads is hidden as an empty one; search finds its threads.
 
 Since 0.3.0 the list loads in pages when BB's experiment `sidebarPagination` is
 on (`bb settings experiment`) and threads are grouped by project: the 50 most

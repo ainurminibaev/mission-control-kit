@@ -13,6 +13,8 @@ to see only its threads, with BB's grouping, sorting and menus unchanged.
   keyboard layout and the alphabet (`маруся` finds `marusya`).
 - **Filters** by topic and project with counts ("7 of 24"), combined with the
   tab and the search.
+- **Archive**: after a project's last live thread, "Показать архив" goes on with
+  its archived threads, five at a time; search looks there by default.
 - **Last 5**: the five most recently updated threads on top; parent/child rows,
   expanders and activity indicators keep working.
 - **Project marks**: the project's icon or two letters before a title. A project
