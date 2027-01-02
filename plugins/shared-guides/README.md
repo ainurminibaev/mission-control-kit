@@ -11,6 +11,7 @@ to every thread by this plugin through `bb.agents.contributeInstructions`.
 | thread-transfer | `[thread transfer]` — Custom instructions |
 | agent-compat | `[agent compatibility]` — Custom instructions |
 | project-memory | `[project memory]` — this plugin, always |
+| testing | `[testing]` — this plugin, always |
 | infrastructure-map | `[infrastructure map]` — this plugin, only when the setting is filled |
 | inline-vis-pack | `[inline-vis files]` — this plugin, only while the BB experiment `inlineVisEmbedAssets` is off |
 

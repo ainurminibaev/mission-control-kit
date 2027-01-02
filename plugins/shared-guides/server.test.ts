@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import plugin, { INLINE_VIS, PROJECT_MEMORY } from "./server.ts";
+import plugin, { INLINE_VIS, PROJECT_MEMORY, TESTING } from "./server.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 // Fake host: settings and the instruction provider only.
@@ -19,15 +20,15 @@ async function load(initial: { mapProject: string; mapLocation: string }, experi
   };
 }
 
-const BASE = `${PROJECT_MEMORY}\n\n${INLINE_VIS}`;
+const BASE = `${PROJECT_MEMORY}\n\n${TESTING}\n\n${INLINE_VIS}`;
 
-test("empty setting: project memory and inline-vis blocks only", async () => {
+test("empty setting: project memory, testing and inline-vis blocks only", async () => {
   const h = await load({ mapProject: "", mapLocation: "" });
   assert.equal(h.text(), BASE);
   assert.ok(!h.text()!.includes("[infrastructure map]"));
 });
 
-test("configured map: both blocks, short map block with name and place", async () => {
+test("configured map: all blocks, short map block with name and place", async () => {
   const h = await load({ mapProject: "Карта", mapLocation: "на сервере: /x" });
   const text = h.text()!;
   assert.ok(text.startsWith(BASE));
@@ -69,7 +70,7 @@ test("instruction provider contributes the file-based memory policy", async () =
 test("BB embeds inline-vis assets: no inline-vis block, the rest stays", async () => {
   const h = await load({ mapProject: "Карта", mapLocation: "" }, ["inlineVisEmbedAssets"]);
   const text = h.text()!;
-  assert.ok(text.startsWith(PROJECT_MEMORY));
+  assert.ok(text.startsWith(`${PROJECT_MEMORY}\n\n${TESTING}`));
   assert.ok(!text.includes("[inline-vis files]"));
   assert.ok(text.includes("[infrastructure map]"));
 });
@@ -77,4 +78,17 @@ test("BB embeds inline-vis assets: no inline-vis block, the rest stays", async (
 test("experiment off or unknown BB API: inline-vis block stays", async () => {
   assert.equal((await load({ mapProject: "", mapLocation: "" }, [])).text(), BASE);
   assert.equal((await load({ mapProject: "", mapLocation: "" })).text(), BASE);
+});
+
+test("testing block is short and names a skill that ships with its reference", () => {
+  assert.ok(TESTING.startsWith("[testing]\n"));
+  assert.ok(TESTING.includes("навык testing"));
+  assert.ok(TESTING.endsWith("[/testing]"));
+  assert.ok(TESTING.length <= 260, `testing block is ${TESTING.length} chars`);
+  const dir = new URL("./skills/testing/", import.meta.url);
+  const skill = readFileSync(new URL("SKILL.md", dir), "utf8");
+  assert.match(skill, /^---\nname: testing\ndescription: ".+"\n---\n/);
+  const links = [...skill.matchAll(/\]\((references\/[^)]+)\)/g)].map((m) => m[1]!);
+  assert.ok(links.length > 0);
+  for (const link of links) assert.ok(existsSync(new URL(link, dir)), `${link} is missing`);
 });

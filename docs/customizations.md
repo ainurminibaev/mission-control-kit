@@ -3523,6 +3523,14 @@ Shared Guides 0.4.0 (03.12.2026): карта собирается сама (Proj
 Shared Guides 0.4.1: в формате `INFRASTRUCTURE.md` необязательный раздел
 «Расписания»; навык называет, где в карте слой агентов машин и роли. Шаг —
 `shared-guides-0-4-1`.
+Shared Guides 0.9.0 (02.01.2027, по просьбе владельца): навык `testing`
+(`skills/testing/`: `SKILL.md` и `references/primery.md`) — принципы и
+рекомендация, как выбирать уровень теста, что запускать после правки и перед
+выпуском, как мерить время прогонов. Это рекомендация, а не указание: набор
+тестов агент выбирает сам, правила проекта важнее. Блок `[testing]` добавляется
+во все треды через `contributeInstructions`, как `[project memory]`. Дорожка A:
+шага и новых настроек нет. Проверка: `npm test` в `plugins/shared-guides`.
+Откат — новая patch-версия без навыка и блока.
 Shared Guides 0.5.0 (05.12.2026): навык `inline-vis-pack` и блок
 `[inline-vis files]`. Встроенный inline-vis (BB 0.51.0, inline-vis 0.1.0)
 рисует HTML из файла в `iframe srcdoc sandbox="allow-scripts allow-forms"` с
