@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-machine-tabs",
-  "version": "0.2.26",
+  "version": "0.3.0",
   "type": "module",
   "engines": {
     "bb": ">=0.48",

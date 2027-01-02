@@ -2,10 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { UrlLink, useSdk, experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 
 import { matchesFilters } from "./thread-topics";
-import { textMatches } from "./text-match";
+import { foundThreads, latestOnly, searchThreads, searchable, type SearchAnswer, type SearchOptions } from "./thread-search-model";
 
-type SearchThread = { id: string; projectId: string; title: string | null; titleFallback: string | null; environmentHostId: string | null; archivedAt: number | null };
-export type SearchOptions = { archive: boolean; messages: boolean };
+export type { SearchOptions };
 
 export function SearchSettings({ options, onChange }: {
   options: SearchOptions; onChange: (options: SearchOptions) => void;
@@ -49,85 +48,65 @@ export function SearchSettings({ options, onChange }: {
   </div>;
 }
 
-/** Titles stay synchronous; archive metadata and indexed message search arrive later.
- * Query changes abort previous work, so stale responses cannot replace results.
- */
+/** What bb's own search finds beyond the rows of the list: message texts, and the archive when asked for. */
 export function SearchExtras({ query, needles, options, machineId, topicFilter, projectFilter, localIds }: {
   query: string; needles: readonly string[]; options: SearchOptions;
   topicFilter: string; projectFilter: string; machineId: string | null; localIds: ReadonlySet<string>;
 }) {
   const sdk = useSdk();
-  const archiveCache = useRef<{ at: number; rows: SearchThread[] } | null>(null);
-  const [result, setResult] = useState<{ key: string; rows: SearchThread[]; loading: boolean; error: boolean }>({ key: '', rows: [], loading: false, error: false });
+  const text = query.trim();
+  const wanted = (options.archive || options.messages) && searchable(text);
+  const [result, setResult] = useState<{ text: string; answer: SearchAnswer | null } | null>(null);
   const [limit, setLimit] = useState(5);
-  const [hasMore, setHasMore] = useState(false);
-  const key = JSON.stringify([query.trim(), options.archive, options.messages, machineId]);
-  useEffect(() => { setLimit(5); }, [key, topicFilter, projectFilter]);
+  const [attempt, setAttempt] = useState(0);
+  const queue = useRef(latestOnly());
+  const variants = useRef(needles);
+  variants.current = needles;
+  useEffect(() => { setLimit(5); }, [text, options, machineId, topicFilter, projectFilter]);
+  // One answer holds titles, messages and the archive, so the options only filter it.
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    if (!query.trim() || (!options.archive && !options.messages)) return () => controller.abort();
-    setResult({ key, rows: [], loading: true, error: false });
-    setHasMore(false);
-    const timer = window.setTimeout(async () => {
-      const rows = new Map<string, SearchThread>();
-      const publish = (loading: boolean, error = false) => {
-        if (!signal.aborted) setResult({ key, rows: [...rows.values()], loading, error });
-      };
-      try {
-        if (options.archive) {
-          const addTitles = (threads: SearchThread[]) => {
-            for (const thread of threads) {
-              const title = `${thread.title ?? ''} ${thread.titleFallback ?? ''}`.toLowerCase();
-              if (textMatches(title, needles)) rows.set(thread.id, thread);
-            }
-          };
-          if (archiveCache.current && Date.now() - archiveCache.current.at < 60_000) addTitles(archiveCache.current.rows);
-          else {
-            const archived: SearchThread[] = [];
-            for (let offset = 0; !signal.aborted; offset += 100) {
-              const batch = await sdk.threads.list({ archived: true, limit: 100, offset, signal });
-              archived.push(...batch);
-              addTitles(batch);
-              publish(true);
-              if (batch.length < 100) break;
-            }
-            if (!signal.aborted) archiveCache.current = { at: Date.now(), rows: archived };
-          }
-        }
-        if (options.messages) {
-          const found = await sdk.threads.search({ query: query.trim(), limitPerGroup: "50", signal });
-          const groups = options.archive ? [found.active, found.archived] : [found.active];
-          for (const group of groups) for (const match of group.results) rows.set(match.thread.id, match.thread);
-          if (!signal.aborted) setHasMore(groups.some((group) => group.total > group.results.length));
-        }
-        publish(false);
-      } catch {
-        if (!signal.aborted) publish(false, true);
-      }
+    if (!wanted) return;
+    const searches = queue.current;
+    setResult(null);
+    const timer = window.setTimeout(() => {
+      void searches.run(
+        (signal) => searchThreads((q) => sdk.threads.search({ query: q, limitPerGroup: "50", signal }) as Promise<SearchAnswer>, text, variants.current),
+        (done) => setResult({ text, answer: done.ok ? done.value : null }),
+      );
     }, 250);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [sdk, key]);
-  const rows = useMemo(() => result.key !== key ? [] : result.rows.filter((thread) =>
-    (machineId === null || thread.environmentHostId === machineId) &&
-    matchesFilters(thread.title ?? thread.titleFallback ?? "", thread.projectId, topicFilter, projectFilter) &&
-    !localIds.has(thread.id)), [result, key, machineId, topicFilter, projectFilter, localIds]);
-  if (!query.trim() || (!options.archive && !options.messages)) return null;
-  const loading = result.key !== key || result.loading;
-  return <section data-machine-tabs-page="" className="mx-2 mb-2 rounded-md border border-border/50 px-2 py-1 text-xs">
+    return () => { window.clearTimeout(timer); searches.cancel(); };
+  }, [sdk, text, wanted, attempt]);
+  const current = result?.text === text ? result : null;
+  const { rows, more } = useMemo(() => {
+    if (!current?.answer) return { rows: [], more: false };
+    const found = foundThreads(current.answer, options);
+    return { more: found.more, rows: found.rows.filter(({ thread }) =>
+      (machineId === null || thread.environmentHostId === machineId) &&
+      matchesFilters(thread.title ?? thread.titleFallback ?? "", thread.projectId, topicFilter, projectFilter) &&
+      !localIds.has(thread.id)) };
+  }, [current, options, machineId, topicFilter, projectFilter, localIds]);
+  if (!wanted) return null;
+  const loading = current === null;
+  const failed = current !== null && current.answer === null;
+  return <section data-machine-tabs-page="" data-machine-tabs-found="" className="mx-2 mb-2 rounded-md border border-border/50 px-2 py-1 text-xs">
     <div className="flex items-center gap-2 py-1 text-[10px] text-muted-foreground" role="status">
-      {loading ? 'Ищем дальше…' : result.error ? 'Не удалось завершить поиск. Измените запрос для повтора.' : rows.length ? 'Ещё найдено' : 'Других совпадений нет'}
+      {loading ? 'Ищем дальше…' : failed ? <>Не удалось завершить поиск.
+        <button type="button" className="underline" onClick={() => setAttempt(attempt + 1)}>Повторить</button></>
+        : rows.length ? (options.messages ? 'Ещё найдено, в том числе в сообщениях' : 'Ещё найдено') : 'Других совпадений нет'}
     </div>
-    {rows.slice(0, limit).map((thread) => <UrlLink key={thread.id}
+    {rows.slice(0, limit).map(({ thread, snippet }) => <UrlLink key={thread.id}
       href={`/projects/${thread.projectId}/threads/${thread.id}`}
-      className="flex items-center gap-2 rounded px-1 py-1.5 text-sidebar-foreground hover:bg-state-hover">
-      <span className="min-w-0 flex-1 truncate">{thread.title ?? thread.titleFallback ?? 'Untitled'}</span>
-      {thread.archivedAt !== null ? <span className="text-[9px] text-muted-foreground">Архив</span> : null}
+      className="block rounded px-1 py-1.5 text-sidebar-foreground hover:bg-state-hover">
+      <span className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate">{thread.title ?? thread.titleFallback ?? 'Untitled'}</span>
+        {thread.archivedAt !== null ? <span className="text-[9px] text-muted-foreground">Архив</span> : null}
+      </span>
+      {snippet ? <span className="block truncate text-[10px] text-muted-foreground" title={snippet}>{snippet}</span> : null}
     </UrlLink>)}
     {rows.length > 5 ? <div className="machine-tabs-pager">
       {limit < rows.length ? <button type="button" onClick={() => setLimit(limit + 5)}>↓ Показать ещё</button> : null}
       {limit > 5 ? <button type="button" onClick={() => setLimit(5)}>↑ Свернуть</button> : null}
     </div> : null}
-    {hasMore && !loading ? <p className="py-1 text-[10px] text-muted-foreground">В сообщениях найдено больше. Уточните запрос — BB возвращает первые 50 тредов каждой категории.</p> : null}
+    {more ? <p className="py-1 text-[10px] text-muted-foreground">Найдено больше. Уточните запрос — BB возвращает первые 50 тредов каждой категории.</p> : null}
   </section>;
 }

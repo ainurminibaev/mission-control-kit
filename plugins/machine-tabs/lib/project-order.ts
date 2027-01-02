@@ -8,8 +8,10 @@ export function projectsByLatestThread<P extends { id: string }>(
     isArchived?: boolean;
     isHidden?: boolean;
   }[],
+  /** Activity of projects whose threads are not all loaded (see sidebar-index.ts). */
+  known: ReadonlyMap<string, number> | null = null,
 ): P[] {
-  const latest = new Map<string, number>();
+  const latest = new Map<string, number>(known ?? []);
   for (const thread of threads) {
     if (thread.isArchived || thread.isHidden) continue;
     const at = thread.updatedAt ?? thread.createdAt ?? 0;

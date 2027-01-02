@@ -33,6 +33,8 @@ export type QuickThread = {
   updatedAt?: number;
   createdAt?: number;
   host?: { id: string; name: string } | null;
+  /** Set on light rows from the plugin's server, which carry no machine name. */
+  hostId?: string | null;
 };
 
 export type QuickProject = { id: string; name: string; isPersonal: boolean };

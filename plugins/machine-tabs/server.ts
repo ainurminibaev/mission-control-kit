@@ -6,9 +6,13 @@ import { activeRoles } from "./lib/project-roles";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { clearMark, MARK_GLYPHS, MARK_PLACES, MARK_SIZES, MARK_TONES, parseStore, replaceMarks, setMark, visibleMarks, type MarkStore } from "./lib/thread-marks";
+import { buildSidebarIndex, indexRow, type IndexRow } from "./lib/sidebar-index.ts";
 
 /** Realtime channel app.tsx listens on after a tab changes. */
 export const TABS_CHANGED = "machine-tabs-changed";
+
+/** Realtime channel: threads appeared, left or moved, so the sidebar index changed. */
+export const INDEX_CHANGED = "machine-tabs-index";
 
 /** Realtime channel: another plugin changed its marks on thread icons. */
 export const MARKS_CHANGED = "machine-tabs-thread-marks";
@@ -51,7 +55,39 @@ const preferenceResultSchema = z.object({ key: z.string(), value: z.unknown() })
 const ROW_MARK_CHANGED = "row-mark-changed";
 const rowMarkSchema = z.enum(["ask", "project", "topic"]);
 
+const countsSchema = z.record(z.string(), z.number());
+const indexViewSchema = z.object({
+  machineId: z.string().min(1).nullable(),
+  topic: z.string().max(64),
+  project: z.string().max(64),
+  needles: z.array(z.string().max(500)).max(6).nullable(),
+  days: z.object({
+    todayStart: z.number(),
+    field: z.enum(["updatedAt", "createdAt"]),
+    buckets: z.array(z.number().int().min(0).max(7)).max(8),
+  }).nullable(),
+});
+const indexSchema = z.object({
+  live: z.number(), hosts: countsSchema, tabTotal: z.number(), shown: z.number(),
+  projects: z.array(z.object({
+    id: z.string(), count: z.number(), latest: z.number(),
+    trees: z.array(z.object({ at: z.number(), ids: z.array(z.string()), top: z.boolean(), pinned: z.boolean() })),
+  })),
+  foreign: z.record(z.string(), z.string()),
+  facets: z.object({ topics: countsSchema, perProject: countsSchema, forTopics: z.number(), forProjects: z.number() }),
+});
+const menuThreadSchema = z.object({
+  id: z.string(), projectId: z.string(), parentThreadId: z.string().nullable(), displayTitle: z.string(),
+  hostId: z.string().nullable(), status: z.string().optional(), runtimeStatus: z.string().optional(),
+  indicator: z.string().optional(), hasPendingInteraction: z.boolean().optional(), isUnread: z.boolean().optional(),
+  updatedAt: z.number(), createdAt: z.number(),
+});
+
 export const rpcContract = defineRpcContract({
+  /** Which threads a view has, their order and counts; no rows (see lib/sidebar-index.ts). */
+  sidebar_index: { input: indexViewSchema, output: indexSchema },
+  /** Light rows of every live thread, for the project menu once it is opened. */
+  menu_threads: { input: z.null(), output: z.object({ threads: z.array(menuThreadSchema) }) },
   // Marks on a thread's icon, set by other plugins (the caller is the owner).
   thread_mark_set: { input: markInput, output: z.object({ ok: z.literal(true) }) },
   thread_mark_clear: { input: z.object({ threadId: z.string().max(64), place: z.enum(MARK_PLACES).optional() }), output: z.object({ ok: z.literal(true) }) },
@@ -370,7 +406,76 @@ export default async function plugin(bb: BbPluginApi) {
     try { bb.events.on(event as never, (() => { enabledCache = null; bb.realtime.publish(MARKS_CHANGED, null); }) as never); } catch { /* older bb: the 15 s cache covers it */ }
   }
 
+  // ---------- the sidebar index ----------
+  // One list of light rows for every window. bb's list is read again only when
+  // a window asks and something changed, at most once in INDEX_MIN_MS.
+  const INDEX_MIN_MS = 3_000;
+  const INDEX_MAX_MS = 60_000;
+  type IndexData = { at: number; rows: IndexRow[]; projects: Map<string, string>; hosts: Map<string, string> };
+  let indexData: IndexData | null = null;
+  let indexLoad: Promise<IndexData> | null = null;
+  let indexDirty = false;
+  let indexAsked = 0;
+
+  async function loadIndexData(): Promise<IndexData> {
+    const at = Date.now();
+    indexDirty = false;
+    try {
+      const [threads, projects, hosts] = await Promise.all([
+        bb.sdk.threads.list({ archived: false }), bb.sdk.projects.list(), bb.sdk.hosts.list(),
+      ]);
+      const names = new Map(projects.map((project) => [project.id, project.name]));
+      // bb's project list may leave the personal project out; its threads are listed all the same.
+      names.set("proj_personal", names.get("proj_personal") ?? "No project");
+      const rows = threads.map(indexRow).filter((row): row is IndexRow => row !== null && names.has(row.projectId));
+      return { at, rows, projects: names, hosts: new Map(hosts.map((host) => [host.id, host.name])) };
+    } catch (cause) {
+      indexDirty = true;
+      throw cause;
+    }
+  }
+  async function indexRows(): Promise<IndexData> {
+    indexAsked = Date.now();
+    if (indexData !== null) {
+      const age = Date.now() - indexData.at;
+      if (age < INDEX_MIN_MS || (!indexDirty && age < INDEX_MAX_MS)) return indexData;
+    }
+    indexLoad ??= loadIndexData().then((data) => (indexData = data)).finally(() => { indexLoad = null; });
+    return indexLoad;
+  }
+  let indexTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Threads came, left or moved: windows that showed the list lately ask again, several changes as one. */
+  function indexChanged() {
+    indexDirty = true;
+    if (indexTimer !== null || Date.now() - indexAsked > 2 * INDEX_MAX_MS) return;
+    indexTimer = setTimeout(() => {
+      indexTimer = null;
+      bb.realtime.publish(INDEX_CHANGED, null);
+    }, INDEX_MIN_MS);
+    indexTimer.unref?.();
+  }
+  const onThread = (event: string, handler: () => void) => {
+    try { bb.events.on(event as never, handler as never); } catch { /* older bb: INDEX_MAX_MS covers it */ }
+  };
+  for (const event of ["thread.created", "thread.archived", "thread.unarchived", "thread.deleted", "experimental_thread.parentChanged"]) {
+    onThread(event, indexChanged);
+  }
+  // bb's own first page shows these at once; the index only has to be right the next time it is read.
+  for (const event of ["thread.active", "thread.idle", "thread.failed", "experimental_thread.read"]) {
+    onThread(event, () => { indexDirty = true; });
+  }
+
   bb.rpc.register(rpcContract, {
+    async sidebar_index(view) {
+      const data = await indexRows();
+      return buildSidebarIndex(data.rows, view, data);
+    },
+    async menu_threads() {
+      const { rows } = await indexRows();
+      return {
+        threads: rows.map(({ isPinned: _pinned, attentionAt: _attention, isArchived: _archived, isHidden: _hidden, host: _host, ...row }) => row),
+      };
+    },
     async thread_mark_set(input, ctx) {
       const owner = markOwner((ctx as { experimental_caller?: unknown } | undefined)?.experimental_caller);
       await changeMarks((store) => setMark(store, owner, input.threadId, { glyph: input.glyph, tone: input.tone, place: input.place, size: input.size, label: input.label }));

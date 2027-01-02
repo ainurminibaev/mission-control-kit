@@ -216,7 +216,15 @@ export function ProjectQuickMenu<P extends QuickProject>({
   field,
   searchQuery = "",
   turnStarts,
+  onOpen,
+  loading = false,
+  failed = false,
 }: {
+  /** The menu opened: the time to ask for its threads. */
+  onOpen?: () => void;
+  /** The threads asked for have not come yet, or could not be read. */
+  loading?: boolean;
+  failed?: boolean;
   /** When the given running threads' turns started; absent — no running times. */
   turnStarts?: (threadIds: string[]) => Promise<Record<string, number>>;
   /** The sidebar search row: the menu opens under it, and a long rest on it opens the menu too. */
@@ -250,12 +258,14 @@ export function ProjectQuickMenu<P extends QuickProject>({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [now, setNow] = useState(() => Date.now());
   const scope = usePortalScopeProps();
+  useEffect(() => { if (open) onOpen?.(); }, [open, onOpen]);
 
-  const summaries = useMemo(() => summarizeProjects(projects, threads), [projects, threads]);
+  // A closed menu counts nothing: the sidebar redraws often, the menu is opened now and then.
+  const summaries = useMemo(() => (open ? summarizeProjects(projects, threads) : []), [open, projects, threads]);
   const counts = useMemo(() => filterCounts(summaries), [summaries]);
-  const inside = useMemo(() => insideStates(threads), [threads]);
-  const working = useMemo(() => threads.filter((thread) => threadState(thread) === "working" && !thread.isArchived && !thread.isHidden)
-    .map((thread) => thread.id).sort().slice(0, 50), [threads]);
+  const inside = useMemo(() => insideStates(open ? threads : []), [open, threads]);
+  const working = useMemo(() => (open ? threads : []).filter((thread) => threadState(thread) === "working" && !thread.isArchived && !thread.isHidden)
+    .map((thread) => thread.id).sort().slice(0, 50), [open, threads]);
   const workingKey = working.join(",");
   const [starts, setStarts] = useState<Record<string, number>>({});
   // Running times only while the menu is open: one small request, then a clock tick every 30 s.
@@ -481,7 +491,7 @@ export function ProjectQuickMenu<P extends QuickProject>({
           </button>
         ) : null}
       </label>
-      <div className="mt-pq-chips" role="group" aria-label="Быстрые фильтры">
+      {loading || failed ? null : <div className="mt-pq-chips" role="group" aria-label="Быстрые фильтры">
         {QUICK_FILTERS.map((item) => (
           <button
             key={item.id}
@@ -498,9 +508,11 @@ export function ProjectQuickMenu<P extends QuickProject>({
             <b>{counts[item.id].roots + counts[item.id].nested}</b>
           </button>
         ))}
-      </div>
+      </div>}
       <div ref={list} className="mt-pq-list" role="listbox" aria-label="Проекты по последней активности">
-        {rows.length === 0 ? <p className="mt-pq-none">Ничего не найдено.</p> : rows.map((summary, index) => {
+        {loading ? <p className="mt-pq-none" role="status">Загружаю проекты…</p>
+          : failed ? <p className="mt-pq-none">Не удалось загрузить список. <button type="button" className="underline" onClick={onOpen}>Повторить</button></p>
+          : rows.length === 0 ? <p className="mt-pq-none">Ничего не найдено.</p> : rows.map((summary, index) => {
           const id = summary.project.id;
           return (
             <div

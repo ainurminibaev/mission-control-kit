@@ -33,6 +33,9 @@ import type { rpcContract, TabsState } from "./server";
 import { ACCENT_COLOR, ACCENT_HI, ACCENT_LO, CROWN, FILLED_GLYPHS, MARK_PATHS, type ThreadMark, type VisibleMark } from "./lib/thread-marks";
 import { cn } from "@/lib/utils";
 import { automaticProjectSectionOrder, projectsByLatestThread } from "./lib/project-order";
+import { GroupPagesContext, PagedDataContext, hookOptions, useMenuThreads, usePagedThreads, usePagingChoice } from "./lib/paged-list";
+import { mergeOnce } from "./lib/paged-threads";
+import type { IndexView } from "./lib/sidebar-index";
 import { GROUP_PAGING_CSS, ProjectRoleRanks, withGroupPaging } from "./lib/group-paging";
 import { withProjectAliases } from "./lib/project-alias-view";
 import { TOPICS, matchesFilters, shownOfTotal, topicForTitle, withAncestors, type RowMark, type Topic } from "./lib/thread-topics";
@@ -85,6 +88,8 @@ interface ListView {
   recent: boolean;
   /** Raise role threads (agent 0, orchestrator 1) to the top of their project group. */
   roleRanks: Readonly<Record<string, number>> | null;
+  /** Loading in pages: when each project of this view was last active, loaded or not. */
+  latest: ReadonlyMap<string, number> | null;
 }
 
 const DEFAULT_VIEW: ListView = {
@@ -96,6 +101,7 @@ const DEFAULT_VIEW: ListView = {
   ids: null,
   recent: false,
   roleRanks: null,
+  latest: null,
 };
 
 /**
@@ -232,7 +238,8 @@ function applyFilters<T extends SidebarData>(data: T, view: ListView): T {
       (view.day === null ||
         dayBucket(thread, view.dayField, todayStart) === view.day),
   );
-  const projectIds = new Set(threads.map((thread) => thread.projectId));
+  // A project whose threads are still to be loaded keeps its group.
+  const projectIds = new Set([...threads.map((thread) => thread.projectId), ...(view.latest?.keys() ?? [])]);
   return {
     ...data,
     threads,
@@ -561,9 +568,20 @@ async function loadNativeList(
   const base = ("default" in real ? real.default : real) as AnyRecord;
 
   const setups = new Map<unknown, (app: unknown) => void>();
-  const useThreads = base.experimental_useSidebarThreads as (
+  const useAllThreads = base.experimental_useSidebarThreads as (
     options?: unknown,
-  ) => SidebarData;
+  ) => SidebarData & { experimental_page?: unknown };
+  /** bb's threads: the whole list, or its first page with the rows loaded on top of it. */
+  const useThreads = (options?: unknown): SidebarData => {
+    const { pages, extra } = useContext(PagedDataContext);
+    const result = useAllThreads(hookOptions(pages, options as Record<string, unknown> | undefined));
+    return useMemo(() => {
+      if (pages !== true) return result;
+      // Paging is this plugin's here; bb's list must not add its own.
+      const { experimental_page: page, ...data } = result;
+      return page === undefined ? result : { ...data, threads: mergeOnce(data.threads, extra) };
+    }, [result, pages, extra]);
+  };
   const define = base.definePluginApp as (
     setup: (app: unknown) => void,
   ) => unknown;
@@ -584,7 +602,7 @@ async function loadNativeList(
         if (view.recent) return asRecentSection(result, view);
         const filtered = applyFilters(result, view);
         const ordered = filtered.projects
-          ? { ...filtered, projects: projectsByLatestThread(filtered.projects, filtered.threads) }
+          ? { ...filtered, projects: projectsByLatestThread(filtered.projects, filtered.threads, view.latest) }
           : filtered;
         return view.byDay ? groupByDay(ordered, view.dayField) : rolesFirst(ordered, view.roleRanks);
       }, [result, view]);
@@ -1430,7 +1448,7 @@ function MachineThreadList(props: PluginThreadListProps) {
   const { component: RecentList } = useNativeList("recent", bundle);
   const error = bundleError ?? listError;
   const [query, setQuery] = useState("");
-  const [searchOptions, setSearchOptions] = useState<SearchOptions>({ archive: false, messages: false });
+  const [searchOptions, setSearchOptions] = useState<SearchOptions>({ archive: false, messages: true });
   // Filters last for the sidebar session; "all" is no filter.
   const [topicFilter, setTopicFilter] = useState("all");
   const [projectFilter, setProjectFilter] = useState("all");
@@ -1498,7 +1516,13 @@ function MachineThreadList(props: PluginThreadListProps) {
   useEffect(loadRowMark, [loadRowMark]);
   useRealtime("row-mark-changed", loadRowMark);
   const askedMark = useRef(false);
-  const { threads, projects } = experimental_useSidebarThreads();
+  // Pages only where bb offers them: without its page info the hook has answered with the whole list.
+  const choice = usePagingChoice(state ? { outer: state.outer, byDay: state.byDay } : null);
+  const [indexBroken, setIndexBroken] = useState(false);
+  const wantPages = indexBroken ? false : choice;
+  const { threads: pageThreads, projects, experimental_page: bbPage } = (experimental_useSidebarThreads as unknown as (options?: unknown) =>
+    ReturnType<typeof experimental_useSidebarThreads> & { experimental_page?: unknown })(hookOptions(wantPages));
+  const paging = wantPages === true && bbPage !== undefined;
   const { collapsed, toggle } = useCollapsedGroups();
   const [sort, setSort] = useState<string | null>(null);
   const [innerMode, setInnerMode] = useState<string | null>(null);
@@ -1523,6 +1547,29 @@ function MachineThreadList(props: PluginThreadListProps) {
   const listMachineId = listState.selectedId;
   const listFiltering = listTopic !== "all" || listProject !== "all";
 
+  const needles = useMemo(() => {
+    const typed = listQuery.trim().toLowerCase();
+    return [...new Set([typed, swapLayout(typed, EN_TO_RU), swapLayout(typed, RU_TO_EN)])];
+  }, [listQuery]);
+  const indexView = useMemo<IndexView>(() => {
+    const searching = listQuery.trim() !== "";
+    const todayStart = startOfToday();
+    const labelOf = dayLabels(todayStart);
+    const buckets = searching ? [0, 1, 2, 3, 4, 5, 6, EARLIER].filter((bucket) => textMatches(labelOf(bucket), needles)) : [];
+    return {
+      machineId: listMachineId, topic: listTopic, project: listProject, needles: searching ? needles : null,
+      days: buckets.length > 0 ? { todayStart, field: dayField, buckets } : null,
+    };
+  }, [listMachineId, listTopic, listProject, listQuery, needles, dayField]);
+  const listsRef = useRef<HTMLDivElement>(null);
+  const personalId = useMemo(() => projects.find((project) => project.isPersonal)?.id ?? null, [projects]);
+  const { index, latest: lastIndex, indexFailed, threads, pages, data: pagedData, loaders, asked } = usePagedThreads({
+    enabled: paging, view: indexView, page: pageThreads, list: listsRef, ranks: roleRanks, personalId,
+  });
+  // No index, no honest counts: load everything, as before pages.
+  useEffect(() => { if (indexFailed) setIndexBroken(true); }, [indexFailed]);
+  const listData = useMemo(() => ({ ...pagedData, pages: wantPages }), [pagedData, wantPages]);
+
   const live = useMemo(
     () => threads.filter((thread) => !thread.isArchived && !thread.isHidden),
     [threads],
@@ -1542,10 +1589,6 @@ function MachineThreadList(props: PluginThreadListProps) {
     () => new Map(projects.map((project) => [project.id, project])),
     [projects],
   );
-  const needles = useMemo(() => {
-    const typed = listQuery.trim().toLowerCase();
-    return [...new Set([typed, swapLayout(typed, EN_TO_RU), swapLayout(typed, RU_TO_EN)])];
-  }, [listQuery]);
 
   // The search filter: thread ids whose title matches, or whose group header
   // would: project, machine, or day ("today", "yesterday", "12 nov").
@@ -1556,7 +1599,7 @@ function MachineThreadList(props: PluginThreadListProps) {
     const todayStart = startOfToday();
     const labelOf = dayLabels(todayStart);
     // A matching child keeps its parents, so bb can still draw the path to it.
-    return withAncestors(threads, new Set(
+    const matched = withAncestors(threads, new Set(
       threads
         .filter((thread) =>
           matchesFilters(thread.displayTitle, thread.projectId, listTopic, listProject) &&
@@ -1569,10 +1612,13 @@ function MachineThreadList(props: PluginThreadListProps) {
         )
         .map((thread) => thread.id),
     ));
-  }, [threads, projectNames, listQuery, dayField, needles, listFiltering, listTopic, listProject]);
+    // Parents that are not loaded are known to the index only.
+    for (const project of index?.projects ?? []) for (const tree of project.trees) for (const id of tree.ids) matched.add(id);
+    return matched;
+  }, [threads, index, projectNames, listQuery, dayField, needles, listFiltering, listTopic, listProject]);
 
   /** Live threads of the selected tab before search and filters: the "of N" in the counter. */
-  const tabTotal = useMemo(
+  const loadedTotal = useMemo(
     () => live.filter((thread) => listMachineId === null || thread.host?.id === listMachineId).length,
     [live, listMachineId],
   );
@@ -1587,7 +1633,13 @@ function MachineThreadList(props: PluginThreadListProps) {
       ),
     [live, listMachineId, matchIds],
   );
-  const shownIds = useMemo(() => new Set(shown.map((thread) => thread.id)), [shown]);
+  const shownIds = useMemo(() => new Set([
+    ...shown.map((thread) => thread.id), ...(index?.projects.flatMap((project) => project.trees.flatMap((tree) => tree.ids)) ?? []),
+  ]), [shown, index]);
+  const tabTotal = index?.tabTotal ?? loadedTotal;
+  const shownCount = index?.shown ?? shown.length;
+  const latestByProject = useMemo(
+    () => (index ? new Map(index.projects.map((project) => [project.id, project.latest])) : null), [index]);
 
   const baseView = useMemo<ListView>(
     () => ({
@@ -1597,8 +1649,9 @@ function MachineThreadList(props: PluginThreadListProps) {
       dayField,
       ids: matchIds,
       roleRanks: innerMode === "project" && Object.keys(roleRanks).length > 0 ? roleRanks : null,
+      latest: latestByProject,
     }),
-    [listMachineId, byDay, dayField, matchIds, innerMode, roleRanks],
+    [listMachineId, byDay, dayField, matchIds, innerMode, roleRanks, latestByProject],
   );
 
   // Include descendants: BB owns the hierarchy, expander and child activity.
@@ -1654,6 +1707,10 @@ function MachineThreadList(props: PluginThreadListProps) {
 
   // Each filter's list counts what it would leave with the other filter as it is now.
   const facets = useMemo(() => {
+    if (index) {
+      const { topics, perProject, forTopics, forProjects } = index.facets;
+      return { topics: new Map(Object.entries(topics)), perProject: new Map(Object.entries(perProject)), forTopics, forProjects };
+    }
     const onTab = live.filter((thread) => listMachineId === null || thread.host?.id === listMachineId);
     const topics = new Map<string, number>(), perProject = new Map<string, number>();
     let forTopics = 0, forProjects = 0;
@@ -1669,7 +1726,7 @@ function MachineThreadList(props: PluginThreadListProps) {
       }
     }
     return { topics, perProject, forTopics, forProjects };
-  }, [live, listMachineId, listTopic, listProject]);
+  }, [index, live, listMachineId, listTopic, listProject]);
   const topicOptions = useMemo<FilterOption[]>(() => TOPICS.map((topic) => ({
     value: topic.id, label: topic.label, count: facets.topics.get(topic.id) ?? 0,
     mark: <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8"
@@ -1738,6 +1795,8 @@ function MachineThreadList(props: PluginThreadListProps) {
       }));
   }, [outer, shown, listMachineId, projects, machines, dayField]);
 
+  const hostNames = useMemo(() => new Map((state?.machines ?? []).map((machine) => [machine.id, machine.name])), [state]);
+  const menu = useMenuThreads(paging, threads, hostNames);
   const navigate = useBbNavigate();
   /**
    * Make the project's group reachable in the list: its machine tab, no search
@@ -1746,7 +1805,8 @@ function MachineThreadList(props: PluginThreadListProps) {
    */
   const showProject = useCallback((projectId: string) => {
     if (revealProject(projectId)) return;
-    const onTab = selectedId === null || live.some((thread) => thread.projectId === projectId && thread.host?.id === selectedId);
+    const onTab = selectedId === null || 
+      (pages ? menu.threads : live as readonly QuickThread[]).some((thread) => thread.projectId === projectId && thread.host?.id === selectedId);
     if (!onTab) select(null);
     setQuery("");
     if (projectFilter !== "all" && projectFilter !== projectId) setProjectFilter("all");
@@ -1758,7 +1818,7 @@ function MachineThreadList(props: PluginThreadListProps) {
       else navigate.toProject(projectId);
     };
     window.setTimeout(retry, 60);
-  }, [selectedId, live, select, projectFilter, topicFilter, navigate]);
+  }, [selectedId, live, pages, menu.threads, select, projectFilter, topicFilter, navigate]);
   const openThread = useCallback((thread: QuickThread) => {
     navigate.toThread(thread.id);
     const onTab = selectedId === null || thread.host?.id === selectedId;
@@ -1777,15 +1837,29 @@ function MachineThreadList(props: PluginThreadListProps) {
   const emptyCss = useMemo(() => {
     if (hideEmpty) return "";
     // Pinned threads count: they are listed under their project as well.
-    const used = new Set(shown.map((thread) => thread.projectId));
+    const used = new Set([...shown.map((thread) => thread.projectId), ...(latestByProject?.keys() ?? [])]);
+    if (pages && !latestByProject) return "";
     return emptyProjectsCss(
       projects
         .filter((project) => !project.isPersonal && !used.has(project.id))
         .map((project) => project.id),
     );
-  }, [hideEmpty, shown, projects]);
+  }, [hideEmpty, shown, projects, latestByProject, pages]);
+  // bb says "No threads" for a project whose threads are still on their way.
+  const pendingCss = useMemo(() => {
+    if (!index) return "";
+    const have = new Set(shown.map((thread) => thread.projectId));
+    return index.projects.filter((project) => !have.has(project.id)).map((project) => {
+      const name = project.id === personalId ? "threads" : `project:${project.id}`;
+      const group = `[data-machine-tabs-list]:not([data-machine-tabs-recent]) [data-sidebar-visibility-group=${JSON.stringify(name)}]`;
+      const text = pages?.failed(project.id) ? "Не удалось загрузить треды" : "Загружаю…";
+      return `${group} { display: block !important; }
+${group} [data-sidebar="group-label"] + div p { font-size: 0; }
+${group} [data-sidebar="group-label"] + div p::after { content: ${JSON.stringify(text)}; font-size: 0.75rem; }`;
+    }).join("\n");
+  }, [index, shown, personalId, pages]);
 
-  const ready = state !== null;
+  const ready = state !== null && wantPages !== null;
   const changeList = useCallback(() => setListKey((key) => key + 1), []);
   const projectMark = useCallback((projectId: string) => {
     const badge = projectBadges.get(projectId);
@@ -1899,8 +1973,11 @@ function MachineThreadList(props: PluginThreadListProps) {
   ), [roleRanks, NativeList, ready, threadsById, insideById, badges, baseView, hideEmpty, outer, groups,
     collapsed, toggle, listKey, props, projectBadges, error]);
 
+  const countOn = (machineId: string) => (pages ? lastIndex?.hosts[machineId] ?? 0 : counts.get(machineId) ?? 0);
+
   return (
-    <>
+    <PagedDataContext.Provider value={listData}><GroupPagesContext.Provider value={pages}>
+      {loaders}
       {machines.length < 2 ? null : (
         <div className="relative z-[100] flex items-center gap-1 px-2 pb-1.5 pt-0.5">
           <div
@@ -1910,7 +1987,7 @@ function MachineThreadList(props: PluginThreadListProps) {
           >
             <Tab
               label="All"
-              count={live.length}
+              count={pages ? lastIndex?.live ?? 0 : live.length}
               active={selectedId === null}
               onClick={() => select(null)}
             />
@@ -1918,7 +1995,7 @@ function MachineThreadList(props: PluginThreadListProps) {
               <Tab
                 key={machine.id}
                 label={machine.name}
-                count={counts.get(machine.id) ?? 0}
+                count={countOn(machine.id)}
                 online={machine.online}
                 active={selectedId === machine.id}
                 onClick={() => select(machine.id)}
@@ -1986,7 +2063,10 @@ function MachineThreadList(props: PluginThreadListProps) {
         {/* Projects menu: hidden like the funnel until the field is hovered. */}
         <ProjectQuickMenu
           projects={projects}
-          threads={threads as readonly QuickThread[]}
+          threads={menu.threads}
+          onOpen={menu.open}
+          loading={menu.loading}
+          failed={menu.failed}
           mark={projectMark}
           onProject={showProject}
           onThread={openThread}
@@ -2008,7 +2088,7 @@ function MachineThreadList(props: PluginThreadListProps) {
             options={projectOptions} total={facets.forProjects} matches={labelMatches} />
           {matchIds !== null ? (
             <span aria-live="polite" className="ml-auto shrink-0 whitespace-nowrap pl-1 text-[11px] tabular-nums text-muted-foreground">
-              {shownOfTotal(shown.length, tabTotal)}
+              {shownOfTotal(shownCount, tabTotal)}
             </span>
           ) : null}
           {filtering ? (
@@ -2062,10 +2142,12 @@ function MachineThreadList(props: PluginThreadListProps) {
       `}</style>
       <style>{headerCss}</style>
       <style>{emptyCss}</style>
+      <style>{pendingCss}</style>
       {listQuery.trim() !== "" ? <SearchExtras query={listQuery} needles={needles}
         options={searchOptions} machineId={listMachineId} topicFilter={listTopic} projectFilter={listProject} localIds={shownIds} /> : null}
+      <div ref={listsRef}>
       {recentBlock}
-      {matchIds !== null && shown.length === 0 ? (
+      {matchIds !== null && shownCount === 0 ? (
         <p className="px-4 py-2 text-xs text-muted-foreground">
           {!listQuery.trim() ? "По выбранным фильтрам тредов нет." : searchOptions.archive || searchOptions.messages
             ? "В названиях активных тредов совпадений нет."
@@ -2073,7 +2155,8 @@ function MachineThreadList(props: PluginThreadListProps) {
         </p>
       ) : null}
       {mainBlock}
-    </>
+      </div>
+    </GroupPagesContext.Provider></PagedDataContext.Provider>
   );
 }
 

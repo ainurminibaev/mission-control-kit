@@ -8,6 +8,11 @@ export const PROJECT_MEMORY = `[project memory]
 В командном проекте сохраняй общее для команды, личное по проекту — в личной части проекта, межпроектное — через kb_search и kb_add. Чувствительное личное оставь на решение владельца. Указывай только место ключа и порядок доступа. Общие правила из блоков BB не дублируй. Авто-память CLI должна быть выключена: не пиши в ~/.claude/projects/*/memory и Codex memories. Формат и шаблон — в навыке project-memory.
 [/project memory]`;
 
+// A recommendation, not an order: the thread picks the tests itself.
+export const TESTING = `[testing]
+Пишешь, меняешь или запускаешь тесты, планируешь проверку или выпуск, либо полный прогон идёт дольше 10 минут – сначала открой навык testing: уровень теста выбираешь сам по модулю, время прогонов записываешь.
+[/testing]`;
+
 // inline-vis (BB 0.51.0) loads a file page's neighbours from a sandboxed frame
 // without the remote login cookie; the skill packs them into the page.
 // BB 0.52.0 embeds them itself when the experiment below is on: no block then.
@@ -30,7 +35,7 @@ export function infrastructureMap({ mapProject, mapLocation }: MapSettings): str
 }
 
 export function instructions(settings: MapSettings, embedsAssets = false): string {
-  const blocks = [PROJECT_MEMORY];
+  const blocks = [PROJECT_MEMORY, TESTING];
   if (!embedsAssets) blocks.push(INLINE_VIS);
   const map = infrastructureMap(settings);
   if (map) blocks.push(map);
